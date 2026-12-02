@@ -1,0 +1,211 @@
+---
+title: "Sandbox para OpenAI Agents SDK con Lizard Sandboxes"
+description: "Ejecuta un SandboxAgent de OpenAI Agents SDK en un sandbox de Lizard, una microVM Firecracker: instala lizard-sdk[openai-agents], define opciones y reanuda ejecuciones."
+---
+
+<span id="openai-agents-sdk-sandbox-run-a-sandboxagent-in-lizard-sandboxes" />
+<span id="install-and-keys" />
+<span id="run-a-sandboxagent" />
+<span id="options" />
+<span id="lifecycle-and-cost" />
+<span id="resume-a-saved-run" />
+<span id="workspace-snapshots" />
+<span id="limits" />
+<span id="what-is-refused" />
+<span id="test-without-an-openai-key" />
+<span id="supported-versions" />
+<span id="see-also" />
+
+# Sandbox para OpenAI Agents SDK: ejecuta un SandboxAgent en Lizard Sandboxes
+
+Un sandbox de OpenAI Agents SDK es la máquina donde un `SandboxAgent` ejecuta sus herramientas de shell y de archivos. Con `lizard-sdk[openai-agents]` esa máquina es un sandbox de Lizard (lizard.build): `LizardSandboxClient` da a cada ejecución una microVM Firecracker con su propio kernel, que el runner crea cuando empieza la ejecución y elimina cuando termina.
+
+Para usar Lizard Sandboxes como proveedor de sandbox de OpenAI Agents SDK en Python, instala el extra y pasa el cliente a `SandboxRunConfig`:
+
+```sh
+pip install "lizard-sdk[openai-agents]"
+```
+
+**Estado de las pruebas:** el 2026-12-02 ejecutamos el ejemplo con el modelo guionizado, el ejemplo con sesión propia y el ejemplo de reanudación de esta página en sandboxes Small, con `lizard-sdk` 1.0.25 y `openai-agents` 0.26.2 en Python 3.11. El primer ejemplo llama a un modelo de OpenAI, y no lo ejecutamos con una clave de modelo para esta página.
+
+## Instalación y claves
+
+El extra necesita Python 3.10 o posterior e instala `openai-agents` 0.26 junto a Lizard SDK. Define tres variables:
+
+```sh
+export LIZARD_API_KEY="<your-api-key>"
+export LIZARD_PROJECT="my-project"
+export OPENAI_API_KEY="<your-openai-key>"
+```
+
+- `LIZARD_API_KEY`: crea una clave en Settings → API keys o con [`lizard keys create <name>`](/cli/keys). También puedes pasar `api_key=` a `LizardSandboxClient`. La clave se queda en el cliente; las opciones y el estado de sesión guardado nunca la contienen.
+- `LIZARD_PROJECT`: el ID, el slug o el nombre del proyecto al que pertenecen los sandboxes. También puedes pasar `project=` al cliente.
+- `OPENAI_API_KEY`: Agents SDK la lee en tu proceso para llamar al modelo. El sandbox nunca la recibe, y el proveedor no usa ninguna credencial de [`lizard agents`](/cli/agents).
+
+Necesitas Lizard Pro o la prueba de Pro de 7 días (requiere tarjeta); consulta [facturación](/platform/billing).
+
+## Ejecutar un SandboxAgent
+
+```python
+import asyncio
+from agents import RunConfig, Runner
+from agents.sandbox import SandboxAgent, SandboxRunConfig
+from agents.sandbox.capabilities import Shell
+from lizard.openai_agents import LizardSandboxClient, LizardSandboxClientOptions
+
+agent = SandboxAgent(name="Coder", instructions="Answer with the shell.", capabilities=[Shell()])
+run_config = RunConfig(
+    sandbox=SandboxRunConfig(
+        client=LizardSandboxClient(),
+        options=LizardSandboxClientOptions(template="base", size="small"),
+    ),
+)
+result = asyncio.run(Runner.run(agent, "Which Linux kernel runs here?", run_config=run_config))
+print(result.final_output)
+```
+
+El runner crea un sandbox Small desde la plantilla `base`, ejecuta en él los comandos del agente y lo elimina cuando termina la ejecución. Importar `lizard.openai_agents` registra en Agents SDK las opciones y el estado de sesión de tipo `lizard`, así que impórtalo en cada proceso que reanude una ejecución guardada.
+
+## Opciones
+
+`LizardSandboxClientOptions` acepta tres campos. Cualquier otro campo se rechaza.
+
+| Opción | Valor por defecto | Qué define |
+|---|---|---|
+| `template` | `"base"` | La plantilla del sandbox; consulta [entorno y plantillas](/sandboxes#runtime-and-templates). |
+| `size` | el valor por defecto de la plataforma | `"nano"`, `"mini"`, `"small"`, `"medium"`, `"large"` o `"big"`. |
+| `timeout` | `3600` | La vida del sandbox en segundos. `0` no fija plazo en los planes de pago. |
+
+- `size="small"` son 2 vCPU y 4 GB de RAM a $0.0162 la hora. Sin tamaño, un sandbox es Medium (4 vCPU, 8 GB, $0.0324 la hora) después del primer pago y Small durante la prueba. Consulta [tamaños y precios](/platform/limits#sandbox-sizes) para ver los demás tamaños y las plantillas desde las que arranca cada uno.
+- `timeout` es un plazo para todo el sandbox, y los comandos no lo reinician. Durante la prueba un sandbox vive 1 hora como máximo: un `timeout` más largo se rechaza y `0` equivale a 1 hora. Las ejecuciones de más de 1 hora necesitan un plan de pago.
+- La prueba permite 1 sandbox Small a la vez, así que ejecuta un solo agente en Small a la vez.
+
+## Ciclo de vida y coste
+
+Un sandbox que crea el runner pertenece a la ejecución: el runner lo elimina cuando la ejecución termina. Se factura por segundo según el tamaño desde la creación hasta la eliminación, incluido el tiempo inactivo, así que una ejecución de 10 minutos en Small cuesta unos $0.0027 (600 s × $0.0162 / 3.600 s).
+
+Para conservar un sandbox durante varias ejecuciones, crea tú la sesión y pásala como `session`:
+
+```python
+import asyncio
+from agents import RunConfig, Runner
+from agents.sandbox import SandboxAgent, SandboxRunConfig
+from agents.sandbox.capabilities import Shell
+from lizard.openai_agents import LizardSandboxClient, LizardSandboxClientOptions
+
+agent = SandboxAgent(name="Coder", instructions="Answer with the shell.", capabilities=[Shell()])
+
+async def main():
+    client = LizardSandboxClient()
+    session = await client.create(
+        options=LizardSandboxClientOptions(template="base", size="small", timeout=1800),
+    )
+    try:
+        async with session:
+            run_config = RunConfig(sandbox=SandboxRunConfig(session=session))
+            await Runner.run(agent, "Write the plan to plan.md.", run_config=run_config)
+            await Runner.run(agent, "Read plan.md and do step one.", run_config=run_config)
+    finally:
+        await client.delete(session)
+
+asyncio.run(main())
+```
+
+Las dos ejecuciones trabajan en el mismo sandbox, así que la segunda ve los archivos de la primera. Al salir del bloque `async with` el sandbox se elimina. `client.delete(session)` en `finally` lo elimina cuando algo falla antes, y llamarlo dos veces no causa problemas. Si tu proceso muere antes de que se ejecute cualquiera de los dos, el sandbox vive hasta su `timeout`; por eso conviene fijar uno.
+
+## Reanudar una ejecución guardada
+
+El estado de una sesión indica qué sandbox usó y cómo crear uno igual. No contiene credenciales. Guárdalo como JSON y pásalo a una ejecución posterior como `session_state`:
+
+```python
+import json
+
+# First process, inside an async function: a session from client.create().
+saved = json.dumps(client.serialize_session_state(session.state))
+
+# Later process:
+client = LizardSandboxClient()
+state = client.deserialize_session_state(json.loads(saved))
+run_config = RunConfig(sandbox=SandboxRunConfig(client=client, session_state=state))
+result = await Runner.run(agent, "Continue from plan.md.", run_config=run_config)
+```
+
+Lo que hace el cliente depende del estado del sandbox guardado:
+
+| Sandbox guardado | Qué hace la reanudación |
+|---|---|
+| En marcha | Se vuelve a conectar a él. Los archivos y los procesos en marcha están como los dejaste. |
+| En pausa | Lo reanuda y espera hasta 2 minutos a que esté en marcha. Los archivos se conservan. Los procesos no: el sandbox arranca de cero. |
+| Eliminado o con la vida agotada | Crea un sandbox nuevo con la misma plantilla, tamaño y timeout. El runner restaura el espacio de trabajo desde el snapshot de la ejecución, si la ejecución guardó uno. |
+
+Un sandbox en pausa no tiene cargo de cómputo; su disco usado se factura a $0.14 por GB-mes hasta que lo reanudes o lo elimines. Espera a que el estado del sandbox sea `paused` antes de reanudarlo. Mientras siga en `pausing`, el cliente lo da por desaparecido y crea un sandbox nuevo.
+
+La ejecución reanudada es dueña del sandbox y lo elimina cuando termina.
+
+## Snapshots del espacio de trabajo
+
+Cuando Agents SDK guarda un espacio de trabajo, el cliente archiva la raíz del manifiesto (`/workspace` por defecto) como tar dentro del sandbox y lee el archivo de vuelta. Las rutas que el SDK marca para omitir quedan fuera. Al restaurar, el archivo se desempaqueta en la raíz del manifiesto del sandbox nuevo, tras comprobar que no contiene entradas inseguras.
+
+## Límites
+
+- Los comandos se ejecutan como root.
+- Un comando dura 600 segundos como máximo. Un comando sin timeout recibe 600 segundos, y un timeout más largo se recorta a 600. Lanza el trabajo más largo en segundo plano y consulta su estado.
+- Un comando devuelve como máximo 512 KiB de salida estándar. Escribe los resultados más grandes en un archivo y lee el archivo.
+- Los archivos de cualquier tamaño pasan por `read` y `write`: el cliente envía los archivos de más de 8 MiB en partes de 8 MiB y lee del mismo modo los de más de 15 MiB.
+
+## Qué se rechaza
+
+El cliente lanza `ConfigurationError` en lugar de ejecutar esto de otra manera:
+
+- sesiones PTY;
+- puertos expuestos;
+- montajes del manifiesto;
+- usuarios y grupos del manifiesto;
+- `run_as`, o un `user` en un comando, una lectura o una escritura.
+
+Para llegar a un puerto de un sandbox, usa las [URL de vista previa](/sandboxes/preview-urls) desde Lizard SDK o Lizard CLI.
+
+## Probar sin una clave de OpenAI
+
+Agents SDK incluye `ScriptedModel`, que reproduce las llamadas a herramientas que tú escribes. Este script ejecuta un comando en un sandbox real y solo necesita las dos variables de Lizard:
+
+```python
+import asyncio
+from agents import RunConfig, Runner
+from agents.sandbox import SandboxAgent, SandboxRunConfig
+from agents.sandbox.capabilities import Shell
+from agents.testing import ScriptedModel, assistant_message, function_call
+from lizard.openai_agents import LizardSandboxClient, LizardSandboxClientOptions
+
+model = ScriptedModel([
+    [function_call("exec_command", {"cmd": "uname -sr && whoami && nproc"}, call_id="first")],
+    [assistant_message("Done.")],
+])
+agent = SandboxAgent(name="Scripted", model=model, capabilities=[Shell()])
+run_config = RunConfig(
+    tracing_disabled=True,
+    sandbox=SandboxRunConfig(
+        client=LizardSandboxClient(),
+        options=LizardSandboxClientOptions(template="base", size="small", timeout=600),
+    ),
+)
+result = asyncio.run(Runner.run(agent, "Run the command.", run_config=run_config))
+model.assert_complete()
+for item in result.new_items:
+    if item.type == "tool_call_output_item":
+        print(item.output)
+```
+
+En nuestra ejecución el comando imprimió `Linux 6.1.177+`, `root` y `2`, y el script entero tardó unos 20 segundos.
+
+## Versiones compatibles
+
+`lizard-sdk[openai-agents]` fija `openai-agents>=0.26.0,<0.27`. El proveedor se apoya en hooks internos de Agents SDK, así que cada nueva versión menor se prueba antes de mover ese rango. El proveedor existe solo para Python y viene en `lizard-sdk` desde la versión 1.0.25.
+
+## Ver también
+
+- [Inicio rápido de Sandboxes](/sandboxes/quickstart): un primer sandbox desde la CLI o el SDK.
+- [Referencia del SDK](/sandboxes/sdk-reference): todas las llamadas de sandbox de Lizard SDK.
+- [Límites](/platform/limits) y [facturación](/platform/billing): tamaños, precios y límites de los planes.
+- [Ejecutar Claude Code en un sandbox](/sandboxes/guides/claude-code): un agente de programación que se ejecuta dentro del sandbox.
+- [README del paquete](https://github.com/lizard-build/lizard-sdk/blob/main/packages/python/README.md#openai-agents-sdk) y [código fuente](https://github.com/lizard-build/lizard-sdk/tree/main/packages/python/lizard/openai_agents).
