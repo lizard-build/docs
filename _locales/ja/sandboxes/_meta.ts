@@ -2,6 +2,7 @@ export default {
   index: "概要",
   quickstart: "クイックスタート",
   'sdk-reference': "SDK リファレンス",
+  'openai-agents-sdk': "OpenAI Agents SDK",
   'code-interpreter': "Python の実行",
   'preview-urls': "プレビュー URL",
   guides: "ガイド",

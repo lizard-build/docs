@@ -2,6 +2,7 @@ export default {
   index: 'Overview',
   quickstart: 'Quickstart',
   'sdk-reference': 'SDK Reference',
+  'openai-agents-sdk': 'OpenAI Agents SDK',
   'code-interpreter': "Run Python",
   'preview-urls': 'Preview URLs',
   guides: 'Guides',
