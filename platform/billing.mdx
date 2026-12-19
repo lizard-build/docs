@@ -22,15 +22,27 @@ Manage your plan, card and invoices on the **Billing** page: open **Settings** f
 
 Prices include tax. Included usage covers the whole platform. Every plan renews each month until you cancel. Unused usage does not carry over to the next month.
 
-To start Pro 5x, Pro 10x or Pro 25x, choose it on the Billing page. Lizard charges the full price that day. To move from one plan to another, see [changing plans](#changing-plans).
+To start Pro 5x, Pro 10x or Pro 25x, choose it on the Billing page or run `lizard billing start --tier 5x` (or `10x`, `25x`). Lizard charges the full price that day. To move from one plan to another, see [changing plans](#changing-plans).
+
+A plan can be sold out. The Billing page marks it, and nobody can start it or move up to it until it opens again: the API returns HTTP 403 with `code` set to `TIER_SOLD_OUT`. Accounts already on it keep it, and can always move down.
 
 ## Included usage and overage
 
 Each month includes usage equal to your plan's price: $19 on Pro, $99 on Pro 5x, $199 on Pro 10x and $499 on Pro 25x. Usage above that is overage, charged at the same rates.
 
-Lizard charges overage as it builds up, not in one bill at the end of the month. When unbilled overage reaches $20, Lizard charges your card. Each paid charge raises the next step: $100, then $200, $400 and $1,000, and $1,000 after that. The steps start again at $20 each month. When the month ends, any overage not yet charged goes on one final invoice. There is no spending cap.
+Lizard charges overage as it builds up, not in one bill at the end of the month. When unbilled overage reaches $20, Lizard charges your card. Each paid charge raises the next step: $100, then $200, $400 and $1,000, and $1,000 after that. The steps start again at $20 each month. When the month ends, any overage not yet charged goes on one final invoice. To stop at a fixed amount, set a [spending cap](#spending-cap).
 
 The Billing page shows how much of your included usage you have used this month, the overage so far and your next charge.
+
+## Spending cap
+
+The plan owner can cap what a paid month costs. Set the cap in the **Spending cap** card on the Billing page, or send `PUT /api/billing/subscription/spend-cap` with `{"capCents": 5000}` for $50; `{"capCents": null}` removes it. Lizard CLI has no command for it. Use the browser sign-in or an API key with no scopes: scoped keys cannot change billing.
+
+- The cap is at least your plan's price and at most $100,000 a month. A lower cap returns HTTP 400 with `error` set to `CAP_TOO_LOW` and the lowest cap you can set in `minCents`. Only a Pro account can set one; others get HTTP 409 with `NOT_PRO`.
+- A change applies at once. The cap counts the month's whole bill, included usage and overage together. The trial has its own allowance, so the cap applies from the first paid month.
+- When this month's usage reaches the cap, Lizard pauses every workspace you own and keeps the data; see [what a billing pause keeps](#what-a-billing-pause-keeps). New resources return HTTP 402 with `status` set to `spend_cap_reached`. Everything stays paused until the next month starts or you raise or remove the cap; then apps and databases start again, and you resume Sandboxes yourself. A cap below what the month already cost pauses everything now.
+- Lizard never bills usage above the cap.
+- `GET /api/billing/subscription` returns the cap as `spendCap`, with `capCents` and `reached`.
 
 ## Resource rates
 
@@ -44,7 +56,7 @@ Prices are in US dollars.
 | Managed Object Storage | $0.0135 per GB-month |
 | Outgoing traffic | $0.045 per GB, from the first byte |
 
-Incoming traffic is free. Apps, Managed Postgres and Managed Redis use these rates. Sandboxes have a flat hourly price for each size while they run; see [Sandbox sizes](/platform/limits#sandbox-sizes). A paused sandbox and each snapshot bill for the disk space they use, about $0.14 per GB-month.
+Incoming traffic is free. Apps, Managed Postgres and Managed Redis use these rates. App builds bill the CPU and memory they use, as measured, at the same rates. The build caches that Lizard keeps on its build servers between builds bill at the Persistent Volumes rate for the space they take, and each copy on each build server counts; `GET /api/projects/{projectId}/build-cache` lists them with their cost, and `POST /api/projects/{projectId}/build-cache/clear` deletes them. Sandboxes have a flat hourly price for each size while they run; see [Sandbox sizes](/platform/limits#sandbox-sizes). A paused sandbox and each snapshot bill for the disk space they use, about $0.14 per GB-month.
 
 For example, one vCPU and 1 GB of memory used for one hour cost $0.0375192 in compute. Storage and outgoing traffic can add to that. See [pricing](https://lizard.build/pricing) for all rates and plan terms.
 
@@ -54,7 +66,9 @@ You can browse with a new account, but you need a plan to create apps, Sandboxes
 
 Each account and each card gets one trial. If the account had one before, Pro starts at once and charges $19 that day. If the card had one, the trial does not start and nothing is charged; start Pro at $19 on the Billing page.
 
-The trial includes every Pro feature, with lower [limits](#limits) until your first paid invoice. Until then, an account runs 1 Small, 2 Mini and 2 Nano Sandboxes at a time, only in US regions, from the dashboard, Lizard CLI, Lizard SDK or Lizard MCP alike. A create with no size gets Small. A second Small, or a third Mini or Nano, running at once, whether you create, fork or resume it, returns HTTP 403 with `code` set to `TRIAL_SIZE_RUNNING`: pause or delete one, or, for Small, start a Mini. A Medium sandbox returns HTTP 403 with `code` set to `TRIAL_SANDBOX_SIZE`, and a Large or Big one with `SANDBOX_SIZE_NOT_ALLOWED`. A region outside the US returns HTTP 403 with `code` set to `TRIAL_SANDBOX_REGION`. A trial sandbox is deleted 1 hour after it starts at the latest: a create or fork without a lifetime gets 1 hour, and a longer one returns HTTP 403 with `code` set to `TRIAL_SANDBOX_LIFETIME`. Sandboxes created before 2026-11-10 keep no expiration. **Start Pro now** unlocks the other sizes, the other regions, longer lifetimes and the Pro limits.
+The trial includes every Pro feature, with lower [limits](#limits) until your first paid invoice. Until then, an account runs 1 Small, 2 Mini and 2 Nano Sandboxes at a time, only in US regions, from the dashboard, Lizard CLI, Lizard SDK or Lizard MCP alike. A create with no size gets Small. A second Small, or a third Mini or Nano, running at once, whether you create, fork or resume it, returns HTTP 403 with `code` set to `TRIAL_SIZE_RUNNING`: pause or delete one, or, for Small, start a Mini. A Medium sandbox returns HTTP 403 with `code` set to `TRIAL_SANDBOX_SIZE`, and a Large or Big one with `SANDBOX_SIZE_NOT_ALLOWED`. A region outside the US returns HTTP 403 with `code` set to `TRIAL_SANDBOX_REGION`. A trial sandbox is deleted 1 hour after it starts at the latest: a create or fork without a lifetime gets 1 hour, and a longer one returns HTTP 403 with `code` set to `TRIAL_SANDBOX_LIFETIME`. Sandboxes created before 2026-11-10 keep no expiration. During the trial you can start at most 50 Small, 100 Mini and 100 Nano sandboxes in all; past that, a create or fork of that size returns HTTP 403 with `code` set to `TRIAL_STARTS_USED`. Resumes still work. **Start Pro now** unlocks the other sizes, the other regions, longer lifetimes and the Pro limits.
+
+Apps and databases have trial limits too: 5 services, 4 databases and buckets, 2 vCPU / 4 GB for each service and 8 vCPU / 16 GB for all services together, across all your workspaces. Past them, a create or scale returns HTTP 402 with `code` set to `TRIAL_APP_LIMIT` or `TRIAL_ADDON_LIMIT`, and databases cannot grow. See [Limits](/platform/limits#applications).
 
 To move to Pro 5x, Pro 10x or Pro 25x during the trial, choose **Start Pro now** first, then [change plans](#changing-plans).
 
@@ -81,19 +95,20 @@ A promo code can give a longer trial, up to 730 days, and more trial usage. It r
 | Sandboxes running at once | 1 Small + 2 Mini + 2 Nano at a time | 40 vCPU | 220 vCPU | 440 vCPU | 1,200 vCPU |
 | Sandbox sizes | Nano, Mini and Small | Up to Big (16 vCPU) | Up to Big (16 vCPU) | Up to Big (16 vCPU) | Up to Big (16 vCPU) |
 | Sandbox lifetime | Up to 1 hour | Unlimited | Unlimited | Unlimited | Unlimited |
-| Sandbox starts per minute | 6 | Unlimited | Unlimited | Unlimited | Unlimited |
+| Sandbox starts per minute | 6 | 120 per user on each API server | Unlimited | Unlimited | Unlimited |
 | Replicas per app | 1 | 5 | 5 | 5 | 5 |
 
-Sandbox limits count the vCPU of running sandboxes, not the number of sandboxes. Mini uses 1 vCPU, Small 2, Medium 4, Large 8 and Big 16, so 40 vCPU runs 40 Mini, 20 Small, 10 Medium, 5 Large or 2 Big sandboxes at once. A Nano takes a smaller share: Pro runs up to 100 Nano at once, Pro 5x 500, Pro 10x 1,000 and Pro 25x 2,500, or a mix with other sizes. The trial counts sandboxes by size instead: 1 Small, 2 Mini and 2 Nano at a time. Pro limits apply from your first paid invoice, including a **Start Pro now** payment. Pro 5x, Pro 10x and Pro 25x are paid from the first day, so their limits apply at once. See [Limits](/platform/limits#sandbox-account-limits) for start rates per hour and per day, and for other limits.
+Sandbox limits count the vCPU of running sandboxes, not the number of sandboxes. Mini uses 1 vCPU, Small 2, Medium 4, Large 8 and Big 16, so 40 vCPU runs 40 Mini, 20 Small, 10 Medium, 5 Large or 2 Big sandboxes at once. A Nano takes a smaller share: Pro runs up to 100 Nano at once, Pro 5x 500, Pro 10x 1,000 and Pro 25x 2,500, or a mix with other sizes. The trial counts sandboxes by size instead: 1 Small, 2 Mini and 2 Nano at a time. Pro limits apply from your first paid invoice, including a **Start Pro now** payment. Pro 5x, Pro 10x and Pro 25x are paid from the first day, so their limits apply at once. [GitHub Actions runners](/ci) do not count toward the sandbox vCPU limit; they have limits of their own. See [Limits](/platform/limits#sandbox-account-limits) for start rates per hour and per day, and for other limits.
 
 ## Changing plans
 
-Move between Pro, Pro 5x, Pro 10x and Pro 25x on the Billing page.
+Move between Pro, Pro 5x, Pro 10x and Pro 25x on the Billing page, or run `lizard billing tier <pro|5x|10x|25x>`.
 
-- **Upgrade:** a move to a plan with a higher price starts at once. Lizard charges the difference for the rest of the current month, prorated, and adds the same amount to this month's included usage. The new limits apply at once. For example, a move from Pro to Pro 5x halfway through the month charges about $40 and adds about $40 of included usage.
+- **Upgrade:** a move to a plan with a higher price starts a new month that day, with the new plan's full included usage and limits. Your plan renews on that day of the month from then on. Lizard charges the new plan's full price, less the included usage you had not used in the old month, plus any old-month overage not yet charged. For example, a move from Pro to Pro 5x halfway through a month in which you used $5 charges $99 − $14 = $85, and the new month includes $99 of usage. Lizard CLI 4.0.150 still calls this charge "prorated"; it follows the rule above.
 - **Downgrade:** a move to a plan with a lower price starts with the next month. Until then, you keep your current plan, its included usage and its limits. The Billing page shows the plan that comes next. Choose your current plan again to cancel the downgrade. If your running sandboxes use more vCPU than the new limit when it starts, they keep running, but Lizard refuses new starts and resumes until they fit under the new limit.
 - You cannot change plans during the trial. Start Pro now first.
 - You cannot change plans while an invoice is unpaid. Pay it first.
+- You cannot change plans while a cancel is pending. [Resume](#cancelling) the plan first.
 
 If your bank asks you to confirm an upgrade payment, the Billing page links to the invoice page to do so.
 
@@ -101,9 +116,9 @@ If your bank asks you to confirm an upgrade payment, the Billing page links to t
 
 If a charge fails, whether the monthly plan price, an upgrade or an overage charge:
 
-- You cannot create new resources from the moment the charge fails.
-- If your account has not paid an invoice yet, as when the first charge after the trial fails, running resources pause at once.
-- If it has paid before, running resources keep running for 72 hours, then pause.
+- For 72 hours, everything keeps running and you can still create new resources.
+- If your account has not paid an invoice yet, as when the first charge after the trial fails, that wait is 24 hours.
+- After it, Lizard pauses running resources and blocks new ones. Your [spending cap](#spending-cap) still applies during the wait.
 - Paused resources keep their data; see [what a billing pause keeps](#what-a-billing-pause-keeps).
 
 Pay the open invoice on the Billing page. Once it is paid, Lizard lifts the block and starts paused apps and databases again. Resume paused Sandboxes yourself. Stripe retries a failed charge; if the last retry fails, your plan ends.
@@ -126,6 +141,6 @@ Enterprise accounts pay as you go and get an invoice each month for the month be
 
 ## Idle apps and stored data
 
-An app can use memory and CPU even when it has no requests. [Pause](/cli/pause) the app to stop compute usage, or let it [sleep](/cli/sleep) when idle and wake on the next request. You pay for Persistent Volumes and Managed Object Storage while you keep data in them, even when the app is paused. A paused sandbox costs $0.14 per GB-month of used disk space until you resume or delete it, and so does each snapshot until you delete it.
+An app can use memory and CPU even when it has no requests. [Pause](/cli/pause) the app to stop compute usage, or let it [sleep](/cli/sleep) when idle and wake on the next request. You pay for Persistent Volumes and Managed Object Storage even when the app is paused. A sandbox's Persistent Volume bills on the size you give it, used or not; a volume on an app bills on the space used; Managed Object Storage bills on the data you keep. A paused sandbox costs $0.14 per GB-month of used disk space until you resume or delete it, and so does each snapshot until you delete it.
 
 See [storage and recovery](/platform/storage-and-recovery) before removing data. Read [metrics](/observability/metrics) to compare configured limits with measured use.
