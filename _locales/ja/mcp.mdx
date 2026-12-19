@@ -1,0 +1,228 @@
+---
+title: "Lizard MCP: ChatGPT、Claude Code などの MCP クライアントを接続する"
+description: "ホスト型の Lizard MCP サーバー: URL、OAuth と API キーによるサインイン、Claude Code、ChatGPT、Cursor、Cline の設定、confirm のルール、提供されるツール。"
+---
+
+<span id="lizard-mcp" />
+
+# Lizard MCP
+
+Lizard MCP は、Lizard がホストする MCP サーバーです。ChatGPT、Claude Code、Cursor、Cline などの MCP クライアントから、Sandboxes でのコード実行、アプリのデプロイ、データベースの追加、ワークスペース内のシークレット、ログ、ドメイン、ボリュームの管理ができます。Streamable HTTP で、次の 2 つの URL から利用できます。
+
+| URL | ツール |
+|---|---|
+| `https://lizard.build/mcp` | すべてのツール。[ツール](#tools)を参照してください |
+| `https://lizard.build/mcp/sandboxes` | Sandboxes のツールと、アカウント、プロジェクト、リージョン、上限、請求の読み取りのみ。[Sandboxes 専用](#sandboxes-only)を参照してください |
+
+各呼び出しは呼び出し元自身のトークンで実行され、そのトークンが届くワークスペースとプロジェクトにだけアクセスします。リソースを作成するツールは、CLI やダッシュボードと同じく課金対象のリソースを使います。
+
+エージェントに Lizard CLI を実行させる場合は、[コーディングエージェント](/agents)を参照してください。Lizard で独自の MCP サーバーをホストするには、[リモート MCP ガイド](/guides/deploy-mcp-server)を参照してください。
+
+<span id="sign-in" />
+
+## サインイン
+
+すべてのリクエストは `Authorization: Bearer` ヘッダーでトークンを送ります。トークンには 2 種類あります。
+
+- **OAuth。** OAuth に対応したクライアントは、初回利用時にサインインを行います。貼り付けるものはありません。
+- **API キー。** ヘッダーしか送れないクライアントは、`liz_` API キーを使います。キーは Settings → API keys か [`lizard keys create <name>`](/cli/keys) で作成します。スコープ付きのキーは、そのプロジェクトまたはワークスペースにだけアクセスできます。
+
+有効なトークンのないリクエストは `401` と、OAuth メタデータを指す `WWW-Authenticate` ヘッダーを受け取ります。OAuth クライアントはこれを読んで、どこでサインインするかを見つけます。
+
+<span id="oauth-sign-in" />
+
+### OAuth によるサインイン
+
+1. クライアントがブラウザーで Lizard を開きます。そのブラウザーで Lizard にサインインしていない場合、Lizard はまず GitHub のサインインに移動します。アカウントが Google でサインインする場合は、先に lizard.build でサインインしてください。
+2. 同意ページにクライアント名が表示され、**Approve** または **Deny** を選ぶよう求められます。5 分以内に完了しないと、リクエストは期限切れになります。
+3. 承認すると、クライアントはアクセストークンとリフレッシュトークンを受け取ります。
+
+クライアントの作成者向け:
+
+| 項目 | 値 |
+|---|---|
+| 認可サーバーのメタデータ | `https://lizard.build/.well-known/oauth-authorization-server` |
+| リソースのメタデータ | `https://lizard.build/.well-known/oauth-protected-resource/mcp` と `…/oauth-protected-resource/mcp/sandboxes` |
+| クライアント ID | クライアント ID メタデータドキュメントの HTTPS URL。クライアントシークレットと動的クライアント登録はありません。 |
+| PKCE | 必須、`S256` のみ |
+| スコープ | `mcp` |
+| 認可コード | 1 分以内に 1 回だけ使えます |
+| アクセストークン | 有効期間 1 時間 |
+| リフレッシュトークン | 有効期間 90 日。リフレッシュのたびに新しいトークンが返り、古いトークンは無効になります。古いトークンを再び使うとチェーン全体が無効になり、もう一度サインインが必要になります。 |
+
+<span id="connect-a-client" />
+
+## クライアントを接続する
+
+<span id="claude-code" />
+
+### Claude Code
+
+```bash
+claude mcp add --transport http lizard https://lizard.build/mcp
+```
+
+Claude Code は初回利用時に OAuth のサインインを行います。代わりに API キーを使うには:
+
+```bash
+claude mcp add --transport http lizard https://lizard.build/mcp \
+  --header "Authorization: Bearer liz_your_key"
+```
+
+<span id="chatgpt" />
+
+### ChatGPT
+
+ChatGPT は URL で接続し、OAuth のサインインを自分で行います。**Settings → Security and login → Developer mode** で開発者モードをオンにし、[ChatGPT Plugins](https://chatgpt.com/plugins) で URL `https://lizard.build/mcp` の接続を追加します。
+
+<span id="cursor-and-other-clients-configured-by-json" />
+
+### Cursor など JSON で設定するクライアント
+
+```json
+{
+  "mcpServers": {
+    "lizard": {
+      "url": "https://lizard.build/mcp",
+      "headers": { "Authorization": "Bearer liz_your_key" }
+    }
+  }
+}
+```
+
+<span id="cline" />
+
+### Cline
+
+Cline の `streamableHttp` トランスポートを使います。**Configure MCP Servers** で Cline の設定ファイルを開き、既存のエントリを残したまま、`mcpServers` に次のエントリを追加します。
+
+```json
+{
+  "mcpServers": {
+    "lizard": {
+      "type": "streamableHttp",
+      "url": "https://lizard.build/mcp",
+      "headers": { "Authorization": "Bearer liz_your_key" },
+      "disabled": false,
+      "autoApprove": [],
+      "timeout": 180
+    }
+  }
+}
+```
+
+`autoApprove` は空のままにして、Cline がツールを呼び出すたびに確認するようにします。Cline を再起動し、接続を確認するために `whoami` を呼び出すよう指示してください。
+
+<span id="a-local-process-stdio" />
+
+### ローカルプロセス (stdio)
+
+サーバーをローカルプロセスとして起動するクライアントでは、`npx` で実行します（Node.js が必要です）。
+
+```json
+{
+  "mcpServers": {
+    "lizard": {
+      "command": "npx",
+      "args": [
+        "-y",
+        "--package=https://github.com/lizard-build/lizard-mcp/releases/download/v0.2.20/lizard-build-mcp-0.2.20.tgz",
+        "lizard-mcp"
+      ],
+      "env": { "LIZARD_TOKEN": "liz_your_key" }
+    }
+  }
+}
+```
+
+ローカルプロセスでは OAuth を実行できないため、キーを `LIZARD_TOKEN`（または `LIZARD_API_KEY`）から受け取り、停止するまでそのキーとして動作します。ツールは `/mcp` と同じです。キーがなくてもツールの一覧は表示されますが、どの呼び出しもキーを求めるメッセージとともに失敗します。
+
+<span id="check-the-connection" />
+
+### 接続を確認する
+
+```bash
+curl -sS -X POST https://lizard.build/mcp \
+  -H "Authorization: Bearer liz_your_key" \
+  -H "Content-Type: application/json" \
+  -H "Accept: application/json, text/event-stream" \
+  -d '{"jsonrpc":"2.0","id":1,"method":"tools/list"}'
+```
+
+トークンがない場合、同じ呼び出しは `401` を返します。
+
+<span id="sandboxes-only" />
+
+## Sandboxes 専用
+
+`https://lizard.build/mcp/sandboxes` は 26 個のツールを提供します。下記の sandbox とスナップショットのツール（`sandbox_set_idle_timeout` とスケジュールのツールを除く）に加えて、`whoami`、`workspace_list`、`project_list`、`region_list`、`workspace_limits_get`、`billing_status`、`billing_summary` です。アシスタントにコードの実行だけをさせたい場合に使います。
+
+このエンドポイントでは、ワークスペースやプロジェクトの変更、アプリ、アドオン、シークレット、ドメイン、スケジュール、サポートチケットの操作はできず、クライアントが一覧にないツールを名前で呼び出すこともできません。`sandbox_create` は既存のボリュームを名前または ID で接続できますが、このエンドポイントではボリュームの一覧表示や作成はできません。独自の OAuth リソースメタデータを持ちます。上記と同じ方法で、`/mcp` の代わりに `/mcp/sandboxes` を使って接続します。
+
+```bash
+claude mcp add --transport http lizard-sandboxes https://lizard.build/mcp/sandboxes
+```
+
+<span id="confirm-before-changes" />
+
+## 変更前の確認
+
+MCP には独自の確認プロンプトがないため、次のツールは `true` でなければならない `confirm` 引数を受け取ります。この引数のない呼び出しは失敗します。Lizard MCP はダイアログを表示しません。`confirm: true` は、あなたが承認したことを記録するものです。アシスタントは先にあなたに確認し、それから設定する必要があります。
+
+| 種類 | ツール |
+|---|---|
+| 削除 | `project_delete`、`workspace_delete`、`service_delete`、`secrets_delete`、`domain_delete`、`volume_delete`、`sandbox_delete`、`sandbox_snapshot_delete`、`remove` を指定した `domain_dns_update` |
+| コードの実行またはプロジェクトの一括変更 | `sandbox_create`、`sandbox_exec`、`sandbox_write_file`、`sandbox_fork`、`sandbox_schedule`、`sandbox_schedule_run`、`sandbox_schedule_delete`、`command`、`prompt`、`agent` を変更する場合の `sandbox_schedule_update`、`config_apply` |
+| 認証情報の表示 | `service_reveal`、`secrets_reveal`、`sandbox_reveal` |
+
+何かを変更するツールはすべて `destructiveHint: true` を、読み取りツールはすべて `readOnlyHint: true` を設定するため、クライアントは変更のたびに確認できます。3 つの reveal ツールは何も変更しませんが、読み取り専用とはマークされていないため、クライアントはこれらの前にも確認します。その他のツールは、認証情報、環境変数の値、ビルドログの抜粋をマスクします。
+
+`sandbox_exec` の呼び出しがキャンセルされた場合、タイムアウト（既定で 60 秒、最大 120 秒）を超えた場合、結果が不明なまま終わった場合、Lizard MCP はコマンドを止めるために sandbox 全体とそのファイルを削除します。0 以外の終了コードで終わったコマンドでは、sandbox はそのまま残ります。コマンドは、そのタスク用に作成した sandbox で実行してください。
+
+<span id="tools" />
+
+## ツール
+
+`tools/list` は現在の一覧を返します。ツール名には `snake_case` を使います。
+
+| グループ | ツール | 内容 |
+|---|---|---|
+| アカウントとプロジェクト | `whoami`、`workspace_list`、`workspace_create`、`workspace_delete`、`workspace_pause`、`workspace_resume`、`project_list`、`project_create`、`project_delete`、`project_pause`、`project_resume`、`region_list` | 自分が誰かを表示し、ワークスペースとプロジェクトの一覧表示、作成、[一時停止、再開](/cli/pause)、削除を行い、リージョンを一覧表示します。`project_delete` はサービスとデータベースを 3 日間ゴミ箱に残しますが、プロジェクトの sandbox とそのボリューム、スナップショットはすぐに削除します。 |
+| ワークスペースの上限と再販価格 | `workspace_limits_get`、`workspace_limits_set`、`workspace_resale_pricing_get`、`workspace_resale_pricing_set` | ワークスペースの[上限](/platform/limits#workspace-limits)と、そのスコープ付きキーに表示される[再販価格](/cli/workspace#lizard-workspace-resale-pricing-name-or-id)を読み取り、設定します。メンバーは上限を読み取れます。上限の設定と再販価格のツールを使えるのは所有者だけで、スコープ付きのキーでは使えません。 |
+| 請求の状況 | `billing_status`、`billing_summary` | プラン、トライアル、請求ページへのリンクと、ワークスペースの利用量と支出を読み取ります。 |
+| アプリ | `service_list`、`service_show`、`service_reveal`、`service_create`、`service_set`、`service_rename`、`service_delete`、`service_pause`、`service_resume`、`service_scale`、`service_get_port`、`service_set_port`、`service_sleep_status`、`service_sleep_set` | 空のサービス、または GitHub リポジトリからのサービスを作成し、ビルドと起動の設定を変更し、名前の変更、[スケール](/deploy/scaling)、一時停止、再開、削除を行い、ポートを設定し、[アイドル時にスリープ](/cli/sleep)させます。 |
+| アドオン | `addon_create` | プロジェクトに [Managed Postgres、Managed Redis、Managed Object Storage](/addons) を追加します。 |
+| デプロイ | `deploy_redeploy`、`deploy_restart`、`deploy_events` | 再ビルドと再デプロイ、ビルドなしの再起動を行い、デプロイ履歴とレプリカの状態を読み取ります。 |
+| テンプレート | `template_list`、`template_show`、`template_deploy` | アプリテンプレートを探し、必要な変数を読み取り、新しいプロジェクトとしてデプロイします。 |
+| 構成 | `config_apply` | [`lizard config apply`](/cli/config) と同じように、サービス、アドオン、シークレットを 1 回の呼び出しでプロジェクトに適用します。 |
+| ログとメトリクス | `logs_tail`、`metrics_get` | 直近のランタイムまたはビルドの[ログ](/observability/logs)（ライブストリームではなくスナップショット）と、CPU、メモリ、ネットワークの[メトリクス](/observability/metrics)を読み取ります。 |
+| シークレット | `secrets_list`、`secrets_reveal`、`secrets_set`、`secrets_delete`、`secrets_refs` | サービスまたはプロジェクト全体の[変数とシークレット](/variables)を一覧表示、表示、設定、削除し、プロジェクトで使える `${{name.KEY}}` 参照を一覧表示します。 |
+| ドメイン | `domain_attach`、`domain_verify`、`domain_delete` | アプリに生成済みドメインまたは[カスタムドメイン](/networking#attach-a-custom-domain)を割り当て、DNS を確認し、削除します。 |
+| 購入したドメインと DNS | `domain_owned_list`、`domain_dns_list`、`domain_dns_update` | Lizard で購入したドメインを一覧表示し、その DNS レコードを読み取り、変更します。[購入したドメイン](#bought-domains)を参照してください。 |
+| ボリューム | `volume_list`、`volume_create`、`volume_resize`、`volume_delete` | [sandbox のボリューム](/sandboxes/volumes)を一覧表示、作成、拡張、削除し、アプリのボリュームを追加または削除します。 |
+| Sandboxes | `sandbox_list`、`sandbox_show`、`sandbox_reveal`、`sandbox_create`、`sandbox_exec`、`sandbox_read_file`、`sandbox_write_file`、`sandbox_list_files`、`sandbox_delete`、`sandbox_set_timeout`、`sandbox_set_idle_timeout`、`sandbox_pause`、`sandbox_resume`、`sandbox_fork`、`sandbox_expose_port`、`sandbox_unexpose_port` | sandbox を作成し、コマンドを実行し、テキストファイルを読み書きし、有効期間とアイドル時の一時停止を変更し、一時停止、再開、フォークを行い、ポートに HTTPS URL を割り当てます。 |
+| スナップショット | `sandbox_snapshot`、`sandbox_snapshot_list`、`sandbox_snapshot_update`、`sandbox_snapshot_delete` | 実行中の sandbox を保存し、そこから新しい sandbox を起動できるようにします。対象は同じプロジェクト、または `accountWide: true` を指定すれば同じ所有者の任意のプロジェクトです。アカウント全体のスナップショットはまだすべてのアカウントで使えるわけではありません。アクセスがない場合、API は 403 `ACCOUNT_SNAPSHOTS_NOT_ALLOWED` を返します。 |
+| スケジュール | `sandbox_schedule`、`sandbox_schedule_list`、`sandbox_schedule_update`、`sandbox_schedule_run`、`sandbox_schedule_runs`、`sandbox_schedule_delete` | タイマーで sandbox を起こし、コマンドまたはエージェントのプロンプトを実行します。[スケジュール](/sandboxes/schedules)を参照してください。 |
+| サポート | `support`、`support_list`、`support_show`、`support_reply` | Lizard チームへのチケットを作成し、チケットを一覧表示して読み、返信します。未読の返信は、その後のツールの結果の末尾に追加されます。 |
+
+`service_create`、`addon_create`、`volume_create`、`sandbox_create` は、`region_list` の `region` を渡さない限り `us-east-1` を使います。`sandbox_create` は、ほかの値を指定しない限り、`interpreter` テンプレート、サイズ `small`、5 分の有効期間を使います。
+
+<span id="bought-domains" />
+
+### 購入したドメイン
+
+Lizard API は、Lizard で購入したドメインに対して OAuth トークンを受け付けません。Lizard MCP では、スコープのない API キーだけがそれらを読み取れます。`domain_owned_list` と `domain_dns_list` は使えますが、`domain_dns_update` は失敗し、`domain_attach` は購入したドメインの DNS レコードを設定できません。これらの変更はダッシュボードか `lizard domain dns` で行ってください。
+
+<span id="payments" />
+
+### 支払い
+
+トライアルの開始、支払い、プランの変更、解約は請求ページで行います。何かを作成する前にアカウントの支払いが必要な場合、ツールのエラーの最後に開くべきページが示され、`structuredContent.error` には `code: "PAYMENT_REQUIRED"`、`paymentStatus`、リンクが入ります。
+
+<span id="what-lizard-mcp-doesnt-do" />
+
+### Lizard MCP でできないこと
+
+- 自分のコンピューターのファイルのデプロイ: リモートサーバーからは読み取れません。GitHub リポジトリからデプロイするか、`lizard up` を使ってください。
+- API キー、支払い、[エージェントの認証情報](/cli/agents)の管理: ダッシュボードか Lizard CLI を使ってください。
+- アプリでのシェル、VNC やデスクトップのストリーム、ライブのログストリームを開くこと: sandbox でコマンドを実行するには `sandbox_exec` を使ってください。

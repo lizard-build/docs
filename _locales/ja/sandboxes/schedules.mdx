@@ -28,15 +28,22 @@ lizard sandbox create -t claude --timeout 0 --every 5m \
   --prompt "Continue the research in /workspace/research; append findings to notes.md"
 ```
 
-sandbox の期限が切れないように、`--timeout 0` を付けて作成してください。
+sandbox の期限が切れないように、`--timeout 0` を付けて作成してください。トライアル中は `0` が 1 時間を意味します。sandbox は起動から 1 時間後に削除され、そのスケジュールも一緒に終了します。
 
-sandbox が新しいスケジュールを受け付けるのは、作成から最初の 15 分間だけです。それ以降は API が 409 `SCHEDULE_ONLY_AT_CREATE` を返すため、必要なスケジュールを付けて新しい sandbox を作成してください。sandbox にすでにあるスケジュールは、引き続き変更、実行、オフへの切り替え、削除ができます。
+`lizard sandbox create` は、プロンプトのスケジュールにテンプレートのエージェントを割り当てます。オフの状態でスケジュールを作成するには、`lizard sandbox schedule` に `--disabled` を付けるか、API で `enabled: false` を指定します。名前を付けるには、`create` では `--schedule-name`、`schedule` では `--name`、API では `name` を使います。
 
-SDK または API では、sandbox を作成した直後にスケジュールを設定します。
+sandbox が新しいスケジュールを受け付けるのは、作成から最初の 15 分間だけです。その間は、`lizard sandbox schedule <sandbox-id>` で同じオプションを使ってスケジュールを追加できます。それ以降は API が 409 `SCHEDULE_ONLY_AT_CREATE` を返すため、必要なスケジュールを付けて新しい sandbox を作成してください。sandbox にすでにあるスケジュールは、引き続き変更、実行、オフへの切り替え、削除ができます。
+
+SDK または API では、sandbox を作成した直後にスケジュールを設定します。API は `agent` を渡さない限りプロンプトを `codex` で実行するため、テンプレートのエージェントを指定してください。
 
 ```ts
 const sandbox = await Sandbox.create('claude', { projectId, timeoutMs: 0 });
-await sandbox.schedule({ every: '5m', prompt: 'Continue the research in /workspace/research' });
+await sandbox.schedule({ every: '5m', agent: 'claude', prompt: 'Continue the research in /workspace/research' });
+```
+
+```python
+sandbox = Sandbox.create("claude", project_id=project_id, timeout_ms=0)
+sandbox.schedule(every="5m", agent="claude", prompt="Continue the research in /workspace/research")
 ```
 
 <span id="when-it-runs" />
@@ -45,7 +52,7 @@ await sandbox.schedule({ every: '5m', prompt: 'Continue the research in /workspa
 
 | オプション | CLI | API フィールド |
 |---|---|---|
-| 固定の間隔。1 分から 30 日まで | `--every 5m` | `every: "5m"` |
+| 固定の間隔。1 分から 30 日まで | `--every 5m`（`90s`、`2h`、`1d` も可） | `every: "5m"`、または秒数 |
 | 1 日 1 回 | `--daily-at 09:00`（月曜から金曜だけにするには `--weekdays` を追加） | `cron: "0 9 * * *"` または `"0 9 * * 1-5"` |
 | 5 フィールドの cron 式 | `--cron "0 */6 * * *"` | `cron` |
 
@@ -56,17 +63,17 @@ await sandbox.schedule({ every: '5m', prompt: 'Continue the research in /workspa
 ## 実行する内容
 
 - **コマンド**（`--command`）: どのテンプレートでも、`/workspace` で root として実行します。終了コード 0 が成功です。バックグラウンドに残したプロセスは、sandbox がスリープすると終了します。
-- **エージェントのプロンプト**（`--prompt`、`--prompt-file`）: 実行のたびに、プロジェクトに接続されたエージェントを使って、コーディングエージェントとの新しい会話を始めます。状態はファイルに保存してください。エージェントに、メモ用のファイルを読んで更新するよう指示します。sandbox はエージェント用のテンプレート（`claude`、`codex`、`opencode`、`pi`、`prime`）から作成したものである必要があります。ほかのテンプレートでは、API は 400 `AGENT_NOT_IN_SANDBOX` を返します。`--agent`、`-m`、`--effort` で、エージェント、モデル、推論の強さを選びます。
+- **エージェントのプロンプト**（`--prompt`、`--prompt-file`）: 実行のたびに、プロジェクトに接続されたエージェントを使って、コーディングエージェントとの新しい会話を始めます。状態はファイルに保存してください。エージェントに、メモ用のファイルを読んで更新するよう指示します。sandbox はエージェント用のテンプレート（`claude`、`codex`、`opencode`、`pi`、`prime`）から作成したものである必要があります。ほかのテンプレートでは、API は 400 `AGENT_NOT_IN_SANDBOX` を返します。API がこれを確認できるのは sandbox の実行中だけです。エージェントのない一時停止中の sandbox に設定したプロンプトのスケジュールは、最初の実行でオフになります。`--agent`、`-m`、`--effort` で、エージェント、モデル、推論の強さを選びます。
 
 <span id="how-a-run-goes" />
 
 ## 実行の流れ
 
-1. 一時停止中の sandbox を起こします。すでに実行中の sandbox はそのまま使い、実行後も動かしたままにします。
-2. コマンドまたはプロンプトを実行します。別の制限（作成時の `--run-timeout`、最大 6 時間）を設定しないかぎり、実行は 10 分後に停止されます。
+1. 一時停止中の sandbox を起こします。起こす処理は、通常の再開と同じく [sandbox の上限](/platform/limits#sandbox-account-limits)に数えられます。空きがない場合、実行は `Sandbox limit: …` で失敗します。すでに実行中の sandbox はそのまま使い、実行後も動かしたままにします。
+2. コマンドまたはプロンプトを実行します。別の制限（作成時の `--run-timeout`、`schedule` の `--timeout`、API の `timeoutSeconds`）を 10 秒から 6 時間の範囲で設定しないかぎり、実行は 10 分後に停止されます。
 3. 実行のために起こした sandbox は、再びスリープします。スリープで保持されるのはファイルだけです。プロセスは終了し、次の実行は新しく起動します。
 
-次の実行の時刻になっても前の実行が続いている場合、その回はスキップされます。実行が 5 回連続で失敗すると、スケジュールはオフになります。理由はスケジュールに表示されます。
+次の実行の時刻になっても前の実行が続いている場合、その回はスキップされます。実行が 5 回連続で失敗すると、スケジュールはオフになります。理由はスケジュールに表示されます。一部の失敗では、すぐにオフになります。sandbox が削除されたかクラッシュした場合、スケジュールの作成者が sandbox へのアクセスを失った場合、アカウントでスケジュールが使えなくなった場合、sandbox にそのエージェントがない場合です。
 
 <span id="see-and-manage-schedules" />
 
@@ -81,8 +88,47 @@ lizard sandbox schedule-runs                 # the project's latest runs, across
 lizard sandbox schedule-runs <sch_id> -o     # one schedule's runs; -o prints the latest output
 lizard sandbox schedule-run <sch_id> --wait  # run now and print the result
 lizard sandbox schedule-set <sch_id> --off   # or --on, --every 15m, ...
-lizard sandbox unschedule <sch_id>
+lizard sandbox unschedule <sch_id>           # or schedule-rm
 ```
+
+`schedule-runs` は 20 回分の実行を表示します。`-n` で最大 200 回分まで表示でき、`-p` で別のプロジェクトを選べます。スケジュールを今すぐ実行すると、スケジュールはオンにも戻ります。実行中は、今すぐ実行の操作に 409 `SCHEDULE_RUNNING` が返ります。
+
+Lizard SDK では次のようにします。
+
+```ts
+import { Sandbox } from '@lizard-build/sdk';
+
+const schedules = await sandbox.schedules();          // this sandbox's schedules
+const all = await Sandbox.listSchedules();            // every schedule you can see
+const one = await Sandbox.getSchedule(schedules[0].id);
+await Sandbox.updateSchedule(one.id, { every: '15m' }); // { enabled: false } switches it off
+await Sandbox.runSchedule(one.id);                    // run now; also switches it on
+const runs = await Sandbox.scheduleRuns(one.id, { limit: 50 });
+await Sandbox.deleteSchedule(one.id);
+```
+
+```python
+from lizard import Sandbox
+
+schedules = sandbox.schedules()
+all_schedules = Sandbox.list_schedules()
+one = Sandbox.get_schedule(schedules[0]["id"])
+Sandbox.update_schedule(one["id"], every="15m")  # enabled=False switches it off
+Sandbox.run_schedule(one["id"])
+runs = Sandbox.schedule_runs(one["id"], limit=50)
+Sandbox.delete_schedule(one["id"])
+```
+
+Python のメソッドは dict を返します。`schedule` と `updateSchedule` は次のオプションを受け取ります。
+
+| TypeScript | Python | 意味 |
+|---|---|---|
+| `every`、`cron`、`timezone` | `every`、`cron`、`timezone` | 実行のタイミング。[実行のタイミング](#when-it-runs)を参照してください |
+| `prompt` または `command` | `prompt` または `command` | 実行する内容 |
+| `agent`、`model`、`reasoningEffort` | `agent`、`model`、`reasoning_effort` | プロンプト用。`agent` の既定値は `codex` です |
+| `timeoutSeconds` | `timeout_seconds` | 実行をこの時間で停止します。10 から 21,600（既定値 600） |
+| `name` | `name` | ラベル |
+| `enabled` | `enabled` | `false` でオフになります |
 
 <span id="limits" />
 

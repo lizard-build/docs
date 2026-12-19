@@ -1,0 +1,407 @@
+---
+title: "Lizard SDK のプラットフォーム API"
+description: "Lizard クライアントを使い、TypeScript または Python から、プロジェクト、サービス、Managed Postgres、Managed Redis、シークレット、ドメイン、API キー、請求を管理します。"
+---
+
+<span id="sdk-platform-apis" />
+
+# SDK: プラットフォーム API
+
+Lizard SDK の `Lizard` クライアントを使うと、コードから Lizard のほかの部分を扱えます。対象は、ワークスペース、プロジェクト、サービス、アドオン、シークレット、ドメイン、API キー、メトリクス、請求です。それぞれの部分は、`lizard.services` や `lizard.addons` のように、クライアント上の専用の名前空間にあります。sandbox の呼び出しについては、[SDK リファレンス](/sandboxes/sdk-reference)を参照してください。
+
+<span id="the-lizard-client" />
+
+## Lizard クライアント
+
+```ts
+import { Lizard } from '@lizard-build/sdk';
+
+const lizard = new Lizard({ project: 'my-project' });
+const projects = await lizard.projects.list();
+```
+
+```python
+from lizard import Lizard
+
+lizard = Lizard(project="my-project")
+projects = lizard.projects.list()
+```
+
+| TypeScript | Python | 設定する内容 |
+|---|---|---|
+| `project` | `project` | プロジェクトの ID、slug、名前のいずれか。これが必要なのは `create`、`projectId()`（Python では `project_id()`）、`volumes` だけです。名前空間は呼び出しごとに ID を受け取ります。 |
+| `apiKey` | `api_key` | 送信するキー。 |
+| `apiUrl` | `api_url` | API のアドレス。 |
+
+TypeScript のコンストラクターにはオブジェクトが必要です。オプションを渡さない場合は `new Lizard({})` と書いてください。
+
+クライアントは次の順にキーを探します:
+
+1. `apiKey`（Python では `api_key`）。
+2. 環境変数 `LIZARD_API_KEY`。
+3. [`lizard login`](/cli/login) が `~/.lizard/config.json` に保存したサインイン。`LIZARD_HOME` を設定している場合は `$LIZARD_HOME/.lizard/config.json` に保存したサインイン。
+
+どれもない場合、コンストラクターは例外を投げます（Python では `ValueError` を raise します）。クライアントは、API キーを `X-API-Key` ヘッダーで、CLI のセッショントークンを `Authorization: Bearer` として送ります。API の URL は、`apiUrl`（Python では `api_url`）、次に `LIZARD_API_URL`、最後に `https://lizard.build` の順に決まります。
+
+`lizard.create()`、`lizard.connect()`、`lizard.list()` は、クライアントのキーで `Sandbox` のメソッドを呼び出します。`Sandbox.create` などの静的な呼び出しはクライアントのキーを使わず、同じ順序でキーを探し直します。そのため、`apiKey`（Python では `api_key`）を渡すか、クライアント経由で呼び出してください。
+
+<span id="volumes" />
+
+## ボリューム
+
+`lizard.volumes` は、クライアントのプロジェクトの [Persistent Volumes](/sandboxes/volumes) を扱います。呼び出しは、プロジェクトの引数がないことを除いて、静的な `Volume` メソッドと同じです。
+
+| TypeScript | Python | 機能 |
+|---|---|---|
+| `volumes.create(name, { sizeGb, region })` | `volumes.create(name, size_gb=5, region=None)` | ボリュームを作成。既定は 5 GB。使用中の名前では `ConflictError` を投げる。 |
+| `volumes.getOrCreate(name, { sizeGb })` | `volumes.get_or_create(name, size_gb=5)` | この名前のボリュームを返すか、なければ作成する。既存のボリュームはサイズが変わらない。 |
+| `volumes.get(nameOrId)` | `volumes.get(name_or_id)` | 1 つのボリュームを取得。 |
+| `volumes.list()` | `volumes.list()` | プロジェクトのボリュームを一覧表示。 |
+| `volumes.resize(nameOrId, sizeGb)` | `volumes.resize(name_or_id, size_gb)` | ボリュームのサイズを変更。 |
+| `volumes.delete(nameOrId)` | `volumes.delete(name_or_id)` | ボリュームを削除。 |
+
+```ts
+await lizard.volumes.getOrCreate('scratch', { sizeGb: 10 });
+const sandbox = await lizard.create('base', { volumeName: 'scratch' });
+```
+
+```python
+lizard.volumes.get_or_create("scratch", size_gb=10)
+sandbox = lizard.create("base", volume_name="scratch")
+```
+
+## whoami
+
+`whoami()` は、[`lizard whoami`](/cli/whoami) と同じように、キーの背後にあるアカウントを返します。スコープのないキーや CLI のサインインは、アカウントの `id`、`username`、`email`、`avatarUrl` などを受け取ります。スコープ付きキーは、誰のアカウントかを知ることはありません。受け取るのは `scoped: true` と `scopes` だけです。`scopes` は、キーが届くプロジェクトとワークスペースの一覧で、それぞれに `type`、`id`、`name` があります。TypeScript の呼び出しは `Account` オブジェクトを返し、Python の呼び出しは `dict` を返します。
+
+```ts
+const me = await lizard.whoami();
+console.log(me.scoped ? me.scopes : me.username);
+```
+
+```python
+me = lizard.whoami()
+print(me["scopes"] if me.get("scoped") else me["username"])
+```
+
+<span id="workspaces-and-api-keys" />
+
+## ワークスペースと API キー
+
+ワークスペースにはプロジェクトが入り、プロジェクトにはサービス、アドオン、sandbox、ボリュームが入ります。自分のユーザーの 1 人をほかのユーザーから分けるには、そのユーザーにワークスペースと、そのワークスペースに限定したキーを渡します。これは、スコープのないキーを使って自分のサーバーで実行してください:
+
+```ts
+const workspace = await lizard.workspaces.create({ name: 'user-42' });
+const project = await lizard.projects.create({ workspaceId: workspace.id, name: 'default' });
+const key = await lizard.apiKeys.create({ name: 'user-42', workspaces: [workspace.id] });
+// key.key is the full key. The API returns it only here: store it now.
+```
+
+```python
+workspace = lizard.workspaces.create(name="user-42")
+project = lizard.projects.create(workspace_id=workspace.id, name="default")
+key = lizard.api_keys.create(name="user-42", workspaces=[workspace.id])
+# key.key is the full key. The API returns it only here: store it now.
+```
+
+スコープのないキーは、アカウントが届くすべてのものに届きます。スコープ付きキーは、より広いアクセス権を持つキーを作成できず、ワークスペースも作成できません（HTTP 403、`code` は `ACCOUNT_SCOPE_REQUIRED`）。プロジェクトは、キーの対象となるワークスペースにだけ作成できます（それ以外では HTTP 403、`PROJECT_OUT_OF_SCOPE`）。請求は、ワークスペースを所有するアカウントに残ります。
+
+| TypeScript | Python | 機能 |
+|---|---|---|
+| `workspaces.list()` | `workspaces.list()` | キーから見えるワークスペースを一覧表示。 |
+| `workspaces.find(nameOrSlugOrId)` | `workspaces.find(name_or_slug_or_id)` | ID、slug、名前の完全一致で 1 つを探す。見つからない場合は `null`（Python では `None`）。 |
+| `workspaces.create({ name })` | `workspaces.create(name=...)` | ワークスペースを作成し、自分がその所有者になる。スコープのないキーが必要。 |
+| `workspaces.pause(id)` / `workspaces.resume(id)` | `workspaces.pause(id)` / `workspaces.resume(id)` | ワークスペース内のすべてのアプリとマネージドデータベースを一時停止または再開。所有者のみ。 |
+| `workspaces.getLimits(id)` | `workspaces.get_limits(id)` | ワークスペースの上限と現在の使用量。TypeScript は `{ limits, usage }` を返し、Python は両方を含む 1 つのオブジェクトを返す。 |
+| `workspaces.setLimits(id, { maxRunningSandboxes, maxCpuVcpus, maxMemoryMb, maxDiskGb })` | `workspaces.set_limits(id, max_running_sandboxes=..., ...)` | ワークスペースで同時に実行できる量に上限を設定。省略したフィールドはそのまま。`null`（Python では `None`）で上限を外す。所有者のみで、スコープのないキーが必要。 |
+| `workspaces.delete(id, { force })` | `workspaces.delete(id, force=False)` | 空のワークスペースを削除。`force` を指定するとアプリ、アドオン、プロジェクトも削除するが、sandbox、ボリューム、スナップショットは削除しないため、それらを先に削除する。 |
+| `apiKeys.list()` | `api_keys.list()` | キーを一覧表示。キー全体ではなく短いプレビューを表示。 |
+| `apiKeys.create({ name, workspaces, projects })` | `api_keys.create(name=..., workspaces=..., projects=...)` | キーを作成。スコープのないキーにするには `workspaces` と `projects` を省略する。 |
+| `apiKeys.delete(id)` | `api_keys.delete(id)` | キーを無効にする。キーはすぐに使えなくなる。 |
+
+`maxRunningSandboxes` を超えると、ワークスペースでの sandbox の作成、フォーク、再開は HTTP 429 と `WORKSPACE_SANDBOX_LIMIT` で失敗します。`maxCpuVcpus` と `maxMemoryMb` は、ワークスペースのアプリとデータベースの使用量を数えます。どちらかに達するか超えると、そこでのデプロイ、再起動、スケールアップ、再開、新しいデータベースは HTTP 429 と `WORKSPACE_USAGE_LIMIT` で失敗します。`maxDiskGb` は、データベースとボリュームが保持するデータを数えます。これに達するか超えると、新しいボリューム、ボリュームの拡張、新しいデータベースが同じように失敗します。すでに実行中のサービスは動き続けます。ターミナルからキーを作成するには、[`lizard keys`](/cli/keys) を参照してください。
+
+<span id="projects" />
+
+## プロジェクト
+
+| TypeScript | Python | 機能 |
+|---|---|---|
+| `projects.list({ workspaceId })` | `projects.list(workspace_id=None)` | キーが届くプロジェクトを一覧表示。 |
+| `projects.get(id)` | `projects.get(id)` | 1 つのプロジェクトを取得。 |
+| `projects.create({ workspaceId, name })` | `projects.create(workspace_id=..., name=...)` | プロジェクトを作成。 |
+| `projects.update(id, { name })` | `projects.update(id, name=...)` | プロジェクトの名前を変更。 |
+| `projects.delete(id)` | `projects.delete(id)` | プロジェクトを削除。 |
+| `projects.pause(id)` / `projects.resume(id)` | `projects.pause(id)` / `projects.resume(id)` | すべてのアプリとマネージドデータベースを一時停止または再開。それぞれ URL、ホスト、パスワード、設定、ボリュームを保持する。`done` と `skipped` を返し、スキップしたものにはそれぞれ理由が付く。 |
+| `projects.services(id)` | `projects.services(id)` | プロジェクトのアプリとアドオンを一覧表示。 |
+| `projects.apply(id, config)` | `projects.apply(id, config)` | サービス、アドオン、シークレットを 1 回の呼び出しで変更。`revision` を渡すと、その後に誰かが設定を変更していた場合に変更を拒否する。 |
+| `projects.logs(id, { service, level, limit, since, until })` | `projects.logs(id, service=..., ...)` | 最近のログを読み取る。 |
+| `projects.streamLogs(id)` | `projects.stream_logs(id)` | ログを届いた順に追う。 |
+| `projects.volumeLimits(id)` | `projects.volume_limits(id)` | 新しいボリュームのサイズ上限と料金。 |
+
+<span id="services" />
+
+## サービス
+
+| TypeScript | Python | 機能 |
+|---|---|---|
+| `services.list({ projectId })` | `services.list(project_id=...)` | プロジェクトのサービスを一覧表示。 |
+| `services.get(id)` | `services.get(id)` | 1 つのサービスを `status` と `deployStatus` 付きで取得。 |
+| `services.deploy({ projectId, name, repoUrl, branch, ... })` | `services.deploy(project_id=..., name=..., repo_url=..., ...)` | GitHub リポジトリからサービスを作成してデプロイ。プロジェクトですでに使われている名前の場合は、そのサービスを再デプロイする。`DeployHandle` を返す。 |
+| `services.upload({ projectId, name, source })` | `services.upload(project_id=..., name=..., source=...)` | コードの `.tar.gz` をデプロイ。既存のサービスにデプロイするには、`name` の代わりに `serviceId`（Python では `service_id`）を渡す。`DeployHandle` を返す。 |
+| `services.redeploy(id)` | `services.redeploy(id)` | 現在のソースからもう一度ビルド。`DeployHandle` を返す。 |
+| `services.restart(id)` | `services.restart(id)` | ビルドせずに再起動。 |
+| `services.update(id, opts)` | `services.update(id, opts)` | `startCommand` や `branch` などの設定を変更。実行中に設定が変更された場合は `ConflictError` を投げる。 |
+| `services.scale(id, { replicas, cpuMillis, memoryMi })` | `services.scale(id, replicas=..., cpu_millis=..., memory_mi=...)` | レプリカ、CPU、メモリを設定。 |
+| `services.pause(id)` / `services.resume(id)` | `services.pause(id)` / `services.resume(id)` | 0 にスケールし、元に戻す。一時停止したサービスは URL、設定、シークレット、ボリュームを保持する。 |
+| `services.getSleep(id)` / `services.setSleep(id, { enabled, idleMinutes })` | `services.get_sleep(id)` / `services.set_sleep(id, enabled=..., idle_minutes=...)` | サービスが[アイドル時にスリープ](/cli/sleep)し、次のリクエストで起動するようにする。`idleMinutes` は 5～1440。 |
+| `services.exec(id, cmd)` | `services.exec_(id, cmd)` | サービス内でコマンドを実行し、`stdout`、`stderr`、`exitCode` を返す。 |
+| `services.logs(id, { limit, since })` | `services.logs(id, limit=200, since=None)` | 最近のログ行を読み取る。最大 1000 行。 |
+| `services.streamLogs(id)` / `services.buildLogs(buildId)` | `services.stream_logs(id)` / `services.build_logs(build_id)` | 実行時またはビルドのログを追う。 |
+| `services.delete(id)` | `services.delete(id)` | サービスを削除。 |
+
+`deploy`、`upload`、`redeploy` は、ビルドが始まるとすぐに戻ります。これらが返す `DeployHandle` でビルドを追跡します:
+
+- `serviceId`（Python では `service_id`）: サービスの ID。
+- `logs()`: ビルドが終わるまでビルドログの行を返します。
+- `wait({ timeoutMs, pollMs })`（Python では `wait(timeout_ms=..., poll_ms=...)`）: サービスが動き出すまで、既定では最長 10 分間、3 秒ごとに確認します。`{ url, status }` を返します。`url` はサービスの `https://` アドレス、または `null`（Python では `None`）です。ビルドが失敗するかサービスがクラッシュした場合は `LizardError` を、時間切れの場合は `TimeoutError` を投げます。
+
+`deploy` が戻る前に待つには、`waitForDeploy: true`（Python では `wait_for_deploy=True`）を渡します。プライベートリポジトリには [GitHub](/deploy/github#private-repositories) 経由のアクセスが必要です。
+
+```ts
+const deploy = await lizard.services.deploy({
+  projectId: project.id,
+  name: 'api',
+  repoUrl: 'https://github.com/acme/api',
+  branch: 'main',
+});
+for await (const line of deploy.logs()) console.log(line);
+const { url } = await deploy.wait();
+console.log('Live at', url);
+```
+
+```python
+deploy = lizard.services.deploy(
+    project_id=project.id,
+    name="api",
+    repo_url="https://github.com/acme/api",
+    branch="main",
+)
+for line in deploy.logs():
+    print(line)
+result = deploy.wait()
+print("Live at", result["url"])
+```
+
+<span id="addons-and-secrets" />
+
+## アドオンとシークレット
+
+`addons.create` の `type` には、Managed Postgres なら `'postgres'`、Managed Redis なら `'redis'`、Managed Object Storage なら `'s3'` を指定します。それぞれが持つ変数は [Managed Addons](/addons) を参照してください。
+
+| TypeScript | Python | 機能 |
+|---|---|---|
+| `addons.list({ projectId })` | `addons.list(project_id=...)` | プロジェクトのアドオンを一覧表示。 |
+| `addons.get(projectId, addonId)` | `addons.get(project_id, addon_id)` | 1 つのアドオンを取得。 |
+| `addons.create({ projectId, type, name, version, region, vcpu, memoryMb, storageGb })` | `addons.create(project_id=..., type=..., name=..., version=..., region=..., cpu_millis=..., memory_mi=..., storage_mi=...)` | アドオンを作成。その種類で最初のアドオンには、種類が名前として付く。 |
+| `addons.resize(projectId, addonId, { vcpu, memoryMb, storageGb })` | `addons.resize(project_id, addon_id, cpu_millis=..., memory_mi=..., storage_mi=...)` | CPU、メモリ、ディスクを変更。Python では、`cpu_millis` は 1000 の倍数でなければならない。 |
+| `addons.rename(projectId, addonId, name)` | `addons.rename(project_id, addon_id, name)` | アドオンの名前を変更。古い名前への参照は機能しなくなる。 |
+| `addons.secrets(projectId, addonId)` | `addons.secrets(project_id, addon_id)` | `DATABASE_URL` など、アドオンの変数を一覧表示。 |
+| `addons.redeploy(projectId, addonId)` | `addons.redeploy(project_id, addon_id)` | アドオンを再起動。 |
+| `addons.pause` / `addons.resume` | `addons.pause` / `addons.resume` | Managed Postgres または Managed Redis を一時停止または再開。ホスト、ポート、パスワード、データは保持される。 |
+| `addons.getSleep` / `addons.setSleep` | `addons.get_sleep` / `addons.set_sleep` | Managed Postgres または Managed Redis がアイドル時にスリープするようにする。 |
+| `addons.logs(projectId, addonId)` | `addons.logs(project_id, addon_id)` | アドオンのログを読み取る。 |
+| `addons.delete(projectId, addonId)` | `addons.delete(project_id, addon_id)` | アドオンを削除。 |
+| `secrets.list(projectId, { serviceId })` | `secrets.list(project_id, service_id=None)` | プロジェクトの共有シークレット、または 1 つのサービスのシークレットを一覧表示。 |
+| `secrets.set(projectId, { key, value, serviceId })` | `secrets.set(project_id, {"KEY": "value"}, service_id=None)` | 1 つ以上のシークレットを設定。サービスを指定しない場合、シークレットはプロジェクト内のすべてのサービスで共有される。TypeScript は配列も受け付ける。 |
+| `secrets.delete(projectId, { key, serviceId })` | `secrets.delete(project_id, key, service_id=None)` | シークレットを削除。 |
+| `secrets.refs(projectId, serviceId)` | `secrets.refs(project_id, service_id=None)` | 使える[参照](/variables/references)を一覧表示。 |
+
+Lizard は新しいシークレットを実行中のサービスに適用します。サービスからアドオンを指すには、`${{postgres.DATABASE_URL}}` のような参照を使います:
+
+```ts
+const pg = await lizard.addons.create({ projectId: project.id, type: 'postgres' });
+await lizard.secrets.set(project.id, {
+  serviceId: deploy.serviceId,
+  key: 'DATABASE_URL',
+  value: '${{' + pg.name + '.DATABASE_URL}}',
+});
+```
+
+```python
+pg = lizard.addons.create(project_id=project.id, type="postgres")
+lizard.secrets.set(
+    project.id,
+    {"DATABASE_URL": "${{" + pg.name + ".DATABASE_URL}}"},
+    service_id=deploy.service_id,
+)
+```
+
+<span id="domains-and-storage" />
+
+## ドメインとストレージ
+
+| TypeScript | Python | 機能 |
+|---|---|---|
+| `domains.list(serviceId)` | `domains.list(service_id)` | サービスのドメインを、それぞれの `verified` 付きで一覧表示。 |
+| `domains.info(serviceId)` | `domains.info(service_id)` | ドメインの状態全体: 有効なドメイン、保留中のドメイン、CNAME のターゲット。 |
+| `domains.add(serviceId, domain)` | `domains.add(service_id, domain)` | カスタムドメインを追加。作成する DNS レコードを返す。 |
+| `domains.verify(serviceId, domain)` | `domains.verify(service_id, domain)` | DNS を確認し、ドメインを有効にする。 |
+| `domains.generate(serviceId)` | `domains.generate(service_id)` | サービスに `onlizard.com` のアドレスを付ける。 |
+| `domains.delete(serviceId, hostname)` | `domains.delete(service_id, hostname)` | ドメインを削除。 |
+| `storage.list(projectId, addonId, { bucket, prefix })` | `storage.list(project_id, addon_id, bucket="default", prefix=None)` | Managed Object Storage のバケット内のオブジェクトを一覧表示。 |
+| `storage.upload(projectId, addonId, { key, source, bucket, contentType })` | `storage.upload(project_id, addon_id, key=..., source=..., bucket="default", content_type=...)` | オブジェクトをアップロード。`key`、`etag`、`size`、`url` を返す。 |
+
+<span id="metrics-and-regions" />
+
+## メトリクスとリージョン
+
+`range` は `'1h'`（既定）、`'6h'`、`'24h'`、`'7d'`、`'14d'`、`'30d'` のいずれかです。
+
+| TypeScript | Python | 機能 |
+|---|---|---|
+| `metrics.cpu(id, range)`、`memory`、`network`、`disk` | `metrics.cpu(id, range="1h")`、`memory`、`network`、`disk` | サービスの 1 つの系列を、`t` と `value` を持つ点として返す。 |
+| `metrics.all(id, range)` | `metrics.all(id, range="1h")` | サービスのすべての系列をまとめて返す。 |
+| `metrics.service(id, range)` | `metrics.service(id, range="1h")` | サービスの生のメトリクス。 |
+| `metrics.addon(projectId, addonId, range)` | `metrics.addon(project_id, addon_id, range="1h")` | アドオンの生のメトリクス。 |
+| `metrics.project(id, { range, live })` | `metrics.project(id, range="1h", live=False)` | プロジェクト全体のメトリクス。 |
+| `metrics.cost(projectId, range)` | `metrics.cost(project_id, range="30d")` | 期間中のプロジェクトの費用（USD）、または `null`（Python では `None`）。 |
+| `regions.list()` | `regions.list()` | リージョンを、それぞれの `available` 付きで一覧表示。ID は `region` に指定する値です。 |
+
+<span id="billing" />
+
+## 請求
+
+Lizard Pro は月額 $19 で、$19 分の利用が含まれます。それを超えた利用は pay as you go です。プラン、トライアル、料金は[請求](/platform/billing)を参照してください。請求の呼び出しには、スコープのないキーが必要です。例外はワークスペース ID を指定した `subscription` です。スコープ付きキーは HTTP 403 と `ACCOUNT_SCOPE_REQUIRED` を受け取ります。
+
+| TypeScript | Python | 機能 |
+|---|---|---|
+| `billing.subscription({ workspaceId })` | `billing.subscription(workspace_id=None)` | プラン、その `tier`、トライアル、今月の含まれる利用分と超過分（`period`）、次回の請求、未払いの請求書。ワークスペース ID を指定すると、ワークスペースの所有者のプランを、カードと請求書のフィールドなしで返す。 |
+| `billing.startCheckout({ returnUrl, tier })` | `billing.start_checkout(return_url=None, tier=None)` | Stripe Checkout を開き、その `url` を返す。アカウントがトライアルを使える場合はトライアル、そうでなければすぐに Pro を開始する。`tier` が `'pro_99'`、`'pro_199'`、`'pro_499'`（Pro 5x、Pro 10x、Pro 25x）の場合はトライアルがなく、当日に請求される。 |
+| `billing.changeTier(tier)` | `billing.change_tier(tier)` | 有料プランを `'pro'`、`'pro_99'`、`'pro_199'`、`'pro_499'` に変更。トライアル中は使えない（HTTP 409、`TRIAL_ACTIVE`）。 |
+| `billing.startProNow()` | `billing.start_pro_now()` | トライアルを終了し、$19 を請求して最初の有料月を始める。 |
+| `billing.cancel()` | `billing.cancel()` | 月またはトライアルの終わりに解約。Pro が終了する日時を返す。 |
+| `billing.resume()` | `billing.resume()` | 解約を取り消す。 |
+| `billing.redeemPromo(code)` | `billing.redeem_promo(code)` | 最初の支払いの前に、プロモコードを利用する。 |
+| `billing.paymentMethods()` | `billing.payment_methods()` | 保存されたカードを一覧表示。カードは Checkout または請求ページで追加する。 |
+| `billing.removePaymentMethod(id)` | `billing.remove_payment_method(id)` | 保存されたカードを削除。 |
+
+アップグレードすると、その日に新しい月が始まります。料金は、新しいプランの全額から旧月の未使用の含まれる利用分を引き、旧月のまだ請求していない超過分を加えた額です。新しい上限は、その請求が支払われると適用されます。`changeTier` は `status` に `'upgraded'` を返します。銀行が確認を求める場合、`status` は `'requires_action'` で、`invoiceUrl`（Python では `invoice_url`）が開くべきページです。ダウングレードは次の期間から始まり、`status` は `'scheduled'` です。Checkout と請求書は、人がブラウザーで完了する Web ページです。SDK は支払いを再試行しないため、これらのメソッドはアカウントの所有者が求めたときにだけ呼び出してください。
+
+```ts
+const sub = await lizard.billing.subscription();
+if (sub.plan === 'none' && sub.trial.eligible) {
+  const { url } = await lizard.billing.startCheckout();
+  console.log('Start the trial:', url);
+} else if (sub.period) {
+  console.log(`${sub.period.usedCents} of ${sub.period.includedCents} cents used`);
+}
+```
+
+```python
+sub = lizard.billing.subscription()
+if sub.plan == "none" and sub.trial.eligible:
+    print("Start the trial:", lizard.billing.start_checkout().url)
+elif sub.period:
+    print(f"{sub.period.used_cents} of {sub.period.included_cents} cents used")
+```
+
+<span id="github-and-github-actions-runners" />
+
+## GitHub と GitHub Actions ランナー
+
+| TypeScript | Python | 機能 |
+|---|---|---|
+| `github.status()` | `github.status()` | アカウントが GitHub に接続しているかどうか。 |
+| `github.installUrl()` | `github.install_url()` | Lizard GitHub アプリをインストールするページ。ブラウザーで開く。 |
+| `github.checkout(serviceId, branch)` | `github.checkout(service_id, branch)` | サービスを別のブランチに切り替えて再デプロイ。`DeployHandle` を返す。 |
+| `githubActions.capacity()` | `github_actions.capacity()` | ランナーのサイズごとに、`runs-on` ラベル、実行中と待機中の自分のジョブ、`available`（今すぐあと何個のジョブを開始できるか）を返す。GitHub がジョブを送る前にラベルを選ぶのに使う。 |
+
+`capacity()` にはスコープのないキーが必要です。まだすべてのアカウントで使えるわけではなく、ほかのアカウントでは HTTP 404 が返ります。
+
+<span id="raw-http" />
+
+## 生の HTTP
+
+`lizard.platform` は、SDK がラップしていないエンドポイント向けに、クライアントのキーと URL で任意の API パスにリクエストを送ります。`get`、`post`、`put`、`patch`、`delete` があり、パスと本文を受け取り、名前空間と同じエラーを投げます。sandbox のパスは [HTTP API](/sandboxes/sdk-reference#http-api) のセクションにあります。
+
+```ts
+const usage = await lizard.platform.get(`/api/billing/summary?workspaceId=${workspace.id}&range=7d`);
+```
+
+```python
+usage = lizard.platform.get(f"/api/billing/summary?workspaceId={workspace.id}&range=7d")
+```
+
+<span id="errors" />
+
+## エラー
+
+`ConfigApplyError` は、Lizard が変更を保存したものの、その変更でサービスをデプロイ、再起動、更新することに失敗したことを意味します。`projects.apply`、`services.update`、`services.scale`、`addons.resize`、`secrets.set`、`secrets.delete`、`github.checkout` がこのエラーを投げることがあります。`result` にはサーバーの応答が入ります: 新しい `revision`、変更した `services` と `addons`、そして失敗した内容を示す `sideEffectFailures` です。変更はすでに保存されているため、再試行する前に `result` を確認してください。
+
+```ts
+import { ConfigApplyError } from '@lizard-build/sdk';
+
+try {
+  await lizard.secrets.set(project.id, { key: 'LOG_LEVEL', value: 'info' });
+} catch (err) {
+  if (err instanceof ConfigApplyError) console.error(err.result);
+  else throw err;
+}
+```
+
+```python
+from lizard import ConfigApplyError
+
+try:
+    lizard.secrets.set(project.id, {"LOG_LEVEL": "info"})
+except ConfigApplyError as err:
+    print(err.result)
+```
+
+それ以外の失敗では、HTTP 403 の `AuthenticationError`、HTTP 402 の `PaymentRequiredError`、HTTP 429 の `LimitExceededError` など、[SDK リファレンス](/sandboxes/sdk-reference#errors)にあるエラーが投げられます。
+
+<span id="run-the-cli-from-code" />
+
+## コードから CLI を実行する
+
+`LizardCLI` は [Lizard CLI](/cli) の `lizard` バイナリを実行します。バイナリは `PATH` 上に必要です。引数はシェルを通さずに渡され、その前に `--json` が付きます。`--yes` は付けず、再試行もしません。
+
+| TypeScript | Python | 設定する内容 |
+|---|---|---|
+| `executable` | `executable` | バイナリ。既定は `lizard`。 |
+| `cwd` | `cwd` | 実行するフォルダー。 |
+| `apiKey` | `api_key` | サインインに使うキー。`LIZARD_API_KEY` と `LIZARD_TOKEN` として送られる。指定しない場合、CLI は自身のサインインを使う。 |
+| `apiUrl` | `api_url` | `LIZARD_API_URL` として送られる。 |
+| `timeoutMs` | `timeout_ms` | コマンドを実行できる時間。既定は 600000（10 分）。 |
+
+`run(args)` は引数をリストとして受け取り、任意で `stdin` も受け取ります。`code`（終了コード）、`stdout`、`stderr`、`events` を返します。`events` は、[JSON 出力](/cli/json)を解析したリストです。0 以外の終了コードはエラーではなく、自分で確認する結果です。
+
+```ts
+import { LizardCLI } from '@lizard-build/sdk';
+
+const cli = new LizardCLI({ cwd: './my-app' });
+const result = await cli.run(['status']);
+if (result.code !== 0) throw new Error(result.stderr);
+console.log(result.events);
+```
+
+```python
+from lizard import LizardCLI
+
+cli = LizardCLI(cwd="./my-app")
+result = cli.run(["status"])
+if result.code != 0:
+    raise RuntimeError(result.stderr)
+print(result.events)
+```
+
+<span id="see-also" />
+
+## 関連項目
+
+- [SDK リファレンス](/sandboxes/sdk-reference): Lizard SDK のすべての sandbox 呼び出し。
+- [Persistent Volumes](/sandboxes/volumes): sandbox より長く残るファイル。
+- [Managed Addons](/addons): Managed Postgres、Managed Redis、Managed Object Storage。
+- [請求](/platform/billing): プラン、トライアル、利用料金。
+- [`lizard keys`](/cli/keys): ターミナルからの API キーの作成と無効化。

@@ -1,0 +1,122 @@
+---
+title: "Harbor を Lizard Sandboxes で使う"
+description: "Terminal-Bench などの Harbor の評価を Lizard Sandboxes で実行します。lizard-sdk[harbor] をインストールし、Harbor に LizardEnvironment を指定して、サイズと有効期間を設定します。"
+---
+
+<span id="harbor-run-agent-evals-in-lizard-sandboxes" />
+
+# Harbor: Lizard Sandboxes でエージェントの評価を実行する
+
+[Harbor](https://github.com/harbor-framework/harbor) は、Terminal-Bench などのエージェントの評価を実行します。各評価は試行（trial）の集まりで、試行ごとにタスク用のマシンが必要です。`lizard-sdk[harbor]` を使うと、そのマシンが Lizard の sandbox になります。`LizardEnvironment` は、試行ごとに独自のカーネルを持つ専用の Firecracker microVM を用意します。試行の開始時に作成し、試行の終了時に削除します。
+
+Lizard Sandboxes を Harbor の環境として使うには、extra をインストールし、Harbor の環境のインポートパスに `lizard.integrations.harbor:LizardEnvironment` を指定します。
+
+```sh
+pip install 'lizard-sdk[harbor]'
+```
+
+<span id="install-and-keys" />
+
+## インストールとキー
+
+この extra には Python 3.12 以降が必要で、Lizard SDK と一緒に `harbor` 0.27 以降をインストールします。それより古い Python では Harbor はインストールされず、`lizard.integrations.harbor` をインポートすると `ImportError` が発生します。次の 2 つの変数を設定します。
+
+```sh
+export LIZARD_API_KEY="<your-api-key>"
+export LIZARD_PROJECT="my-project"
+```
+
+- `LIZARD_API_KEY`: Settings → API keys、または [`lizard keys create <name>`](/cli/keys) でキーを作成します。代わりに `--ek api_key=<key>` を渡すこともできます。Lizard SDK のほかの部分とは異なり、この環境は [`lizard login`](/cli/login) のサインインを代わりに使いません。キーがない場合は、Harbor が始まる前に停止します。
+- `LIZARD_PROJECT`: sandbox が属するプロジェクトの ID、スラッグ、または名前です。代わりに `--ek project=<id, slug or name>` を渡すこともできます。
+
+Lizard Pro または 7 日間の Pro トライアル（カードが必要）が必要です。[請求](/platform/billing) を参照してください。
+
+<span id="run-an-eval" />
+
+## 評価を実行する
+
+```sh
+harbor run -d terminal-bench@2.0 -a oracle -n 1 \
+  --env lizard.integrations.harbor:LizardEnvironment --ek size=small
+```
+
+`--env` には環境クラスのインポートパスを指定し、`--ek key=value` はそれぞれ 1 つのオプションを環境に渡します。各試行は新しい Small の sandbox で実行されます。
+
+sandbox は、タスクのイメージではなく Lizard のテンプレートから起動します。どの試行も、Docker Engine と Compose が入った `base` テンプレートから起動し、Harbor の Docker 環境が手元のマシンで行うのと同じように、sandbox 内の `docker compose` でタスクを実行します。`environment/Dockerfile`、ビルド済みの `docker_image`、`environment/docker-compose.yaml` のどれを持つタスクも、この方法で動作します。sandbox が Docker ホストになります。Docker はタスクのイメージを sandbox 内でビルドし、Harbor はタスクのコマンドをタスクのメインコンテナで実行します。
+
+<span id="options" />
+
+## オプション
+
+各オプションは `--ek key=value` の形で渡します。
+
+| オプション | 既定値 | 設定する内容 |
+|---|---|---|
+| `size` | タスクが収まる最小のサイズ | `"mini"`、`"small"`、`"medium"`、`"large"`、`"big"` のいずれか。 |
+| `timeout_sec` | `3600` | sandbox の有効期間（秒）。`60` 以上。 |
+| `region` | `us-east-1` | sandbox を実行するリージョン。 |
+| `project` | `LIZARD_PROJECT` | sandbox が属するプロジェクト。 |
+| `api_key` | `LIZARD_API_KEY` | API キー。 |
+| `api_url` | `LIZARD_API_URL`、なければ `https://lizard.build` | API のアドレス。 |
+
+- `size` を指定しない場合、sandbox は Mini、Small、Medium、Large のうち、タスクの `cpus`、`memory_mb`、`storage_mb` が収まる最小のサイズになります。Big は指定した場合にだけ使われ、有料プランの US East でのみ動作します。各サイズの容量は [サイズと料金](/platform/limits#sandbox-sizes) を参照してください。
+- タスクの CPU とメモリの上限は、メインコンテナにも適用されます。
+- `timeout_sec` は sandbox 全体の期限で、コマンドを実行しても延長されません。Harbor が独自のタイムアウトなしで送るコマンドの上限にもなります。トライアルでは sandbox の有効期間は最長 1 時間なので、`3600` を超える `timeout_sec` は拒否されます。
+- 各 sandbox には Harbor のセッション ID を値とするメタデータキー `harbor_session` が付くので、どの試行の sandbox かを判別できます。
+
+<span id="lifecycle-and-cost" />
+
+## ライフサイクルと費用
+
+`LizardEnvironment` は試行の開始時に sandbox を作成し、次の場合に削除します。
+
+- 試行が終了したとき
+- 起動に失敗したとき、または sandbox の作成中に Harbor が試行を取り消したとき
+- いずれにしても `timeout_sec` が終わったとき（Harbor が停止しなかった場合も含みます）
+
+Harbor が試行を停止し、環境を残すよう求めた場合、sandbox は有効期間が終わるまで動き続けます。
+
+作成から削除まで、サイズごとに秒単位で課金されます。イメージのビルドとアイドル時間も含みます。Small で 20 分間の試行の費用は約 $0.0054 です（1,200 s × $0.0162 / 3,600 s）。
+
+同時に実行できる試行の数は、プランの[アカウントの上限](/platform/limits#sandbox-account-limits)によって決まります。Pro では同時に最大 40 vCPU 分の sandbox を実行でき、たとえば Small の試行なら 20 個です。トライアルでは US リージョンでのみ、同時に Small 1 個と Mini 2 個までで、Medium、Large、Big は最初の支払い後に使えるようになります。トライアルでは、Small の試行を一度に 1 つ、または `--ek size=mini` で 2 つ実行し、`timeout_sec` は `3600` 以下にしてください。
+
+<span id="limits" />
+
+## 制限
+
+- sandbox 内のコマンドは root として実行されます。タスクのコンテナ内では、Harbor のユーザー設定が適用されます。
+- 各コマンドは sandbox 内のジョブとして実行されるため、1 回の API 呼び出しで許される 10 分を超えて実行できます。タイムアウトを過ぎたコマンドは、それが起動したすべてのプロセスとともに強制終了され、終了コード `124` を返します。
+- コマンドの出力は、プラットフォームが返す 512 KiB を超えても構いません。環境は大きな出力をファイルから読み戻すため、途中で切れることはありません。
+- どんなサイズのファイルも sandbox との間でやり取りできます。大きなファイルは分割して送られます。
+
+<span id="what-is-refused" />
+
+## 拒否されるもの
+
+次の場合は、別の方法で実行するのではなく、エラーで実行が止まります。
+
+| ケース | エラー |
+|---|---|
+| `LIZARD_API_KEY` も `api_key` もない | Harbor は開始前に終了します: `Lizard requires LIZARD_API_KEY to be set.` |
+| `LIZARD_PROJECT` も `project` もない | Harbor は開始前に終了します: `Lizard requires a project`。 |
+| タスクに `docker-compose.yml` がある | `ValueError`: `docker-compose.yaml` に名前を変更してください。 |
+| タスクに `docker_image`、`Dockerfile`、`docker-compose.yaml` のどれもない | `ValueError`。 |
+| Large までのどのサイズにもタスクが収まらず、`size` が設定されていない | `ValueError`: `--ek size=big` を渡すか、タスクのリソースを減らしてください。 |
+| `docker compose build` または `docker compose up` が失敗する | コマンドの出力付きの `RuntimeError`。sandbox は削除されます。 |
+
+トライアルで使えないサイズや有効期間など、プラットフォームからのエラーは Lizard SDK から返されます。[SDK リファレンス](/sandboxes/sdk-reference) を参照してください。
+
+<span id="supported-versions" />
+
+## 対応バージョン
+
+`lizard-sdk[harbor]` は、Python 3.12 以降で `harbor>=0.27.0` を指定しています。この環境は Harbor の Docker Compose のコードの上に作られているため、Harbor の新しいバージョンで動かなくなる可能性があります。この環境は Python 専用です。
+
+<span id="see-also" />
+
+## 関連項目
+
+- [OpenAI Agents SDK の sandbox](/sandboxes/openai-agents-sdk): Lizard の sandbox で `SandboxAgent` を実行します。
+- [SDK リファレンス](/sandboxes/sdk-reference): Lizard SDK のすべての sandbox 呼び出し。
+- [制限](/platform/limits) と [請求](/platform/billing): サイズ、料金、プランの上限。
+- [パッケージの README](https://github.com/lizard-build/lizard-sdk/blob/main/packages/python/README.md#run-harbor-evals-terminal-bench) と [ソース](https://github.com/lizard-build/lizard-sdk/blob/main/packages/python/lizard/integrations/harbor.py)。
