@@ -1,0 +1,89 @@
+---
+title: "Sandbox network access"
+description: "Turn a sandbox's internet off, or allow only the hosts you list, with the CLI, the SDK or the API. Also: the 2 TB egress allowance and blocked mail ports."
+---
+
+# Network access
+
+A sandbox has outbound internet access by default: it can install packages, clone repositories and call APIs. You can create a sandbox with no internet, or with internet only to the hosts you list. Lizard enforces this outside the sandbox, so code that runs as root inside it cannot turn it back on.
+
+## Create a sandbox with no internet
+
+```bash
+lizard sandbox create --no-internet
+```
+
+```ts
+const sandbox = await Sandbox.create('base', { projectId: 'proj_123', internetAccess: false });
+```
+
+```python
+sandbox = Sandbox.create("base", project_id="proj_123", internet_access=False)
+```
+
+With no internet, the sandbox cannot open any outbound connection: no TCP, UDP, DNS or ping. Commands, files and [`lizard sandbox ssh`](/cli/sandbox) still work, because Lizard reaches the sandbox from outside. Package installs, `git clone`, and a coding agent's calls to its model's API fail unless you allow their hosts.
+
+No internet closes the sandbox both ways, so it has no public ports:
+
+- `exposePort`, `lizard sandbox expose` and the HTTP API's `POST /api/sandboxes/:id/expose/:port` answer HTTP 403 with `code` set to `NO_INTERNET_SANDBOX`. See [preview URLs](/sandboxes/preview-urls).
+- The desktop does not start either: `POST /api/sandboxes/:id/desktop`, `sandbox.desktop.start()` and `lizard sandbox desktop` answer the same 403.
+
+You choose at create time, for the sandbox's whole life. A pause and resume keep the setting, and so does every fork. You cannot turn the internet on or off for a sandbox that already exists; create a new one. The dashboard's create form has no internet option, so use the CLI, the SDK or the API.
+
+## Allow only some hosts
+
+Pass the hosts the sandbox may still reach. A list implies no internet, so you do not need `--no-internet` as well.
+
+```bash
+lizard sandbox create --allow-host pypi.org --allow-host files.pythonhosted.org
+```
+
+```ts
+const sandbox = await Sandbox.create('base', {
+  projectId: 'proj_123',
+  allowedHosts: ['pypi.org', 'files.pythonhosted.org'],
+});
+```
+
+```python
+sandbox = Sandbox.create(
+    "base", project_id="proj_123",
+    allowed_hosts=["pypi.org", "files.pythonhosted.org"],
+)
+```
+
+On the HTTP API, send `allowedHosts` in `POST /api/sandboxes`. Leave `internetAccess` out or set it to `false`; with `true` the API answers 400.
+
+| Entry | What it opens |
+|---|---|
+| A host name, such as `pypi.org` | That name on ports 80 and 443. Lizard matches the name the request asks for, so a changed `/etc/hosts` does not reach anything else. |
+| `*.` and a name, such as `*.pythonhosted.org` | Every subdomain of that name on ports 80 and 443, but not the name itself. |
+| An IPv4 address, such as `140.82.112.3` | That address on every port and protocol. |
+| An IPv4 range, such as `140.82.112.0/20` | Every address in the range on every port and protocol. |
+
+- Up to 50 entries.
+- A host name has at least two parts (`example.com`) and no port. `*` works only at the start, and `*.com` alone is refused.
+- A range can be no wider than `/8`. Private and reserved addresses, such as `10.0.0.0/8` and `192.168.0.0/16`, are refused: a sandbox never reaches them.
+- IPv6 addresses are not supported.
+
+With at least one host name on the list, the sandbox can also reach a DNS server (`8.8.8.8`) so names resolve. That server answers lookups for any name, so code in the sandbox can still send data out inside DNS queries. A list of IPv4 addresses and ranges only keeps DNS closed.
+
+## Check a sandbox's setting
+
+`lizard sandbox create` prints `Internet: off`, or `Internet: only` and the list. The API, `getInfo()` and `list()` return `internetAccess` (Python: `internet_access`) and `allowedHosts` (Python: `allowed_hosts`). `internetAccess` is `false` for a sandbox with no internet, and `allowedHosts` is `[]` when nothing is allowed.
+
+## Errors
+
+| Status | `code` | Cause |
+|---|---|---|
+| 400 | `INVALID_ALLOWED_HOSTS` | An entry breaks the rules above, there are more than 50, or the request also sets `internetAccess: true`. The `error` text names the entry. |
+| 400 | `INTERNET_ACCESS_UNSUPPORTED` | This create cannot run without internet, for example because of the volume or snapshot it uses. Nothing was created. |
+| 403 | `NO_INTERNET_SANDBOX` | A port or the desktop on a sandbox with no internet. Commands and files still work. |
+
+## Egress allowance
+
+Egress from Sandboxes has no per-GB charge up to [2 TB per account](/platform/limits#sandbox-egress) over a rolling 30 days, counted across all your sandboxes in every region. Past 2 TB, every sandbox you own loses outbound network, new ones included, until your 30-day total falls back under. Commands, files and preview URLs keep working, because they come in from outside. If your workload needs more, contact us before you run it.
+
+## Blocked ports and traffic limits
+
+In US regions, a sandbox cannot connect out to mail ports 25, 465, 587 and 2525, so it cannot send email over SMTP. Use your mail provider's HTTPS API instead. Each sandbox there can also hold at most 1,024 connections open at once and open up to 200 new TCP connections and send up to 2,000 UDP packets a second; Lizard drops traffic above that.
