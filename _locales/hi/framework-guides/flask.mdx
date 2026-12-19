@@ -1,0 +1,177 @@
+---
+title: "Flask ऐप डिप्लॉय करें"
+description: "Lizard पर Flask ऐप होस्ट करें: lizardpack app.py ढूँढता है, requirements.txt इंस्टॉल करता है और पोर्ट 8000 पर Gunicorn शुरू करता है। ऐप फ़ैक्टरी, वर्कर्स और Postgres भी शामिल हैं।"
+---
+
+<span id="deploy-a-flask-app" />
+
+# Flask ऐप डिप्लॉय करें
+
+Lizard पर Flask ऐप डिप्लॉय करने के लिए ऐप को `app.py` में रखें, `requirements.txt` में Flask और Gunicorn लिखें, और `lizard up --port 8000` चलाएँ। lizardpack देखता है कि `app.py` Flask इस्तेमाल करता है और `gunicorn --bind 0.0.0.0:8000 app:app` शुरू करता है। `flask run` और `app.run()` डेवलपमेंट सर्वर शुरू करते हैं; प्रोडक्शन सर्वर Gunicorn है।
+
+**टेस्ट स्टेटस:** हमने नीचे दिया गया सैंपल lizardpack और Docker से बिल्ड किया, यानी उन्हीं स्टेप से जो Lizard का बिल्डर चलाता है, और 2026-12-19 को Flask 3.1.3 और Gunicorn 27.0.1 के साथ उसके रूट जाँचे। हमने अभी इस गाइड के साथ इसे Lizard पर डिप्लॉय नहीं किया है।
+
+<span id="before-you-start" />
+
+## शुरू करने से पहले
+
+- ऐप टेस्ट करने के लिए आपके कंप्यूटर पर Python 3।
+- Lizard CLI, जिसमें `lizard login` से साइन इन किया गया हो, और Pro प्लान या 7 दिन का Pro ट्रायल (कार्ड ज़रूरी)। [प्राइसिंग](https://lizard.build/pricing) देखें।
+
+<span id="a-minimal-app" />
+
+## मिनिमल ऐप
+
+`app.py`:
+
+```python
+from flask import Flask
+
+app = Flask(__name__)
+
+
+@app.get("/")
+def index():
+    return "Hello from Flask on Lizard\n"
+
+
+@app.get("/healthz")
+def healthz():
+    return {"status": "ok"}
+```
+
+`requirements.txt`:
+
+```text
+flask==3.1.3
+gunicorn==27.0.1
+```
+
+`.python-version`:
+
+```text
+3.13
+```
+
+इसे लोकल रूप से वैसे ही चलाएँ जैसे Lizard चलाएगा:
+
+```bash
+python -m venv .venv && . .venv/bin/activate
+pip install -r requirements.txt
+gunicorn --bind 0.0.0.0:8000 app:app
+curl http://localhost:8000/healthz
+```
+
+`.venv/`, `__pycache__/` और `.env` को `.gitignore` में जोड़ें।
+
+<span id="what-lizardpack-builds" />
+
+## lizardpack क्या बिल्ड करता है
+
+| स्टेप | क्या होता है |
+|---|---|
+| डिटेक्शन | रूट में `requirements.txt`, `pyproject.toml`, `Pipfile`, `setup.py`, `setup.cfg` या कोई भी `.py` फ़ाइल। lizardpack पहले Hugo, Go और Node.js की जाँच करता है; [दूसरे Python ऐप्स](/framework-guides/python#detection) देखें। |
+| Python वर्ज़न | `.python-version`, फिर `.tool-versions`, फिर `pyproject.toml` में `requires-python`; सिर्फ़ मेजर और माइनर। डिफ़ॉल्ट `3.13`। |
+| इंस्टॉल | `pip install --no-cache-dir -r requirements.txt`, या uv, Poetry या Pipenv, अगर उनकी फ़ाइलें मौजूद हों |
+| स्टार्ट | Procfile की `web:` लाइन; वरना `gunicorn --bind 0.0.0.0:8000 app:app`, अगर `app.py` में Flask का ज़िक्र हो |
+| रनटाइम | `python:<x.y>-slim`, `PYTHONUNBUFFERED=1`, पोर्ट `8000` |
+
+सैंपल के लिए जनरेट किया गया Dockerfile, `--port 8000` के साथ डिप्लॉय करने पर:
+
+```dockerfile
+FROM python:3.13-slim
+WORKDIR /app
+ENV PYTHONUNBUFFERED=1
+ENV PYTHONDONTWRITEBYTECODE=1
+ENV PORT=8000
+COPY requirements*.txt* ./
+RUN pip install --no-cache-dir -r requirements.txt
+COPY . .
+EXPOSE 8000
+CMD ["/bin/sh", "-c", "gunicorn --bind 0.0.0.0:8000 app:app"]
+```
+
+ऐप `main.py`, `server.py` या `run.py` में भी हो सकता है: तब lizardpack `gunicorn … main:app` (या `server:app`, `run:app`) शुरू करता है, बशर्ते फ़ाइल `if __name__` और `app.run(` से ख़ुद को न चलाती हो। ऐसा हो, तो वह `python main.py` चलाता है, और Flask का डेवलपमेंट सर्वर `127.0.0.1:5000` पर सुनता है, जहाँ कंटेनर के बाहर से कोई नहीं पहुँच सकता। दोनों ही मामलों में Gunicorn आपकी requirements में होना चाहिए।
+
+<span id="use-a-procfile-for-other-layouts" />
+
+## दूसरे लेआउट के लिए Procfile इस्तेमाल करें
+
+ऐप फ़ैक्टरी, पैकेज या Gunicorn के दूसरे विकल्पों के लिए `Procfile` जोड़ें:
+
+```text
+web: gunicorn --bind 0.0.0.0:8000 'app:create_app()'
+```
+
+सिंगल कोट इस्तेमाल करें। lizardpack यह लाइन इमेज की स्टार्ट कमांड में कॉपी करता है, और वहाँ डबल कोट उसे तोड़ देते हैं: लॉग में `Syntax error: "(" unexpected` दिखता है।
+
+<span id="deploy" />
+
+## डिप्लॉय
+
+ऐप के फ़ोल्डर से:
+
+```bash
+lizard init --name flask-app
+lizard add --service web
+lizard up --service web --port 8000
+```
+
+इस सेटअप में Gunicorn हमेशा पोर्ट `8000` पर बाइंड होता है, इसलिए `--port 8000` पास करें: इसके बिना नई सर्विस को पोर्ट `3000` मिलता है और वह कभी हेल्दी नहीं होती। `lizard up` फ़ोल्डर अपलोड करता है, उसे Lizard पर बिल्ड करता है और URL प्रिंट करता है। git के बाहर वह `.venv` और `.env` फ़ाइलें छोड़ देता है; git रिपॉज़िटरी के अंदर वह उन्हें छोड़ता है जो `.gitignore` में लिखी हैं। [लोकल कोड से डिप्लॉय करें](/deploy/upload#what-gets-uploaded) देखें।
+
+git push to deploy के लिए `lizard add -r your-org/your-app -n web` से [GitHub रिपॉज़िटरी कनेक्ट करें](/deploy/github), फिर `lizard port 8000 --service web` से पोर्ट सेट करें।
+
+<span id="workers-variables-and-managed-postgres" />
+
+## वर्कर्स, वेरिएबल्स और Managed Postgres
+
+Gunicorn डिफ़ॉल्ट रूप से एक वर्कर शुरू करता है। वर्कर्स की संख्या वह `WEB_CONCURRENCY` से पढ़ता है, इसलिए आप इसे नए बिल्ड के बिना बदल सकते हैं:
+
+```bash
+lizard secrets set WEB_CONCURRENCY=2 SECRET_KEY="$(openssl rand -hex 32)" --service web
+```
+
+मान `os.environ["SECRET_KEY"]` से पढ़ें। वेरिएबल बदलने पर सर्विस रीस्टार्ट होती है। [वेरिएबल्स और सीक्रेट्स](/variables) देखें।
+
+डेटाबेस के लिए [Managed Postgres](/addons/postgres) जोड़ें और उसका प्राइवेट URL [रेफ़रेंस](/variables/references) से पास करें:
+
+```bash
+lizard add postgres
+lizard secrets set DATABASE_URL='${{postgres.DATABASE_PRIVATE_URL}}' --service web
+```
+
+`requirements.txt` में `psycopg[binary]` जैसा ड्राइवर जोड़ें और `os.environ["DATABASE_URL"]` से कनेक्ट करें। ऐप कंटेनर के अंदर जो फ़ाइलें लिखता है, वे अगले डिप्लॉय पर मिट जाती हैं; डेटा डेटाबेस में या [Managed Object Storage](/addons/storage) में रखें।
+
+<span id="check-that-it-works" />
+
+## जाँचें कि ऐप काम कर रहा है
+
+```bash
+lizard logs --build --service web
+lizard logs --service web --tail 100
+lizard ps
+```
+
+रनटाइम लॉग में `Listening at: http://0.0.0.0:8000` दिखता है। `lizard up` ने जो URL प्रिंट किया था, उस पर `/healthz` खोलें, फिर कोई ऐसा रूट जाँचें जो असली काम करता हो।
+
+<span id="common-problems" />
+
+## आम समस्याएँ
+
+| लक्षण | समाधान |
+|---|---|
+| `gunicorn: not found` | `requirements.txt` में `gunicorn` जोड़ें। |
+| `Failed to find attribute 'app' in 'app'` | ऐप ऑब्जेक्ट का नाम कुछ और है, या वह किसी फ़ैक्टरी से बनता है। सही टारगेट वाला Procfile जोड़ें, जैसे `'app:create_app()'`। |
+| लॉग में `Running on http://127.0.0.1:5000` दिखता है और डिप्लॉय कभी हेल्दी नहीं होता | फ़ाइल ख़ुद `app.run()` चलाती है, इसलिए lizardpack ने डेवलपमेंट सर्वर शुरू किया। `if __name__` वाला ब्लॉक हटाएँ या Procfile जोड़ें। |
+| डिप्लॉय कभी हेल्दी नहीं होता | सर्विस पोर्ट `8000` नहीं है। `lizard port 8000 --service web` चलाएँ, फिर `lizard redeploy --service web`। [सर्विस कभी हेल्दी नहीं होती](/deploy/troubleshooting/service-never-healthy) देखें। |
+| `ModuleNotFoundError` | पैकेज को `requirements.txt` में जोड़ें और फिर से डिप्लॉय करें। |
+
+<span id="related" />
+
+## संबंधित
+
+- [दूसरे Python ऐप्स](/framework-guides/python)
+- [FastAPI डिप्लॉय करें](/framework-guides/fastapi)
+- [Django डिप्लॉय करें](/framework-guides/django)
+- [रनटाइम वर्ज़न](/deploy/runtime-versions)
+- [Managed Postgres](/addons/postgres)
