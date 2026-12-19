@@ -1,0 +1,141 @@
+---
+title: "Deploy a Python app"
+description: "How lizardpack builds a Python app on Lizard: detection, the Python version, pip, uv, Poetry and Pipenv installs, the start command, Procfile rules and port 8000."
+---
+
+# Deploy a Python app
+
+lizardpack builds any Python app that has a `requirements.txt`, a `pyproject.toml`, a `Pipfile`, a `setup.py`, a `setup.cfg` or a `.py` file at the root. It installs the dependencies with pip, uv, Poetry or Pipenv, then starts the app from your Procfile or from the first known entry file, on port `8000`. This page lists the rules. For a framework, follow its own guide: [FastAPI](/framework-guides/fastapi), [Django](/framework-guides/django), [Flask](/framework-guides/flask) or [Streamlit](/framework-guides/streamlit).
+
+**Test status:** we built the sample below and a FastAPI app under pip, uv, Poetry and Pipenv with lizardpack and Docker, the same steps Lizard's builder runs, and requested them on 2026-12-19. We have not yet deployed them on Lizard with this guide.
+
+## Before you start
+
+- Python 3 on your computer to test the app.
+- Lizard CLI, signed in with `lizard login`, on Pro or the 7-day Pro trial (card required). See [pricing](https://lizard.build/pricing).
+
+## A minimal app
+
+An app that uses only the standard library needs one file. `main.py`:
+
+```python
+import os
+from http.server import BaseHTTPRequestHandler, HTTPServer
+
+
+class Handler(BaseHTTPRequestHandler):
+    def do_GET(self):
+        body = b"Hello from Python on Lizard\n"
+        self.send_response(200)
+        self.send_header("Content-Type", "text/plain")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+
+if __name__ == "__main__":
+    port = int(os.environ.get("PORT", "8000"))
+    print(f"listening on {port}")
+    HTTPServer(("0.0.0.0", port), Handler).serve_forever()
+```
+
+Run it with `python main.py` and open `http://localhost:8000`. lizardpack installs nothing for it and starts `python main.py`.
+
+## Detection
+
+lizardpack checks Hugo, Go and Node.js before Python. A folder with a `go.mod`, a `.go` file or a `package.json` is built as that language, even with Python files in it. See the [build pipeline](/concepts/build-pipeline#lizardpack-auto-detect).
+
+## Python version
+
+`.python-version`, then `.tool-versions`, then `requires-python` in `pyproject.toml`. lizardpack uses the major and minor version on `python:<x.y>-slim`, and `3.13` when none is set. See [runtime versions](/deploy/runtime-versions#change-the-python-version).
+
+## Package managers
+
+lizardpack picks the first match:
+
+| Project has | Install step |
+|---|---|
+| `uv.lock`, or `[tool.uv]` in `pyproject.toml` | `pip install uv && uv sync --no-dev` |
+| `Pipfile` or `Pipfile.lock` | `pip install pipenv && pipenv install --deploy --system` |
+| `poetry.lock`, or `[tool.poetry]` in `pyproject.toml` | `pip install poetry && poetry install --only=main --no-interaction` |
+| `requirements.txt` | `pip install --no-cache-dir -r requirements.txt` |
+| `pyproject.toml`, `setup.py` or `setup.cfg` | `pip install --no-cache-dir -e .`, after the source is copied |
+| Only `.py` files | Nothing; use the standard library, or copy the packages into the folder |
+
+Rules for each:
+
+- **uv and Poetry** install before the source is copied, with only `pyproject.toml` and the lock file present, and leave out dev dependencies. They put the packages in `/app/.venv`, which is on `PATH`. The project must not install itself as a package. For uv, leave out `[build-system]` or set `package = false` under `[tool.uv]`. For Poetry, set `package-mode = false` under `[tool.poetry]`.
+- **Pipenv** installs into the system Python. `--deploy` stops the build when `Pipfile.lock` does not match `Pipfile`, so commit a fresh lock file.
+- **`pip install -e .`** needs a project that setuptools can package. With more than one `.py` file at the root and no package folder, it stops with `Multiple top-level modules discovered in a flat-layout`. List them in `pyproject.toml`, or add a `requirements.txt`:
+
+```toml
+[tool.setuptools]
+py-modules = ["main", "helpers"]
+```
+
+## Start command
+
+lizardpack takes the first that applies:
+
+1. The `web:` line of a `Procfile`, run as written. lizardpack ignores other process types such as `worker:`.
+2. With `manage.py`: Gunicorn with the Django WSGI module. See [Deploy Django](/framework-guides/django).
+3. The first of `app.py`, `main.py`, `server.py`, `wsgi.py`, `asgi.py` and `run.py`:
+   - `wsgi.py`: `gunicorn --bind 0.0.0.0:8000 wsgi:application`
+   - `asgi.py`: `uvicorn asgi:app --host 0.0.0.0 --port 8000`
+   - A file that mentions FastAPI or `uvicorn`: `uvicorn <file>:app --host 0.0.0.0 --port 8000`
+   - A file that mentions Flask: `gunicorn --bind 0.0.0.0:8000 <file>:app`
+   - Otherwise, or when `main.py`, `server.py` or `run.py` runs itself with `if __name__` and `.run(`: `python <file>`
+4. `python main.py`.
+
+The Gunicorn and Uvicorn commands need those packages in your dependencies. Under uv and Poetry, lizardpack puts `uv run` or `poetry run` in front of the commands in steps 2 to 4. `uv run` installs your dev dependency group each time the container starts. To skip that, write a Procfile line without `uv run`: `/app/.venv/bin` is on `PATH`, so `web: uvicorn main:app --host 0.0.0.0 --port 8000` works under uv and Poetry.
+
+Write a Procfile line with single quotes, such as `'app:create_app()'`. lizardpack copies the line into the image's start command, and double quotes there break it.
+
+## Environment
+
+The image sets `PYTHONUNBUFFERED=1`, so `print` output reaches the logs at once, and `PYTHONDONTWRITEBYTECODE=1`, so Python writes no `.pyc` files. Lizard passes the service port in `PORT`. The commands lizardpack writes listen on `8000`, so deploy with `--port 8000`, or read `PORT` as the sample does.
+
+## Deploy
+
+From the app's folder:
+
+```bash
+lizard init --name python-app
+lizard add --service web
+lizard up --service web --port 8000
+```
+
+Without `--port`, a new service gets port `3000`, and an app that listens on `8000` never becomes healthy. `lizard up` uploads the folder, builds it on Lizard and prints the URL. Outside git it skips `.venv`, `__pycache__` and `.env` files; inside a git repository it skips what `.gitignore` lists. See [deploy from local code](/deploy/upload#what-gets-uploaded). For git push to deploy, [connect a GitHub repository](/deploy/github) and set the port with `lizard port 8000 --service web`.
+
+A process that serves no HTTP, such as a queue consumer or a bot, runs as a [background worker](/deploy/workers) with `--port 0`. It still needs a Procfile `web:` line or one of the entry files above.
+
+## Check that it works
+
+```bash
+lizard logs --build --service web
+lizard logs --service web --tail 100
+lizard ps
+```
+
+The build log names the base image, such as `python:3.13-slim`, and the install step. Request the URL that `lizard up` printed.
+
+## Common problems
+
+| Symptom | Fix |
+|---|---|
+| Poetry: `The current project could not be installed: No file/folder found for package` | Set `package-mode = false` under `[tool.poetry]`. |
+| uv: `Failed to build` the project during `uv sync` | Remove `[build-system]` or set `package = false` under `[tool.uv]`. |
+| `Multiple top-level modules discovered in a flat-layout` | List your modules in `[tool.setuptools] py-modules`, or add a `requirements.txt`. |
+| `ModuleNotFoundError` with only `.py` files | lizardpack installs nothing without a requirements or project file. Add a `requirements.txt`. |
+| The start fails with a shell error such as `Syntax error: "(" unexpected` | The Procfile line has double quotes. Use single quotes. |
+| Deploy never becomes healthy | The app listens on another port or on `127.0.0.1`. Bind `0.0.0.0` and match `lizard port --service web`. See [service never healthy](/deploy/troubleshooting/service-never-healthy). |
+| The process exits at once with no error | `python <file>` imported the app and started no server. Add a Procfile with Gunicorn or Uvicorn. |
+
+## Related
+
+- [Deploy FastAPI](/framework-guides/fastapi)
+- [Deploy Django](/framework-guides/django)
+- [Deploy a Flask app](/framework-guides/flask)
+- [Deploy a Streamlit app](/framework-guides/streamlit)
+- [Runtime versions](/deploy/runtime-versions)
+- [Build pipeline](/concepts/build-pipeline)
