@@ -47,10 +47,12 @@ export default {
   agents: 'agents',
   '-- github': { type: 'separator', title: 'GitHub' },
   git: 'git',
+  gha: 'gha',
   '-- misc': { type: 'separator', title: 'Misc' },
   regions: 'regions',
   open: 'open',
   docs: 'docs',
+  support: 'support',
   upgrade: 'upgrade',
   skills: 'skills',
 };
