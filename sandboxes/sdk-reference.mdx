@@ -153,12 +153,13 @@ sandbox = Sandbox.create(
 | `sandbox.pause({ fast: true })` | `sandbox.pause(fast=True)` | Deprecated and ignored: every pause keeps files only. |
 | `sandbox.waitForStatus(status, { waitTimeoutMs })` | `sandbox.wait_for_status(status, wait_timeout_ms=...)` | Wait for `paused` or `running`, 600000 ms by default, then throw `TimeoutError`. Throw `ConflictError` if the pause failed or the sandbox stopped. |
 | `sandbox.fork({ count, timeoutMs })` | `sandbox.fork(count=..., timeout_ms=...)` | Copy a running sandbox's files into 1 to 100 new sandboxes that boot fresh, without memory or running processes; each copy counts toward your running-sandbox limit. `timeoutMs` sets each copy's lifetime; without it, a copy gets the source's. |
-| `sandbox.snapshot(name)` | `sandbox.snapshot(name)` | Save every file as a snapshot, without memory or processes. It restores only in this sandbox's project and region. |
+| `sandbox.snapshot(name, { accountWide })` | `sandbox.snapshot(name, account_wide=...)` | Save every file as a snapshot, without memory or processes. The name is up to 80 characters. It restores only in this sandbox's project and region, unless it is [account-wide](#account-wide-snapshots). |
 | `Sandbox.waitForSnapshot(snapshotId, { waitTimeoutMs })` | `Sandbox.wait_for_snapshot(snapshot_id, wait_timeout_ms=...)` | Wait until a snapshot is ready, 900000 ms by default, then throw `TimeoutError`. |
 | `Sandbox.getSnapshot(snapshotId)` | `Sandbox.get_snapshot(snapshot_id)` | Fetch one snapshot: status, project, region, size and whether it is account-wide. |
-| `Sandbox.restore(snapshotId, { projectId, volumeId, size, timeoutMs })` | `Sandbox.restore(snapshot_id, project_id=..., volume_id=..., size=..., timeout_ms=...)` | Start a new sandbox from a snapshot, in the snapshot's project and region. Any other `projectId` throws `AuthenticationError` with HTTP 403 and `code` set to `SNAPSHOT_SCOPE`. `size` starts it at another size; a snapshot saved with memory or taken before 11 November 2026 keeps its own. |
+| `Sandbox.restore(snapshotId, { projectId, volumeId, size, timeoutMs, onTimeout, idleTimeoutMs })` | `Sandbox.restore(snapshot_id, project_id=..., volume_id=..., size=..., timeout_ms=..., on_timeout=..., idle_timeout_ms=...)` | Start a new sandbox from a snapshot, in the snapshot's project and region. Any other `projectId` throws `AuthenticationError` with HTTP 403 and `code` set to `SNAPSHOT_SCOPE`, unless the snapshot is account-wide. `size` starts it at another size; a snapshot saved with memory or taken before 11 November 2026 keeps its own. |
 | `Sandbox.snapshots(projectId)` | `Sandbox.snapshots(project_id)` | List the snapshots taken in a project. |
 | `Sandbox.mySnapshots()` | `Sandbox.my_snapshots()` | List every snapshot you took, in all your workspaces. |
+| `Sandbox.setSnapshotAccountWide(snapshotId, on)` | `Sandbox.set_snapshot_account_wide(snapshot_id, on)` | Make a snapshot [account-wide](#account-wide-snapshots), or limit it to its own project again. |
 | `Sandbox.deleteSnapshot(snapshotId)` | `Sandbox.delete_snapshot(snapshot_id)` | Delete a snapshot; sandboxes restored from it keep running. |
 | `sandbox.kill()` | `sandbox.kill()` | Stop the sandbox and detach its volume. Return `false` when it was already gone. |
 | — | `sandbox.close()` | Close the handle's HTTP connections; the sandbox keeps running. Leaving a `with` block kills the sandbox and closes the handle. |
@@ -274,6 +275,26 @@ for f in sandbox.fork(count=2):
 ```
 
 `fork` returns one entry per copy: the new sandbox, or an error such as the account's sandbox limit. Each copy bills like its source.
+
+To update a snapshot and keep its ID, send `PATCH /api/sandbox-snapshots/{id}` with the `sandboxId` of a running sandbox in the snapshot's workspace and region; Lizard saves that sandbox's files as the snapshot's new version. A restore from a snapshot that Lizard is turning back on after a billing hold throws `ConflictError` with `code` set to `SNAPSHOT_RESUMING`; try again in a minute.
+
+### Account-wide snapshots
+
+Account-wide snapshots are not on every account yet: without access, the API answers 403 `ACCOUNT_SNAPSHOTS_NOT_ALLOWED`, which the SDK throws as `AuthenticationError`. An account-wide snapshot restores in any project of any workspace with the same owner, in the snapshot's region: pass that project to `Sandbox.restore`.
+
+```ts
+const saved = await sandbox.snapshot('ready-env', { accountWide: true });
+const copy = await Sandbox.restore(saved.id, { projectId: 'proj_other' });
+await Sandbox.setSnapshotAccountWide(saved.id, false);
+```
+
+```python
+saved = sandbox.snapshot("ready-env", account_wide=True)
+copy = Sandbox.restore(saved["id"], project_id="proj_other")
+Sandbox.set_snapshot_account_wide(saved["id"], False)
+```
+
+Only the user who took the snapshot or the workspace owner can switch it, and never with a scoped API key. Switching it off works even on an account without access.
 
 ## Run code with state
 
