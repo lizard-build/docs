@@ -1,0 +1,199 @@
+---
+title: "GitHub Actions Runner: Ihre Jobs auf Lizard ausführen"
+description: "Führen Sie Jobs aus GitHub Actions auf Lizard-Runnern aus: Einrichtung mit dem Assistenten oder lizard gha, Runner-Größen und Preise, Limits von Testphase und Plan, Warteschlange, die Cache-Festplatte und Fehlerbehebung."
+---
+
+<span id="github-actions-runners" />
+
+# GitHub Actions Runner
+
+Führen Sie Ihre Jobs aus GitHub Actions auf Lizard-Runnern aus. Ändern Sie `runs-on` in einem Workflow auf ein Lizard-Label. Dann führt jeder Job den Runner von GitHub selbst in einer neuen Firecracker-VM aus, sekundengenau zu den Sandbox-Preisen abgerechnet. Lizard löscht die VM, wenn der Job endet; nur die [Cache-Festplatte](#cache) des Repositorys bleibt für den nächsten Job erhalten.
+
+```yaml
+jobs:
+  build:
+    runs-on: lizard-medium-ubuntu-2404
+    steps:
+      - uses: actions/checkout@v4
+      - run: npm ci && npm test
+```
+
+Lizard-Runner funktionieren mit Repositorys von GitHub-Organisationen und von persönlichen GitHub-Konten. GitHub startet die Jobs weiterhin: Ihre Workflow-Dateien, Secrets, Logs und Checks bleiben auf GitHub.
+
+<span id="runner-sizes-and-labels" />
+
+## Runner-Größen und Labels
+
+| Label | CPU und Arbeitsspeicher | Preis pro Minute | Preis pro Stunde |
+|---|---|---|---|
+| `lizard-small-ubuntu-2404` | 2 vCPU / 4 GB | $0.00027 | $0.0162 |
+| `lizard-medium-ubuntu-2404` | 4 vCPU / 8 GB | $0.00054 | $0.0324 |
+| `lizard-large-ubuntu-2404` | 8 vCPU / 16 GB | $0.00108 | $0.0648 |
+| `lizard-big-ubuntu-2404` | 16 vCPU / 32 GB | $0.00216 | $0.1296 |
+
+Die Preise sind die der gleichnamigen [Sandbox-Größen](/platform/limits#sandbox-sizes). Big läuft erst nach Ihrer ersten bezahlten Rechnung.
+
+- `runs-on` muss genau ein Lizard-Label nennen. Es darf `self-hosted`, `linux` und `x64` hinzufügen, sonst nichts. Lizard ignoriert einen Job, der ein anderes Label oder zwei Lizard-Labels verlangt, und der Job wartet auf GitHub auf einen anderen Runner.
+- Die älteren Labels `lizard-2vcpu-ubuntu-2404`, `lizard-4vcpu-ubuntu-2404`, `lizard-8vcpu-ubuntu-2404` und `lizard-16vcpu-ubuntu-2404` funktionieren weiterhin: Sie starten Small, Medium, Large und Big.
+- Ein Label, das mit `lizard-` beginnt, aber keines von diesen ist, etwa `lizard-med-ubuntu-2404`, bekommt nie einen Runner. [`lizard gha`](/cli/gha) meldet es als `UNKNOWN_LABEL`.
+
+Jeder Runner ist Ubuntu 24.04 mit dem Runner von GitHub, Docker mit Compose und Buildx, Node.js, Python 3, der GitHub CLI und Build-Tools. Der Benutzer `runner` hat `sudo` ohne Passwort. PostgreSQL 16 ist installiert, aber nicht gestartet.
+
+<span id="set-up" />
+
+## Einrichtung
+
+Die Einrichtung hat drei Schritte: GitHub mit Ihrem Lizard-Konto verknüpfen, die GitHub-Organisation oder das GitHub-Konto verbinden und dann die Workflows auf Lizard-Runner umstellen. Erledigen Sie das im Migrationsassistenten des Dashboards oder mit [`lizard gha`](/cli/gha). Beide nutzen dieselben Prüfungen und sagen bei jedem Schritt dasselbe.
+
+Ändern Sie `runs-on` erst, wenn die Organisation oder das Konto verbunden ist. Bis dahin wartet ein Job, der an ein Lizard-Label geht, auf GitHub auf einen Runner, der nie startet.
+
+<span id="link-github-and-install-the-app" />
+
+### GitHub verknüpfen und die App installieren
+
+1. Verknüpfen Sie GitHub mit Ihrem Lizard-Konto. Wenn Sie sich mit GitHub anmelden, ist es bereits verknüpft. Sonst geben Ihnen der Assistent und `lizard gha` einen Link, um sich einmal mit GitHub anzumelden.
+2. Installieren Sie die GitHub App von Lizard:
+   - **Organisation**: Installieren Sie die Lizard-App in der Organisation, mit Zugriff auf die gewünschten Repositorys oder auf alle. Nur ein Eigentümer der Organisation kann sie installieren. Wenn Sie kein Eigentümer sind, schickt GitHub den Eigentümern eine Anfrage zur Freigabe.
+   - **Persönliches Konto**: Installieren Sie **Lizard Personal Runners**. Die App verlangt Administration-Zugriff auf die Repositorys, die Sie wählen, weil GitHub einer App nur mit dieser Berechtigung erlaubt, einen Runner zu einem einzelnen Repository hinzuzufügen. Lizard nutzt sie nur, um einen Runner hinzuzufügen, während einer Ihrer Jobs läuft, und ihn danach zu entfernen. Nur Sie können Ihr eigenes persönliches Konto verbinden.
+3. Wenn GitHub eine Berechtigungsanfrage für die App zeigt, öffnen Sie die Einstellungen der App auf GitHub und wählen Sie **Review request** und dann **Accept new permissions**. Lizard startet keinen Runner für eine Organisation oder ein Konto, das sie nicht angenommen hat.
+
+<span id="connect" />
+
+### Verbinden
+
+Das Verbinden ordnet die Organisation oder das Konto Ihrem Lizard-Konto zu. Ihr Konto zahlt dann für deren Runner-Jobs. Jede Organisation gehört zu genau einem Lizard-Konto: Wenn ein anderes Konto sie verbunden hat, bitten Sie diese Person, sie zuerst zu trennen.
+
+Wenn Sie die App als Eigentümer der Organisation aus dem Assistenten installieren, verbindet der Assistent sie. Im Terminal führen Sie [`lizard gha connect`](/cli/gha#lizard-gha-connect) aus. Jobs, die auf GitHub bereits für ein Lizard-Label in der Warteschlange standen, starten, nachdem Sie verbunden haben.
+
+Um eine Organisation zu trennen, nutzen Sie die Seite **GitHub Actions** im Dashboard. Ihre wartenden Jobs starten dann nie, und ihre laufenden Jobs stoppen.
+
+<span id="move-the-workflows" />
+
+### Workflows umstellen
+
+Wählen Sie einen von drei Wegen. Jeder ändert in `.github/workflows` nur `runs-on`-Zeilen und die `uses:`-Zeilen, die Sie anfordern.
+
+- **Migrationsassistent**: Öffnen Sie **GitHub Actions** in der Seitenleiste des Dashboards und dann **Open the migration wizard**. Er führt durch **Repository**, **Runners**, **Docker builds**, **Git checkout** und **Pull request** und öffnet dann einen Pull Request gegen den Standard-Branch mit einem Commit auf einem Branch `lizard-runners-<sha>`.
+- **CLI**: Führen Sie in einem Checkout des Repositorys `lizard gha migrate --dry-run` aus, um die Änderung zu sehen, und dann `lizard gha migrate`, um sie zu schreiben. Committen und pushen Sie sie wie gewohnt. Siehe [`lizard gha migrate`](/cli/gha#lizard-gha-migrate).
+- **Von Hand**: Ersetzen Sie `ubuntu-latest`, `ubuntu-24.04` oder `ubuntu-22.04` durch ein Lizard-Label und führen Sie dann `lizard gha` aus, um die Labels zu prüfen.
+
+Der Assistent und `lizard gha migrate` stellen jeden Linux-x64-Job um: auf den gehosteten Runnern von GitHub, auf gehosteten Runnern anderer Anbieter und auf Ihren eigenen selbst gehosteten. Jobs auf macOS-, Windows-, Arm- oder GPU-Runnern bleiben, wo sie sind. Die Größe ergibt sich aus dem alten Label, wenn es eine CPU-Anzahl nennt, aufgerundet auf die nächste Lizard-Größe, sonst ist sie Medium. Ein Job, dessen `runs-on` `${{ matrix.* }}` nutzt, behält seine Matrix: Nur die Werte, die umziehen können, bekommen ein Lizard-Label. Ein Job, der nur einen Workflow desselben Repositorys aufruft, bleibt, wie er ist; stattdessen werden die Jobs des aufgerufenen Workflows umgestellt.
+
+Der Assistent und `--cache`/`--docker` können auch Standard-Actions gegen [die Actions von Lizard](#lizard-actions) tauschen, die ihren Zustand auf der Cache-Festplatte halten.
+
+<span id="which-project-pays" />
+
+### Welches Projekt zahlt
+
+Die Runner-Jobs eines Repositorys werden einem Lizard-Projekt berechnet:
+
+- dem Projekt, das Sie für das Repository wählen, im Assistenten oder mit [`lizard gha project`](/cli/gha#lizard-gha-project), wenn Ihrem Konto der Workspace dieses Projekts gehört;
+- sonst dem ersten Projekt Ihres persönlichen Workspace.
+
+Jeder mit Zugriff auf das gewählte Projekt sieht die Läufe des Repositorys auf der Seite **GitHub Actions** dieses Projekts, nur lesend. Nur das Konto, das die Organisation verbunden hat, fügt ein Repository einem Projekt hinzu, verschiebt es oder entfernt es.
+
+<span id="billing" />
+
+## Abrechnung
+
+Ein Runner wird für jede Sekunde abgerechnet, die seine VM läuft, vom Start bis zum Stopp, zum Preis seiner Größe. Sonst wird nichts gemessen: CPU, Arbeitsspeicher und Traffic innerhalb des Jobs kosten nichts extra. Runner-Jobs zählen wie jede andere Nutzung zur enthaltenen Nutzung Ihres Plans und erscheinen in Ihrer Nutzungsaufschlüsselung als Sandboxes. Die $19 enthaltene Nutzung von Pro reichen für etwa 35,000 Minuten auf Medium. Siehe [Abrechnung](/platform/billing).
+
+Lizard startet keinen Runner für einen Workspace, den die Abrechnung pausiert hat, und stoppt die Runner, die dort laufen.
+
+Die [Cache-Festplatte](#cache) wird ebenfalls berechnet.
+
+<span id="trial" />
+
+## Testphase
+
+Bis zu Ihrer ersten bezahlten Rechnung kann ein Konto Folgendes ausführen:
+
+| Größe | Jobs insgesamt |
+|---|---|
+| Small | 50 |
+| Medium | 20 |
+| Large | 10 |
+| Big | Keine |
+
+Lizard zählt jede Größe getrennt, über alle Ihre Organisationen hinweg, und stoppt jeden Job in der Testphase nach 15 Minuten.
+
+Wenn die Jobs einer Größe aufgebraucht sind, laufen neue Jobs dieser Größe nicht. Das Dashboard zeigt den Job mit einem Hinweis, der mit `Not run: trial limit.` beginnt, und `lizard gha migrate` stellt Jobs auf eine kleinere Größe um, die noch Jobs übrig hat. Starten Sie Pro mit **Start Pro now** auf der Seite „Abrechnung“ oder mit [`lizard billing start-now`](/cli/billing#lizard-billing-start-now): Ein Job, der auf GitHub noch in der Warteschlange steht, startet dann innerhalb von 24 Stunden von selbst. Alle anderen starten Sie erneut.
+
+Pro, Pro 5x, Pro 10x und Pro 25x haben keine Jobanzahl und kein 15-Minuten-Limit.
+
+<span id="limits-and-queueing" />
+
+## Limits und Warteschlange
+
+Runner haben ein eigenes Limit. Sie zählen nicht zu Ihrem [Sandbox-Limit](/platform/limits#sandbox-account-limits), und Sandboxes zählen nicht zu ihrem.
+
+- **vCPU gleichzeitig**: Jedes Konto führt Runner bis zu einem vCPU-Limit aus, über alle seine Organisationen hinweg. Pro 5x führt bis zu 220 vCPU an Runnern gleichzeitig aus, Pro 10x 440 und Pro 25x 1,200. Die Testphase und Pro bekommen einen Anteil am Runner-Pool von Lizard.
+- **Jobs gleichzeitig**: Die bezahlten Pläne haben kein Limit für die Anzahl der Jobs, nur für vCPU. Die Testphase begrenzt außerdem die Anzahl der Jobs, die sie gleichzeitig ausführt.
+- **Joblänge**: Ein Job läuft bis zu 6 Stunden, dann stoppt Lizard seine VM. In der Testphase liegt das Limit bei 15 Minuten.
+- **Region**: Sie wählen keine. Lizard startet jeden Job in einer Runner-Region, die Platz hat.
+
+Ein Job, der nicht hineinpasst, wartet in der Warteschlange von Lizard und erscheint auf GitHub als wartend. Er startet, sobald Platz frei wird: Lizard lehnt ihn nie aus Platzmangel ab. Solange Sie an Ihrem Limit sind, startet Ihr nächster Job, wenn einer Ihrer Jobs endet. Ist der gemeinsame Pool voll, geht der nächste freie Platz an das Konto mit den wenigsten laufenden vCPU, ältester Job zuerst. So wartet ein Job eines Nutzers mit wenig Last nicht hinter der langen Warteschlange eines anderen Kontos. Ein Large- oder Big-Job, der 3 Minuten gewartet hat, kommt vor kleineren Jobs dran.
+
+GitHub selbst hält Jobs zurück, die über dem `max-parallel` einer Matrix liegen oder in einer ausgelasteten `concurrency`-Gruppe sind. Sie starten, sobald GitHub sie freigibt.
+
+[`lizard gha capacity`](/cli/gha#lizard-gha-capacity) zeigt, wie viele Jobs jeder Größe jetzt starten würden. Es ist noch nicht für jedes Konto verfügbar.
+
+## Cache
+
+Jedes Repository bekommt eine Cache-Festplatte mit 24 GB, die von Job zu Job erhalten bleibt. Sie enthält die Daten von Docker, den Tool-Cache (`/opt/hostedtoolcache`) und den Zustand der [Actions von Lizard](#lizard-actions).
+
+- **Wer ihn bekommt**: Jobs eines privaten Repositorys, das nie einen Job aus einem Fork ausgeführt hat. Öffentliche Repositorys und Organisationen mit GitHub Free bekommen bei jedem Job eine leere Festplatte.
+- **Wessen Schreibvorgänge bleiben**: Ein Push auf den Standard-Branch, ein Zeitplan oder ein manueller Lauf behält, was er schreibt. Jobs auf anderen Branches, Tags und Pull Requests lesen den Cache, aber Lizard verwirft, was sie schreiben.
+- **Forks**: Ein Job aus einem Fork bekommt nie den Cache. Sobald ein Repository einen solchen ausgeführt hat, starten seine Jobs auf einer leeren Festplatte.
+- **Ablauf**: Lizard löscht einen Cache, den 7 Tage lang kein Job genutzt hat.
+- **Abrechnung**: Der Festplattenspeicher, den ein Cache belegt, wird zum [Preis für Persistent Volumes](/platform/billing#resource-rates) berechnet, $0.000000054 pro GB-Sekunde oder etwa $0.14 pro GB-Monat. Ein Repository kann eine Kopie auf mehr als einer Maschine von Lizard haben, und jede Kopie zählt. Caches erscheinen in Ihrer Nutzungsaufschlüsselung als **Build cache**.
+
+Standard-Schritte mit `actions/cache` und die Caches der `setup-*`-Actions nutzen weiterhin den Cache-Dienst von GitHub.
+
+<span id="lizard-actions" />
+
+<span id="lizards-actions" />
+
+### Die Actions von Lizard
+
+Diese Actions nehmen dieselben Eingaben und liefern dieselben Ausgaben wie die Standard-Actions. Auf einem Lizard-Runner halten sie ihren Zustand auf der Cache-Festplatte. Überall sonst führen sie die Standard-Action aus.
+
+| Standard-Action | Action von Lizard | Auf einem Lizard-Runner |
+|---|---|---|
+| `actions/checkout` | `lizard-build/checkout@v1` | Hält einen Spiegel des Repositorys, sodass jeder Job nur neue Commits abruft |
+| `actions/cache` | `lizard-build/cache@v1` | Hält Einträge auf der Festplatte, sodass nichts hoch- oder heruntergeladen wird. Bis zu 10 GB pro Repository; die am längsten nicht genutzten Einträge fallen zuerst weg |
+| `docker/setup-buildx-action` | `lizard-build/setup-docker-builder@v1` | Nutzt das Docker des Runners, mit seinen Layern auf der Festplatte |
+| `docker/build-push-action` | `lizard-build/build-push-action@v1` | Baut mit den Layern aus früheren Läufen und ignoriert Cache-Einstellungen mit `type=gha` |
+
+`lizard-build/cache@v1` ersetzt nur `actions/cache`, nicht `actions/cache/restore` oder `actions/cache/save`. Der Assistent und `lizard gha migrate --docker` tauschen die Docker-Actions nicht in Jobs, die für mehrere Plattformen bauen.
+
+## Dashboard
+
+**GitHub Actions** steht in der Seitenleiste unter **Databases & apps**. Die Seite hat zwei Ansichten:
+
+- **Run history**: die Jobs der Repositorys des Projekts mit Status, Schritten, Logs und der Konsole des Runners (Start, der GitHub-Runner und die Cache-Festplatte).
+- **Repositories**: die Repositorys, deren Läufe in diesem Projekt erscheinen. Das Konto, das sie verbunden hat, kann sie hier hinzufügen, verschieben oder entfernen.
+
+Der **Migration wizard** öffnet sich von derselben Seite.
+
+<span id="troubleshooting" />
+
+## Fehlerbehebung
+
+Führen Sie zuerst `lizard gha` im Repository aus. Es prüft jeden Schritt auf dieser Seite und sagt, was als Nächstes zu tun ist.
+
+| Was Sie sehen | Warum | Was zu tun ist |
+|---|---|---|
+| Ein Job bleibt in der Warteschlange und erscheint nie in Lizard | Die Organisation oder das Konto ist nicht verbunden | Führen Sie `lizard gha connect` aus oder verbinden Sie sie im Assistenten. Wartende Jobs starten danach |
+| Ein Job bleibt in der Warteschlange und erscheint nie in Lizard | `runs-on` hat ein anderes Label als ein Lizard-Label plus `self-hosted`, `linux` oder `x64` | Korrigieren Sie `runs-on` oder führen Sie `lizard gha migrate` aus |
+| `lizard gha` meldet `UNKNOWN_LABEL` | Ein `lizard-`-Label, das es nicht gibt | Nutzen Sie ein Label aus [Runner-Größen und Labels](#runner-sizes-and-labels) |
+| `lizard gha` meldet `APP_NOT_INSTALLED` | Die Lizard-App ist nicht in der Organisation installiert | Installieren Sie sie über den Link, den `lizard gha` ausgibt. Ein Eigentümer der Organisation muss sie freigeben |
+| `lizard gha` meldet `REPO_NOT_IN_INSTALLATION` | Die App hat Zugriff auf einige Repositorys, aber nicht auf dieses | Fügen Sie das Repository in den Einstellungen der App auf GitHub unter **Repository access** hinzu |
+| `lizard gha` meldet `PERMISSIONS_PENDING` | Die App verlangt Berechtigungen, die die Organisation nicht angenommen hat | Wählen Sie auf GitHub **Review request** und dann **Accept new permissions** |
+| `lizard gha` meldet `INSTALLATION_SUSPENDED` | Die App ist in der Organisation gesperrt | Ein Eigentümer der Organisation hebt die Sperre auf GitHub auf |
+| `lizard gha` meldet `NOT_ORG_OWNER` | Nur ein Eigentümer der Organisation kann sie verbinden | Bitten Sie einen Eigentümer, `lizard gha` auszuführen oder Sie zum Eigentümer zu machen |
+| `lizard gha` meldet `CONNECTED_TO_OTHER_ACCOUNT` | Ein anderes Lizard-Konto hält die Organisation | Nutzen Sie dieses Konto oder lassen Sie es die Organisation trennen |
+| Der Job zeigt `Not run: trial limit.` | Die Jobs dieser Größe in der Testphase sind aufgebraucht | Starten Sie Pro oder stellen Sie den Job auf eine kleinere Größe um, die noch Jobs übrig hat |
+| Jobs bleiben in Lizard in der Warteschlange | Sie sind an Ihrem vCPU-Limit, oder der Runner-Pool ist voll | Warten Sie: Sie starten, sobald laufende Jobs enden |
+| Ein öffentliches Repository einer Organisation mit GitHub Free bekommt nie einen Runner | Die Default-Runner-Gruppe der Organisation erlaubt keine öffentlichen Repositorys | Erlauben Sie öffentliche Repositorys in der Default-Runner-Gruppe auf GitHub |
+| `lizard gha jobs` meldet, dass ein Runner nicht starten konnte | Die Runner-VM konnte nicht booten | Starten Sie den Job auf GitHub erneut |

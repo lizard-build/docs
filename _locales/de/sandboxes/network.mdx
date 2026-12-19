@@ -1,0 +1,103 @@
+---
+title: "Netzwerkzugriff von Sandboxes"
+description: "Das Internet einer Sandbox abschalten oder nur die aufgeführten Hosts erlauben, mit der CLI, dem SDK oder der API. Außerdem: das Kontingent von 2 TB ausgehendem Traffic und gesperrte Mail-Ports."
+---
+
+<span id="network-access" />
+
+# Netzwerkzugriff
+
+Eine Sandbox hat standardmäßig ausgehenden Internetzugang: Sie kann Pakete installieren, Repositorys klonen und APIs aufrufen. Sie können eine Sandbox ohne Internet erstellen oder mit Internet nur zu den Hosts, die Sie aufführen. Lizard setzt das außerhalb der Sandbox durch, sodass Code, der darin als root läuft, es nicht wieder einschalten kann.
+
+<span id="create-a-sandbox-with-no-internet" />
+
+## Eine Sandbox ohne Internet erstellen
+
+```bash
+lizard sandbox create --no-internet
+```
+
+```ts
+const sandbox = await Sandbox.create('base', { projectId: 'proj_123', internetAccess: false });
+```
+
+```python
+sandbox = Sandbox.create("base", project_id="proj_123", internet_access=False)
+```
+
+Ohne Internet kann die Sandbox keine ausgehende Verbindung öffnen: kein TCP, UDP, DNS und kein Ping. Befehle, Dateien und [`lizard sandbox ssh`](/cli/sandbox) funktionieren weiterhin, weil Lizard die Sandbox von außen erreicht. Paketinstallationen, `git clone` und die Aufrufe eines Coding-Agents an die API seines Modells schlagen fehl, sofern Sie deren Hosts nicht erlauben.
+
+Ohne Internet ist die Sandbox in beide Richtungen geschlossen, daher hat sie keine öffentlichen Ports:
+
+- `exposePort`, `lizard sandbox expose` und `POST /api/sandboxes/:id/expose/:port` der HTTP-API antworten mit HTTP 403 und `code` gleich `NO_INTERNET_SANDBOX`. Siehe [Vorschau-URLs](/sandboxes/preview-urls).
+- Auch der Desktop startet nicht: `POST /api/sandboxes/:id/desktop`, `sandbox.desktop.start()` und `lizard sandbox desktop` antworten mit demselben 403.
+
+Sie legen das beim Erstellen fest, für die gesamte Lebensdauer der Sandbox. Pausieren und Fortsetzen behalten die Einstellung, ebenso jeder Fork. Bei einer bestehenden Sandbox können Sie das Internet nicht ein- oder ausschalten; erstellen Sie eine neue. Das Erstellungsformular im Dashboard hat keine Internet-Option, verwenden Sie daher die CLI, das SDK oder die API.
+
+<span id="allow-only-some-hosts" />
+
+## Nur bestimmte Hosts erlauben
+
+Übergeben Sie die Hosts, die die Sandbox weiterhin erreichen darf. Eine Liste bedeutet zugleich kein Internet, Sie brauchen also nicht zusätzlich `--no-internet`.
+
+```bash
+lizard sandbox create --allow-host pypi.org --allow-host files.pythonhosted.org
+```
+
+```ts
+const sandbox = await Sandbox.create('base', {
+  projectId: 'proj_123',
+  allowedHosts: ['pypi.org', 'files.pythonhosted.org'],
+});
+```
+
+```python
+sandbox = Sandbox.create(
+    "base", project_id="proj_123",
+    allowed_hosts=["pypi.org", "files.pythonhosted.org"],
+)
+```
+
+Senden Sie in der HTTP-API `allowedHosts` in `POST /api/sandboxes`. Lassen Sie `internetAccess` weg oder setzen Sie es auf `false`; bei `true` antwortet die API mit 400.
+
+| Eintrag | Was er öffnet |
+|---|---|
+| Ein Hostname, etwa `pypi.org` | Diesen Namen auf den Ports 80 und 443. Lizard prüft den Namen, den die Anfrage anfordert, sodass eine geänderte `/etc/hosts` nichts anderes erreicht. |
+| `*.` und ein Name, etwa `*.pythonhosted.org` | Jede Subdomain dieses Namens auf den Ports 80 und 443, aber nicht den Namen selbst. |
+| Eine IPv4-Adresse, etwa `140.82.112.3` | Diese Adresse auf jedem Port und mit jedem Protokoll. |
+| Ein IPv4-Bereich, etwa `140.82.112.0/20` | Jede Adresse im Bereich auf jedem Port und mit jedem Protokoll. |
+
+- Bis zu 50 Einträge.
+- Ein Hostname hat mindestens zwei Teile (`example.com`) und keinen Port. `*` funktioniert nur am Anfang, und `*.com` allein wird abgelehnt.
+- Ein Bereich darf nicht größer als `/8` sein. Private und reservierte Adressen, etwa `10.0.0.0/8` und `192.168.0.0/16`, werden abgelehnt: Eine Sandbox erreicht sie nie.
+- IPv6-Adressen werden nicht unterstützt.
+
+Steht mindestens ein Hostname auf der Liste, kann die Sandbox außerdem einen DNS-Server (`8.8.8.8`) erreichen, damit Namen aufgelöst werden. Dieser Server beantwortet Anfragen für jeden Namen, sodass Code in der Sandbox weiterhin Daten in DNS-Anfragen nach außen senden kann. Eine Liste nur aus IPv4-Adressen und -Bereichen hält DNS geschlossen.
+
+<span id="check-a-sandboxs-setting" />
+
+## Die Einstellung einer Sandbox prüfen
+
+`lizard sandbox create` gibt `Internet: off` aus, oder `Internet: only` und die Liste. Die API, `getInfo()` und `list()` geben `internetAccess` (Python: `internet_access`) und `allowedHosts` (Python: `allowed_hosts`) zurück. `internetAccess` ist `false` bei einer Sandbox ohne Internet, und `allowedHosts` ist `[]`, wenn nichts erlaubt ist.
+
+<span id="errors" />
+
+## Fehler
+
+| Status | `code` | Ursache |
+|---|---|---|
+| 400 | `INVALID_ALLOWED_HOSTS` | Ein Eintrag verstößt gegen die Regeln oben, es sind mehr als 50, oder die Anfrage setzt außerdem `internetAccess: true`. Der Text in `error` nennt den Eintrag. |
+| 400 | `INTERNET_ACCESS_UNSUPPORTED` | Dieses Erstellen kann nicht ohne Internet laufen, zum Beispiel wegen des verwendeten Volumes oder Snapshots. Es wurde nichts erstellt. |
+| 403 | `NO_INTERNET_SANDBOX` | Ein Port oder der Desktop bei einer Sandbox ohne Internet. Befehle und Dateien funktionieren weiterhin. |
+
+<span id="egress-allowance" />
+
+## Kontingent für ausgehenden Traffic
+
+Ausgehender Traffic aus Sandboxes kostet keine Gebühr pro GB bis zu [2 TB pro Konto](/platform/limits#sandbox-egress) in einem gleitenden Zeitraum von 30 Tagen, gezählt über alle Ihre Sandboxes in allen Regionen. Über 2 TB hinaus verliert jede Ihrer Sandboxes, auch neue, den ausgehenden Netzwerkzugriff, bis Ihre Summe über 30 Tage wieder darunter fällt. Befehle, Dateien und Vorschau-URLs funktionieren weiter, weil sie von außen hereinkommen. Braucht Ihre Workload mehr, kontaktieren Sie uns, bevor Sie sie ausführen.
+
+<span id="blocked-ports-and-traffic-limits" />
+
+## Gesperrte Ports und Traffic-Limits
+
+In US-Regionen kann eine Sandbox keine ausgehenden Verbindungen zu den Mail-Ports 25, 465, 587 und 2525 aufbauen und daher keine E-Mails über SMTP senden. Verwenden Sie stattdessen die HTTPS-API Ihres Mail-Anbieters. Jede Sandbox dort kann außerdem höchstens 1,024 Verbindungen gleichzeitig offen halten und pro Sekunde bis zu 200 neue TCP-Verbindungen öffnen und bis zu 2,000 UDP-Pakete senden; Lizard verwirft Traffic darüber hinaus.

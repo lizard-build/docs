@@ -1,0 +1,218 @@
+---
+title: "Lizard MCP: ChatGPT, Claude Code und andere MCP-Clients verbinden"
+description: "Der gehostete Lizard MCP-Server: seine URLs, Anmeldung per OAuth und API-Schlüssel, Einrichtung für Claude Code, ChatGPT, Cursor und Cline, die Bestätigungsregel und die verfügbaren Tools."
+---
+
+# Lizard MCP
+
+Lizard MCP ist der gehostete MCP-Server von Lizard. Damit können ChatGPT, Claude Code, Cursor, Cline und andere MCP-Clients Code in Sandboxes ausführen, Apps bereitstellen, Datenbanken hinzufügen sowie Secrets, Logs, Domains und Volumes in Ihren Workspaces verwalten. Er spricht Streamable HTTP unter zwei URLs:
+
+| URL | Tools |
+|---|---|
+| `https://lizard.build/mcp` | Alle Tools; siehe [Tools](#tools) |
+| `https://lizard.build/mcp/sandboxes` | Nur Sandboxes, dazu Lesezugriff auf Konto, Projekte, Regionen, Limits und Abrechnung; siehe [Nur Sandboxes](#sandboxes-only) |
+
+Jeder Aufruf läuft mit dem eigenen Token des Aufrufers und erreicht nur die Workspaces und Projekte, die dieses Token erreichen kann. Tools, die Ressourcen erstellen, nutzen abgerechnete Ressourcen, so wie die CLI und das Dashboard.
+
+Wenn ein Agent stattdessen Lizard CLI ausführen soll, siehe [Coding-Agents](/agents). Wie Sie Ihren eigenen MCP-Server auf Lizard hosten, zeigt die [Anleitung für Remote-MCP](/guides/deploy-mcp-server).
+
+<span id="sign-in" />
+
+## Anmelden
+
+Jede Anfrage trägt ein Token im Header `Authorization: Bearer`. Es gibt zwei Arten:
+
+- **OAuth.** Ein Client, der OAuth unterstützt, meldet Sie bei der ersten Nutzung an. Sie müssen nichts einfügen.
+- **API-Schlüssel.** Ein Client, der nur Header sendet, verwendet einen `liz_`-API-Schlüssel. Erstellen Sie einen unter Settings → API keys oder mit [`lizard keys create <name>`](/cli/keys). Ein eingeschränkter Schlüssel erreicht nur seine Projekte oder Workspaces.
+
+Eine Anfrage ohne gültiges Token erhält `401` und einen Header `WWW-Authenticate`, der auf die OAuth-Metadaten zeigt. Ein OAuth-Client liest ihn, um zu erfahren, wo er sich anmeldet.
+
+<span id="oauth-sign-in" />
+
+### Anmeldung per OAuth
+
+1. Der Client öffnet Lizard in Ihrem Browser. Sind Sie in diesem Browser nicht bei Lizard angemeldet, leitet Lizard Sie zuerst zur Anmeldung mit GitHub. Meldet sich Ihr Konto mit Google an, melden Sie sich zuerst auf lizard.build an.
+2. Eine Zustimmungsseite nennt den Client und bittet Sie um **Approve** oder **Deny**. Schließen Sie dies innerhalb von 5 Minuten ab, sonst läuft die Anfrage ab.
+3. Nach Ihrer Zustimmung erhält der Client ein Zugriffstoken und ein Aktualisierungstoken.
+
+Für Client-Entwickler:
+
+| Element | Wert |
+|---|---|
+| Metadaten des Autorisierungsservers | `https://lizard.build/.well-known/oauth-authorization-server` |
+| Ressourcen-Metadaten | `https://lizard.build/.well-known/oauth-protected-resource/mcp` und `…/oauth-protected-resource/mcp/sandboxes` |
+| Client-ID | Eine HTTPS-URL eines Metadatendokuments für die Client-ID. Kein Client-Secret und keine dynamische Client-Registrierung. |
+| PKCE | Erforderlich, nur `S256` |
+| Scope | `mcp` |
+| Autorisierungscode | Funktioniert einmal, innerhalb von 1 Minute |
+| Zugriffstoken | Gilt 1 Stunde |
+| Aktualisierungstoken | Gilt 90 Tage. Jede Aktualisierung gibt ein neues zurück und beendet das alte. Wird ein altes erneut verwendet, endet die ganze Kette, und Sie melden sich neu an. |
+
+<span id="connect-a-client" />
+
+## Einen Client verbinden
+
+### Claude Code
+
+```bash
+claude mcp add --transport http lizard https://lizard.build/mcp
+```
+
+Claude Code führt die Anmeldung per OAuth bei der ersten Nutzung aus. Um stattdessen einen API-Schlüssel zu verwenden:
+
+```bash
+claude mcp add --transport http lizard https://lizard.build/mcp \
+  --header "Authorization: Bearer liz_your_key"
+```
+
+### ChatGPT
+
+ChatGPT verbindet sich über die URL und führt die Anmeldung per OAuth selbst aus. Schalten Sie den Entwicklermodus unter **Settings → Security and login → Developer mode** ein und fügen Sie dann auf [ChatGPT Plugins](https://chatgpt.com/plugins) eine Verbindung mit der URL `https://lizard.build/mcp` hinzu.
+
+<span id="cursor-and-other-clients-configured-by-json" />
+
+### Cursor und andere Clients, die per JSON konfiguriert werden
+
+```json
+{
+  "mcpServers": {
+    "lizard": {
+      "url": "https://lizard.build/mcp",
+      "headers": { "Authorization": "Bearer liz_your_key" }
+    }
+  }
+}
+```
+
+### Cline
+
+Verwenden Sie den Transport `streamableHttp` von Cline. Öffnen Sie die Einstellungsdatei von Cline mit **Configure MCP Servers** und fügen Sie diesen Eintrag zu `mcpServers` hinzu; die vorhandenen Einträge bleiben erhalten:
+
+```json
+{
+  "mcpServers": {
+    "lizard": {
+      "type": "streamableHttp",
+      "url": "https://lizard.build/mcp",
+      "headers": { "Authorization": "Bearer liz_your_key" },
+      "disabled": false,
+      "autoApprove": [],
+      "timeout": 180
+    }
+  }
+}
+```
+
+Lassen Sie `autoApprove` leer, damit Cline vor jedem Tool-Aufruf nachfragt. Starten Sie Cline neu und bitten Sie es dann, `whoami` aufzurufen, um die Verbindung zu prüfen.
+
+<span id="a-local-process-stdio" />
+
+### Ein lokaler Prozess (stdio)
+
+Für einen Client, der den Server als lokalen Prozess startet, führen Sie ihn mit `npx` aus (benötigt Node.js):
+
+```json
+{
+  "mcpServers": {
+    "lizard": {
+      "command": "npx",
+      "args": [
+        "-y",
+        "--package=https://github.com/lizard-build/lizard-mcp/releases/download/v0.2.20/lizard-build-mcp-0.2.20.tgz",
+        "lizard-mcp"
+      ],
+      "env": { "LIZARD_TOKEN": "liz_your_key" }
+    }
+  }
+}
+```
+
+Ein lokaler Prozess kann kein OAuth ausführen. Er nimmt den Schlüssel daher aus `LIZARD_TOKEN` (oder `LIZARD_API_KEY`) und handelt als dieser Schlüssel, bis er endet. Er hat dieselben Tools wie `/mcp`. Ohne Schlüssel listet er seine Tools trotzdem auf, aber jeder Aufruf schlägt mit einer Meldung fehl, die nach einem Schlüssel fragt.
+
+<span id="check-the-connection" />
+
+### Die Verbindung prüfen
+
+```bash
+curl -sS -X POST https://lizard.build/mcp \
+  -H "Authorization: Bearer liz_your_key" \
+  -H "Content-Type: application/json" \
+  -H "Accept: application/json, text/event-stream" \
+  -d '{"jsonrpc":"2.0","id":1,"method":"tools/list"}'
+```
+
+Ohne Token gibt derselbe Aufruf `401` zurück.
+
+<span id="sandboxes-only" />
+
+## Nur Sandboxes
+
+`https://lizard.build/mcp/sandboxes` bietet 26 Tools: die Sandbox- und Snapshot-Tools unten, außer `sandbox_set_idle_timeout` und den Zeitplan-Tools, dazu `whoami`, `workspace_list`, `project_list`, `region_list`, `workspace_limits_get`, `billing_status` und `billing_summary`. Verwenden Sie diese URL, wenn ein Assistent nur Code ausführen soll.
+
+Sie kann keine Workspaces oder Projekte ändern und keine Apps, Add-ons, Secrets, Domains, Zeitpläne oder Support-Tickets berühren, und ein Client kann kein Tool außerhalb der Liste über seinen Namen aufrufen. `sandbox_create` kann ein vorhandenes Volume über Namen oder ID anhängen, aber der Endpunkt kann keine Volumes auflisten oder erstellen. Er hat eigene OAuth-Ressourcen-Metadaten. Verbinden Sie ihn wie oben, mit `/mcp/sandboxes` statt `/mcp`:
+
+```bash
+claude mcp add --transport http lizard-sandboxes https://lizard.build/mcp/sandboxes
+```
+
+<span id="confirm-before-changes" />
+
+## Vor Änderungen bestätigen
+
+MCP hat keine eigene Rückfrage. Diese Tools nehmen daher ein Argument `confirm`, das `true` sein muss; ein Aufruf ohne dieses Argument schlägt fehl. Lizard MCP zeigt keinen Dialog: `confirm: true` hält fest, dass Sie zugestimmt haben. Ihr Assistent sollte Sie zuerst fragen und es dann setzen.
+
+| Art | Tools |
+|---|---|
+| Löschen | `project_delete`, `workspace_delete`, `service_delete`, `secrets_delete`, `domain_delete`, `volume_delete`, `sandbox_delete`, `sandbox_snapshot_delete` und `domain_dns_update` mit `remove` |
+| Code ausführen oder ein Projekt in großem Umfang ändern | `sandbox_create`, `sandbox_exec`, `sandbox_write_file`, `sandbox_fork`, `sandbox_schedule`, `sandbox_schedule_run`, `sandbox_schedule_delete`, `sandbox_schedule_update`, wenn es `command`, `prompt` oder `agent` ändert, und `config_apply` |
+| Zugangsdaten anzeigen | `service_reveal`, `secrets_reveal`, `sandbox_reveal` |
+
+Jedes Tool, das etwas ändert, setzt `destructiveHint: true`, und jedes Lese-Tool setzt `readOnlyHint: true`, sodass ein Client vor jeder Änderung nachfragen kann. Die drei Reveal-Tools ändern nichts, sind aber nicht als schreibgeschützt markiert, daher fragen Clients auch vor ihnen nach. Andere Tools maskieren Zugangsdaten, Umgebungswerte und Ausschnitte aus Build-Logs.
+
+Wird ein Aufruf von `sandbox_exec` abgebrochen, läuft er über seinen Timeout hinaus (standardmäßig 60 Sekunden, höchstens 120) oder endet er mit unklarem Ergebnis, löscht Lizard MCP die ganze Sandbox mit ihren Dateien, um den Befehl zu stoppen. Ein Befehl, der mit einem Exit-Code ungleich null endet, lässt die Sandbox unverändert. Führen Sie Befehle in einer Sandbox aus, die für die Aufgabe erstellt wurde.
+
+## Tools
+
+`tools/list` gibt die aktuelle Liste zurück. Tool-Namen verwenden `snake_case`.
+
+| Gruppe | Tools | Was sie tun |
+|---|---|---|
+| Konto und Projekte | `whoami`, `workspace_list`, `workspace_create`, `workspace_delete`, `workspace_pause`, `workspace_resume`, `project_list`, `project_create`, `project_delete`, `project_pause`, `project_resume`, `region_list` | Zeigen, wer Sie sind; Workspaces und Projekte auflisten, erstellen, [pausieren, fortsetzen](/cli/pause) und löschen; Regionen auflisten. `project_delete` behält Services und Datenbanken 3 Tage im Papierkorb, löscht aber die Sandboxes des Projekts, ihre Volumes und Snapshots sofort. |
+| Workspace-Limits und Wiederverkaufspreise | `workspace_limits_get`, `workspace_limits_set`, `workspace_resale_pricing_get`, `workspace_resale_pricing_set` | Die [Limits](/platform/limits#workspace-limits) eines Workspace und die [Wiederverkaufspreise](/cli/workspace#lizard-workspace-resale-pricing-name-or-id), die seine eingeschränkten Schlüssel sehen, lesen und festlegen. Mitglieder können die Limits lesen. Nur der Eigentümer kann sie festlegen oder die Tools für Wiederverkaufspreise verwenden, und nicht mit einem eingeschränkten Schlüssel. |
+| Abrechnungsstatus | `billing_status`, `billing_summary` | Plan, Testphase und Link zur Abrechnung lesen, dazu Nutzung und Ausgaben des Workspace. |
+| Apps | `service_list`, `service_show`, `service_reveal`, `service_create`, `service_set`, `service_rename`, `service_delete`, `service_pause`, `service_resume`, `service_scale`, `service_get_port`, `service_set_port`, `service_sleep_status`, `service_sleep_set` | Einen Service erstellen, leer oder aus einem GitHub-Repository, seine Build- und Starteinstellungen ändern, ihn umbenennen, [skalieren](/deploy/scaling), pausieren, fortsetzen oder löschen, seinen Port festlegen und ihn [im Leerlauf schlafen](/cli/sleep) lassen. |
+| Add-ons | `addon_create` | [Managed Postgres, Managed Redis oder Managed Object Storage](/addons) zu einem Projekt hinzufügen. |
+| Deployments | `deploy_redeploy`, `deploy_restart`, `deploy_events` | Neu bauen und neu bereitstellen, ohne Build neu starten und den Deployment-Verlauf und den Status der Replikate lesen. |
+| Vorlagen | `template_list`, `template_show`, `template_deploy` | App-Vorlagen finden, die benötigten Variablen lesen und eine als neues Projekt bereitstellen. |
+| Konfiguration | `config_apply` | Services, Add-ons und Secrets in einem Aufruf auf ein Projekt anwenden, wie [`lizard config apply`](/cli/config). |
+| Logs und Metriken | `logs_tail`, `metrics_get` | Aktuelle Laufzeit- oder Build-[Logs](/observability/logs) lesen (ein Snapshot, kein Live-Stream) sowie [Metriken](/observability/metrics) zu CPU, Arbeitsspeicher und Netzwerk. |
+| Secrets | `secrets_list`, `secrets_reveal`, `secrets_set`, `secrets_delete`, `secrets_refs` | [Variablen und Secrets](/variables) für einen Service oder das ganze Projekt auflisten, anzeigen, setzen und löschen und die `${{name.KEY}}`-Referenzen auflisten, die ein Projekt verwenden kann. |
+| Domains | `domain_attach`, `domain_verify`, `domain_delete` | Einer App eine generierte oder [benutzerdefinierte Domain](/networking#attach-a-custom-domain) geben, ihr DNS prüfen und sie entfernen. |
+| Gekaufte Domains und DNS | `domain_owned_list`, `domain_dns_list`, `domain_dns_update` | Auf Lizard gekaufte Domains auflisten und ihre DNS-Einträge lesen oder ändern. Siehe [Gekaufte Domains](#bought-domains). |
+| Volumes | `volume_list`, `volume_create`, `volume_resize`, `volume_delete` | [Sandbox-Volumes](/sandboxes/volumes) auflisten, erstellen, vergrößern und löschen sowie das Volume einer App hinzufügen oder entfernen. |
+| Sandboxes | `sandbox_list`, `sandbox_show`, `sandbox_reveal`, `sandbox_create`, `sandbox_exec`, `sandbox_read_file`, `sandbox_write_file`, `sandbox_list_files`, `sandbox_delete`, `sandbox_set_timeout`, `sandbox_set_idle_timeout`, `sandbox_pause`, `sandbox_resume`, `sandbox_fork`, `sandbox_expose_port`, `sandbox_unexpose_port` | Sandboxes erstellen, Befehle ausführen, Textdateien lesen und schreiben, die Laufzeit und die Pause bei Leerlauf ändern, Sandboxes pausieren, fortsetzen und forken und einem Port eine HTTPS-URL geben. |
+| Snapshots | `sandbox_snapshot`, `sandbox_snapshot_list`, `sandbox_snapshot_update`, `sandbox_snapshot_delete` | Eine laufende Sandbox speichern, um neue daraus zu starten, im selben Projekt oder mit `accountWide: true` in jedem Projekt desselben Eigentümers. Kontoweite Snapshots sind noch nicht für jedes Konto verfügbar: Ohne Zugriff antwortet die API mit 403 `ACCOUNT_SNAPSHOTS_NOT_ALLOWED`. |
+| Zeitpläne | `sandbox_schedule`, `sandbox_schedule_list`, `sandbox_schedule_update`, `sandbox_schedule_run`, `sandbox_schedule_runs`, `sandbox_schedule_delete` | Eine Sandbox per Timer aufwecken, um einen Befehl oder einen Agent-Prompt auszuführen; siehe [Zeitpläne](/sandboxes/schedules). |
+| Support | `support`, `support_list`, `support_show`, `support_reply` | Ein Ticket beim Lizard-Team eröffnen, Tickets auflisten und lesen und antworten. Ungelesene Antworten werden an das Ende späterer Tool-Ergebnisse angehängt. |
+
+`service_create`, `addon_create`, `volume_create` und `sandbox_create` verwenden `us-east-1`, sofern Sie keine `region` aus `region_list` übergeben. `sandbox_create` verwendet die Vorlage `interpreter`, die Größe `small` und eine Laufzeit von 5 Minuten, sofern Sie nichts anderes festlegen.
+
+<span id="bought-domains" />
+
+### Gekaufte Domains
+
+Die Lizard API lehnt OAuth-Tokens für auf Lizard gekaufte Domains ab. Über Lizard MCP liest nur ein uneingeschränkter API-Schlüssel sie: `domain_owned_list` und `domain_dns_list` funktionieren, aber `domain_dns_update` schlägt fehl, und `domain_attach` kann die DNS-Einträge einer gekauften Domain nicht für Sie setzen. Nehmen Sie diese Änderungen im Dashboard oder mit `lizard domain dns` vor.
+
+<span id="payments" />
+
+### Zahlungen
+
+Testphase starten, bezahlen, Plan wechseln und kündigen erfolgen auf der Seite „Abrechnung“. Muss das Konto zahlen, bevor es etwas erstellen kann, endet der Tool-Fehler mit der zu öffnenden Seite, und `structuredContent.error` enthält `code: "PAYMENT_REQUIRED"`, `paymentStatus` und die Links.
+
+<span id="what-lizard-mcp-doesnt-do" />
+
+### Was Lizard MCP nicht tut
+
+- Dateien von Ihrem Computer bereitstellen: Ein Remote-Server kann sie nicht lesen. Stellen Sie aus einem GitHub-Repository bereit oder verwenden Sie `lizard up`.
+- API-Schlüssel, Zahlungen oder [Agent-Zugangsdaten](/cli/agents) verwalten. Verwenden Sie das Dashboard oder Lizard CLI.
+- Eine Shell in einer App, einen VNC- oder Desktop-Stream oder einen Live-Log-Stream öffnen. Verwenden Sie `sandbox_exec`, um Befehle in einer Sandbox auszuführen.
