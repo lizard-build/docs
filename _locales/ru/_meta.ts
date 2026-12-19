@@ -11,8 +11,10 @@ export default {
   networking: "Сеть",
   addons: "Управляемые аддоны",
   sandboxes: "Sandboxes",
+  ci: "Раннеры GitHub Actions",
   observability: "Наблюдаемость",
   cli: "Справочник CLI",
   dashboard: "Панель приложения",
   agents: "Агенты для кодинга",
+  mcp: "Lizard MCP",
 };
