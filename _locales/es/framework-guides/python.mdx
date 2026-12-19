@@ -1,0 +1,165 @@
+---
+title: "Desplegar una app de Python"
+description: "Cómo compila lizardpack una app de Python en Lizard: la detección, la versión de Python, las instalaciones con pip, uv, Poetry y Pipenv, el comando de inicio, las reglas del Procfile y el puerto 8000."
+---
+
+<span id="deploy-a-python-app" />
+
+# Desplegar una app de Python
+
+lizardpack compila cualquier app de Python que tenga un `requirements.txt`, un `pyproject.toml`, un `Pipfile`, un `setup.py`, un `setup.cfg` o un archivo `.py` en la raíz. Instala las dependencias con pip, uv, Poetry o Pipenv y luego inicia la app desde tu Procfile o desde el primer archivo de entrada conocido, en el puerto `8000`. Esta página recoge las reglas. Para un framework, sigue su propia guía: [FastAPI](/framework-guides/fastapi), [Django](/framework-guides/django), [Flask](/framework-guides/flask) o [Streamlit](/framework-guides/streamlit).
+
+**Estado de las pruebas:** compilamos la app de ejemplo de abajo y una app de FastAPI con pip, uv, Poetry y Pipenv usando lizardpack y Docker, los mismos pasos que ejecuta el sistema de compilación de Lizard (lizard.build), y les hicimos peticiones el 2026-12-19. Todavía no las hemos desplegado en Lizard con esta guía.
+
+<span id="before-you-start" />
+
+## Antes de empezar
+
+- Python 3 en tu equipo para probar la app.
+- Lizard CLI, con la sesión iniciada mediante `lizard login`, en Pro o en la prueba de Pro de 7 días (se requiere tarjeta). Consulta los [precios](https://lizard.build/pricing).
+
+<span id="a-minimal-app" />
+
+## Una app mínima
+
+Una app que solo usa la biblioteca estándar necesita un único archivo. `main.py`:
+
+```python
+import os
+from http.server import BaseHTTPRequestHandler, HTTPServer
+
+
+class Handler(BaseHTTPRequestHandler):
+    def do_GET(self):
+        body = b"Hello from Python on Lizard\n"
+        self.send_response(200)
+        self.send_header("Content-Type", "text/plain")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+
+if __name__ == "__main__":
+    port = int(os.environ.get("PORT", "8000"))
+    print(f"listening on {port}")
+    HTTPServer(("0.0.0.0", port), Handler).serve_forever()
+```
+
+Ejecútala con `python main.py` y abre `http://localhost:8000`. lizardpack no instala nada para ella e inicia `python main.py`.
+
+<span id="detection" />
+
+## Detección
+
+lizardpack comprueba Hugo, Go y Node.js antes que Python. Una carpeta con un `go.mod`, un archivo `.go` o un `package.json` se compila como ese lenguaje, aunque contenga archivos de Python. Consulta el [pipeline de compilación](/concepts/build-pipeline#lizardpack-auto-detect).
+
+<span id="python-version" />
+
+## Versión de Python
+
+`.python-version`, luego `.tool-versions`, luego `requires-python` en `pyproject.toml`. lizardpack usa la versión major y minor sobre `python:<x.y>-slim`, y `3.13` cuando no hay ninguna definida. Consulta [versiones del entorno de ejecución](/deploy/runtime-versions#change-the-python-version).
+
+<span id="package-managers" />
+
+## Gestores de paquetes
+
+lizardpack elige la primera coincidencia:
+
+| El proyecto tiene | Paso de instalación |
+|---|---|
+| `uv.lock`, o `[tool.uv]` en `pyproject.toml` | `pip install uv && uv sync --no-dev` |
+| `Pipfile` o `Pipfile.lock` | `pip install pipenv && pipenv install --deploy --system` |
+| `poetry.lock`, o `[tool.poetry]` en `pyproject.toml` | `pip install poetry && poetry install --only=main --no-interaction` |
+| `requirements.txt` | `pip install --no-cache-dir -r requirements.txt` |
+| `pyproject.toml`, `setup.py` o `setup.cfg` | `pip install --no-cache-dir -e .`, después de copiar el código fuente |
+| Solo archivos `.py` | Nada; usa la biblioteca estándar o copia los paquetes en la carpeta |
+
+Reglas de cada uno:
+
+- **uv y Poetry** instalan antes de copiar el código fuente, solo con `pyproject.toml` y el archivo de bloqueo presentes, y dejan fuera las dependencias de desarrollo. Ponen los paquetes en `/app/.venv`, que está en `PATH`. El proyecto no debe instalarse a sí mismo como paquete. Con uv, omite `[build-system]` o define `package = false` en `[tool.uv]`. Con Poetry, define `package-mode = false` en `[tool.poetry]`.
+- **Pipenv** instala en el Python del sistema. `--deploy` detiene la compilación cuando `Pipfile.lock` no coincide con `Pipfile`, así que haz commit de un archivo de bloqueo actualizado.
+- **`pip install -e .`** necesita un proyecto que setuptools pueda empaquetar. Con más de un archivo `.py` en la raíz y sin carpeta de paquete, se detiene con `Multiple top-level modules discovered in a flat-layout`. Enuméralos en `pyproject.toml` o añade un `requirements.txt`:
+
+```toml
+[tool.setuptools]
+py-modules = ["main", "helpers"]
+```
+
+<span id="start-command" />
+
+## Comando de inicio
+
+lizardpack toma la primera opción que aplique:
+
+1. La línea `web:` de un `Procfile`, ejecutada tal cual. lizardpack ignora otros tipos de proceso, como `worker:`.
+2. Con `manage.py`: Gunicorn con el módulo WSGI de Django. Consulta [Desplegar Django](/framework-guides/django).
+3. El primero de `app.py`, `main.py`, `server.py`, `wsgi.py`, `asgi.py` y `run.py`:
+   - `wsgi.py`: `gunicorn --bind 0.0.0.0:8000 wsgi:application`
+   - `asgi.py`: `uvicorn asgi:app --host 0.0.0.0 --port 8000`
+   - Un archivo que menciona FastAPI o `uvicorn`: `uvicorn <file>:app --host 0.0.0.0 --port 8000`
+   - Un archivo que menciona Flask: `gunicorn --bind 0.0.0.0:8000 <file>:app`
+   - En otro caso, o cuando `main.py`, `server.py` o `run.py` se ejecuta a sí mismo con `if __name__` y `.run(`: `python <file>`
+4. `python main.py`.
+
+Los comandos de Gunicorn y Uvicorn necesitan esos paquetes en tus dependencias. Con uv y Poetry, lizardpack antepone `uv run` o `poetry run` a los comandos de los pasos 2 a 4. `uv run` instala tu grupo de dependencias de desarrollo cada vez que se inicia el contenedor. Para evitarlo, escribe una línea de Procfile sin `uv run`: `/app/.venv/bin` está en `PATH`, así que `web: uvicorn main:app --host 0.0.0.0 --port 8000` funciona con uv y con Poetry.
+
+Escribe la línea del Procfile con comillas simples, como `'app:create_app()'`. lizardpack copia la línea en el comando de inicio de la imagen, y ahí las comillas dobles la rompen.
+
+<span id="environment" />
+
+## Entorno
+
+La imagen define `PYTHONUNBUFFERED=1`, así que la salida de `print` llega a los logs al instante, y `PYTHONDONTWRITEBYTECODE=1`, así que Python no escribe archivos `.pyc`. Lizard pasa el puerto del servicio en `PORT`. Los comandos que escribe lizardpack escuchan en `8000`, así que despliega con `--port 8000` o lee `PORT` como hace el ejemplo.
+
+<span id="deploy" />
+
+## Desplegar
+
+Desde la carpeta de la app:
+
+```bash
+lizard init --name python-app
+lizard add --service web
+lizard up --service web --port 8000
+```
+
+Sin `--port`, un servicio nuevo recibe el puerto `3000`, y una app que escucha en `8000` nunca alcanza el estado healthy. `lizard up` sube la carpeta, la compila en Lizard e imprime la URL. Fuera de git omite `.venv`, `__pycache__` y los archivos `.env`; dentro de un repositorio git omite lo que aparece en `.gitignore`. Consulta [desplegar desde código local](/deploy/upload#what-gets-uploaded). Para usar git push to deploy, [conecta un repositorio de GitHub](/deploy/github) y define el puerto con `lizard port 8000 --service web`.
+
+Un proceso que no sirve HTTP, como un consumidor de cola o un bot, se ejecuta como [worker en segundo plano](/deploy/workers) con `--port 0`. Aun así necesita una línea `web:` en el Procfile o uno de los archivos de entrada de arriba.
+
+<span id="check-that-it-works" />
+
+## Comprobar que funciona
+
+```bash
+lizard logs --build --service web
+lizard logs --service web --tail 100
+lizard ps
+```
+
+El log de compilación muestra la imagen base, como `python:3.13-slim`, y el paso de instalación. Solicita la URL que imprimió `lizard up`.
+
+<span id="common-problems" />
+
+## Problemas comunes
+
+| Síntoma | Solución |
+|---|---|
+| Poetry: `The current project could not be installed: No file/folder found for package` | Define `package-mode = false` en `[tool.poetry]`. |
+| uv: `Failed to build` del proyecto durante `uv sync` | Quita `[build-system]` o define `package = false` en `[tool.uv]`. |
+| `Multiple top-level modules discovered in a flat-layout` | Enumera tus módulos en `[tool.setuptools] py-modules` o añade un `requirements.txt`. |
+| `ModuleNotFoundError` con solo archivos `.py` | lizardpack no instala nada sin un archivo de requirements o de proyecto. Añade un `requirements.txt`. |
+| El inicio falla con un error de shell como `Syntax error: "(" unexpected` | La línea del Procfile tiene comillas dobles. Usa comillas simples. |
+| El despliegue nunca alcanza el estado healthy | La app escucha en otro puerto o en `127.0.0.1`. Escucha en `0.0.0.0` y haz que el puerto coincida con `lizard port --service web`. Consulta [el servicio nunca alcanza el estado healthy](/deploy/troubleshooting/service-never-healthy). |
+| El proceso termina al instante sin ningún error | `python <file>` importó la app y no inició ningún servidor. Añade un Procfile con Gunicorn o Uvicorn. |
+
+<span id="related" />
+
+## Relacionado
+
+- [Desplegar FastAPI](/framework-guides/fastapi)
+- [Desplegar Django](/framework-guides/django)
+- [Desplegar una app de Flask](/framework-guides/flask)
+- [Desplegar una app de Streamlit](/framework-guides/streamlit)
+- [Versiones del entorno de ejecución](/deploy/runtime-versions)
+- [Pipeline de compilación](/concepts/build-pipeline)
