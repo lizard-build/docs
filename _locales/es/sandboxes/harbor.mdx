@@ -1,0 +1,122 @@
+---
+title: "Harbor con Lizard Sandboxes"
+description: "Ejecuta evals de Harbor como Terminal-Bench en Lizard Sandboxes: instala lizard-sdk[harbor], indica LizardEnvironment a Harbor y define el tamaño y la duración."
+---
+
+<span id="harbor-run-agent-evals-in-lizard-sandboxes" />
+
+# Harbor: ejecuta evals de agentes en Lizard Sandboxes
+
+[Harbor](https://github.com/harbor-framework/harbor) ejecuta evals de agentes como Terminal-Bench. Cada eval es un conjunto de ensayos (trials), y cada ensayo necesita una máquina para la tarea. Con `lizard-sdk[harbor]` esa máquina es un sandbox de Lizard: `LizardEnvironment` da a cada ensayo su propia microVM Firecracker con su propio kernel, la crea cuando empieza el ensayo y la elimina cuando el ensayo se detiene.
+
+Para usar Lizard Sandboxes como entorno de Harbor, instala el extra e indica `lizard.integrations.harbor:LizardEnvironment` como ruta de importación del entorno de Harbor:
+
+```sh
+pip install 'lizard-sdk[harbor]'
+```
+
+<span id="install-and-keys" />
+
+## Instalación y claves
+
+El extra necesita Python 3.12 o posterior e instala `harbor` 0.27 o posterior junto a Lizard SDK. En un Python más antiguo no instala Harbor, e importar `lizard.integrations.harbor` lanza `ImportError`. Define dos variables:
+
+```sh
+export LIZARD_API_KEY="<your-api-key>"
+export LIZARD_PROJECT="my-project"
+```
+
+- `LIZARD_API_KEY`: crea una clave en Settings → API keys o con [`lizard keys create <name>`](/cli/keys). También puedes pasar `--ek api_key=<key>`. A diferencia del resto de Lizard SDK, el entorno no recurre a la sesión de [`lizard login`](/cli/login): sin clave, se detiene antes de que Harbor arranque.
+- `LIZARD_PROJECT`: el ID, el slug o el nombre del proyecto al que pertenecen los sandboxes. También puedes pasar `--ek project=<id, slug or name>`.
+
+Necesitas Lizard Pro o la prueba de Pro de 7 días (requiere tarjeta); consulta [facturación](/platform/billing).
+
+<span id="run-an-eval" />
+
+## Ejecutar una eval
+
+```sh
+harbor run -d terminal-bench@2.0 -a oracle -n 1 \
+  --env lizard.integrations.harbor:LizardEnvironment --ek size=small
+```
+
+`--env` recibe la ruta de importación de la clase del entorno, y cada `--ek key=value` le pasa una opción. Cada ensayo se ejecuta en un sandbox Small nuevo.
+
+Los sandboxes arrancan desde las plantillas de Lizard, no desde las imágenes de las tareas. Cada ensayo arranca desde la plantilla `base`, que incluye Docker Engine y Compose, y ejecuta la tarea con `docker compose` dentro del sandbox, como hace el entorno Docker de Harbor en tu propia máquina. Las tareas con un `environment/Dockerfile`, una `docker_image` ya construida o un `environment/docker-compose.yaml` funcionan todas así. El sandbox es el host de Docker: Docker construye en él las imágenes de la tarea, y Harbor ejecuta los comandos de la tarea en el contenedor principal de la tarea.
+
+<span id="options" />
+
+## Opciones
+
+Pasa cada opción como `--ek key=value`.
+
+| Opción | Por defecto | Qué define |
+|---|---|---|
+| `size` | el más pequeño que admite la tarea | `"mini"`, `"small"`, `"medium"`, `"large"` o `"big"`. |
+| `timeout_sec` | `3600` | La duración del sandbox en segundos, como mínimo `60`. |
+| `region` | `us-east-1` | La región en la que se ejecuta el sandbox. |
+| `project` | `LIZARD_PROJECT` | El proyecto al que pertenecen los sandboxes. |
+| `api_key` | `LIZARD_API_KEY` | La clave de API. |
+| `api_url` | `LIZARD_API_URL`, si no `https://lizard.build` | La dirección de la API. |
+
+- Sin `size`, el sandbox es el más pequeño de Mini, Small, Medium y Large que admite los `cpus`, `memory_mb` y `storage_mb` de la tarea. Big solo se usa cuando lo indicas, y solo se ejecuta en planes de pago en US East. Consulta [tamaños y precios](/platform/limits#sandbox-sizes) para ver lo que admite cada tamaño.
+- Los límites de CPU y memoria de la tarea también limitan su contenedor principal.
+- `timeout_sec` es un plazo para todo el sandbox, y los comandos no lo reinician. También limita un comando que Harbor envía sin tiempo de espera propio. Durante la prueba un sandbox vive 1 hora como máximo, así que un `timeout_sec` de más de `3600` se rechaza.
+- Cada sandbox lleva la clave de metadatos `harbor_session` con el ID de sesión de Harbor, así que puedes saber a qué ensayo pertenece.
+
+<span id="lifecycle-and-cost" />
+
+## Ciclo de vida y coste
+
+`LizardEnvironment` crea el sandbox cuando empieza un ensayo y lo elimina:
+
+- cuando el ensayo se detiene;
+- cuando su inicio falla, o Harbor lo cancela mientras el sandbox aún se está creando;
+- en cualquier caso, cuando termina `timeout_sec`, aunque Harbor nunca lo detenga.
+
+Si Harbor detiene un ensayo y pide conservar su entorno, el sandbox sigue en marcha hasta que termina su duración.
+
+Se factura por segundo según el tamaño desde la creación hasta la eliminación, incluidos los builds de imágenes y el tiempo inactivo. Un ensayo de 20 minutos en Small cuesta unos $0.0054 (1,200 s × $0.0162 / 3,600 s).
+
+Cuántos ensayos se ejecutan a la vez depende de los [límites de la cuenta](/platform/limits#sandbox-account-limits) de tu plan: Pro ejecuta hasta 40 vCPU de sandboxes a la vez, por ejemplo 20 ensayos Small. La prueba ejecuta 1 Small y 2 Mini a la vez, solo en regiones de EE. UU., y Medium, Large y Big se desbloquean tras el primer pago. Durante la prueba, ejecuta un ensayo Small a la vez, o dos con `--ek size=mini`, y mantén `timeout_sec` en `3600` o menos.
+
+<span id="limits" />
+
+## Límites
+
+- Los comandos en el sandbox se ejecutan como root. Dentro del contenedor de la tarea se aplica la configuración de usuario de Harbor.
+- Cada comando se ejecuta como un job en el sandbox, así que puede durar más que los 10 minutos que permite una llamada a la API. Un comando que supera su tiempo de espera se termina, junto con todos los procesos que inició, y devuelve el código de salida `124`.
+- La salida de un comando puede superar los 512 KiB que devuelve la plataforma: el entorno lee la salida más grande desde archivos, así que no se corta nada.
+- Los archivos de cualquier tamaño entran y salen del sandbox; los grandes van por partes.
+
+<span id="what-is-refused" />
+
+## Qué se rechaza
+
+Estos casos detienen una ejecución con un error en lugar de ejecutarla de otra manera:
+
+| Caso | Error |
+|---|---|
+| Sin `LIZARD_API_KEY` y sin `api_key` | Harbor termina antes de empezar: `Lizard requires LIZARD_API_KEY to be set.` |
+| Sin `LIZARD_PROJECT` y sin `project` | Harbor termina antes de empezar: `Lizard requires a project`. |
+| La tarea tiene `docker-compose.yml` | `ValueError`: renómbralo a `docker-compose.yaml`. |
+| La tarea no tiene `docker_image`, `Dockerfile` ni `docker-compose.yaml` | `ValueError`. |
+| Ningún tamaño hasta Large admite la tarea y `size` no está definido | `ValueError`: pasa `--ek size=big` o reduce los recursos de la tarea. |
+| `docker compose build` o `docker compose up` falla | `RuntimeError` con la salida del comando. El sandbox se elimina. |
+
+Los errores de la plataforma, como un tamaño o una duración que la prueba no permite, vienen de Lizard SDK; consulta la [referencia del SDK](/sandboxes/sdk-reference).
+
+<span id="supported-versions" />
+
+## Versiones compatibles
+
+`lizard-sdk[harbor]` fija `harbor>=0.27.0` en Python 3.12 o posterior. El entorno se apoya en el código de Docker Compose de Harbor, así que una nueva versión de Harbor puede romperlo. El entorno existe solo para Python.
+
+<span id="see-also" />
+
+## Ver también
+
+- [Sandbox para OpenAI Agents SDK](/sandboxes/openai-agents-sdk): ejecuta un `SandboxAgent` en un sandbox de Lizard.
+- [Referencia del SDK](/sandboxes/sdk-reference): todas las llamadas de sandbox de Lizard SDK.
+- [Límites](/platform/limits) y [facturación](/platform/billing): tamaños, precios y límites de los planes.
+- [README del paquete](https://github.com/lizard-build/lizard-sdk/blob/main/packages/python/README.md#run-harbor-evals-terminal-bench) y [código fuente](https://github.com/lizard-build/lizard-sdk/blob/main/packages/python/lizard/integrations/harbor.py).

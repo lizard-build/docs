@@ -7,7 +7,7 @@ description: "Red privada entre servicios en <name>.lizard.internal, dominios on
 
 # Redes
 
-En Lizard (lizard.build), los servicios del mismo proyecto y de la misma región se comunican entre sí por una red privada en `<service>.lizard.internal`, en cualquier puerto, sin un dominio público. Cada servicio web también recibe un dominio generado `*.onlizard.com` con TLS automático al desplegarse. También puedes asociar tu propio hostname. Managed Postgres y Managed Redis se unen a la misma red privada. Ve a [redes privadas](#private-networking), [dominios personalizados](#attach-a-custom-domain) o [puertos](#change-the-port-your-service-listens-on).
+En Lizard (lizard.build), los servicios del mismo proyecto y de la misma región se comunican entre sí por una red privada en `<service>.lizard.internal`, en cualquier puerto, sin un dominio público. Cada servicio web también recibe un dominio generado `*.onlizard.com` con TLS automático al desplegarse. También puedes asociar tu propio hostname. Managed Postgres y Managed Redis se unen a la misma red privada. Ve a [redes privadas](#private-networking), [dominios personalizados](#attach-a-custom-domain), [comprar un dominio](#buy-a-domain) o [puertos](#change-the-port-your-service-listens-on).
 
 <span id="generated-domains" />
 
@@ -16,7 +16,7 @@ En Lizard (lizard.build), los servicios del mismo proyecto y de la misma región
 El dominio predeterminado de un servicio se crea para ti, con la forma `<name>-<suffix>.onlizard.com`. Los servicios más antiguos conservan `<words>.<region>.onlizard.com`. Muéstralo:
 
 ```bash
-lizard domain                    # show the service's current domain
+lizard domain                    # show the service's domain, or generate one if it has none
 lizard domain generate           # claim a *.onlizard.com subdomain if the service has none
 ```
 
@@ -32,7 +32,9 @@ El hostname es un **argumento posicional**: no existe un subcomando `add`:
 lizard domain app.example.com --service web
 ```
 
-Lizard devuelve los registros DNS que debes crear (un `CNAME` para el hostname y un registro `TXT` para la verificación). Agrégalos en tu proveedor de DNS.
+Lizard devuelve los registros DNS que debes crear: un `CNAME` para el hostname y un registro `TXT` en `_lizard-verify.<apex domain>` (para `app.example.com`, es `_lizard-verify.example.com`). Agrégalos en tu proveedor de DNS. La mayoría de los proveedores no permiten un `CNAME` en un dominio raíz como `example.com`; crea un registro `ALIAS` o `ANAME` con el mismo destino, o usa el CNAME flattening de tu proveedor.
+
+El registro `TXT` cubre todo el dominio raíz. Durante 30 días después de verificarlo, y después mientras el registro siga publicado, otros hostnames de ese dominio, como `api.example.com`, se asocian al momento sin un registro `TXT` nuevo. Si el hostname ya está asociado a otro de tus servicios, el comando falla; añade `--force` para moverlo aquí.
 
 <span id="verify" />
 
@@ -44,7 +46,7 @@ Una vez que el DNS se haya propagado, activa el dominio:
 lizard domain verify app.example.com --service web
 ```
 
-Esto comprueba el registro `TXT` y activa el dominio. El TLS se aprovisiona automáticamente.
+Lizard comprueba el registro `TXT` y activa el dominio. Después solicita un certificado TLS a Let's Encrypt, que solo se emite cuando el DNS del hostname apunta a Lizard, así que HTTPS puede tardar unos minutos en empezar a funcionar.
 
 <span id="remove-a-domain" />
 
@@ -54,6 +56,39 @@ Esto comprueba el registro `TXT` y activa el dominio. El TLS se aprovisiona auto
 lizard domain delete app.example.com --service web
 lizard domain rm app.example.com --service web --yes   # alias, skip confirmation
 ```
+
+<span id="buy-a-domain" />
+
+## Comprar un dominio
+
+Busca un nombre en [lizard.build/domains](https://lizard.build/domains) para ver qué terminaciones están libres, el precio del primer año y el precio de renovación, en dólares estadounidenses. Pagas una vez con tarjeta a través de Stripe; las cuentas Enterprise pagan en su factura mensual. Lizard registra el dominio a tu nombre con Namecheap durante un año, con privacidad WHOIS. La renovación está desactivada, así que el dominio caduca después de ese año. Namecheap te envía un email para confirmar la dirección de email del propietario: confírmala en 15 días o el dominio deja de funcionar. Si el registro falla, Lizard te devuelve el pago completo.
+
+<span id="point-a-bought-domain-at-a-service" />
+
+### Apuntar un dominio comprado a un servicio
+
+```bash
+lizard domain owned                            # list the domains you bought
+lizard domain example.com --service web        # point example.com and www.example.com at web
+lizard domain api.example.com --service api    # point one subdomain at another service
+```
+
+Para un dominio que compraste en Lizard, `lizard domain` escribe él mismo los registros DNS y asocia los hostnames sin comprobación `TXT`: un registro `ALIAS` para el dominio y un `CNAME` para `www`, o un solo `CNAME` para un subdominio. Tus demás registros se mantienen. Si el comando fuera a reemplazar un registro existente, pregunta antes; `--force` lo reemplaza sin preguntar. HTTPS se activa en unos minutos. También puedes conectar un dominio a un servicio en **Your domains**, en la página de dominios.
+
+<span id="edit-dns-records" />
+
+### Editar registros DNS
+
+```bash
+lizard domain dns example.com                                         # list the records
+lizard domain dns example.com set api CNAME myapp.onlizard.com        # replace api's CNAME
+lizard domain dns example.com add @ MX mail.example.com --priority 10
+lizard domain dns example.com add @ TXT "v=spf1 include:_spf.google.com ~all"
+lizard domain dns example.com set old redirect https://example.com    # 301 redirect
+lizard domain dns example.com rm api CNAME
+```
+
+`set` reemplaza todos los registros con ese nombre y tipo, y `add` conserva los que ya hay, así que usa `add` para varios registros `MX` o `TXT`. Los tipos de registro son `A`, `AAAA`, `CNAME`, `ALIAS`, `MX`, `TXT`, `redirect` (un 301 a una URL completa) y `redirect302`. El TTL es de 1800 segundos por defecto; fija de 60 a 86400 con `--ttl`. Una clave de API sin ámbito puede leer los registros de un dominio comprado, pero para cambiarlos o apuntar el dominio a un servicio necesitas `lizard login`. Puedes guardar cambios de DNS hasta 30 veces por hora. Consulta [`lizard domain`](/cli/domain).
 
 <span id="change-the-port-your-service-listens-on" />
 
@@ -70,7 +105,7 @@ lizard redeploy --service web
 
 ## Servicios worker
 
-Un [servicio en modo worker](/deploy/workers) (`containerPort=0`) puede seguir mostrando un dominio generado, pero no sirve nada: no hay listener ni ruta de load balancer. No asocies un dominio personalizado a un worker.
+Un [servicio en modo worker](/deploy/workers) (`containerPort=0`) puede seguir mostrando un dominio generado, pero no sirve nada: ningún proceso escucha solicitudes. No asocies un dominio personalizado a un worker.
 
 <span id="private-networking" />
 
@@ -78,7 +113,7 @@ Un [servicio en modo worker](/deploy/workers) (`containerPort=0`) puede seguir m
 
 Los servicios del mismo proyecto se conectan entre sí en `<service>.lizard.internal`, en cualquier puerto en el que escuche el servicio, sin un dominio público. Haz referencia al hostname como `${{api.LIZARD_PRIVATE_DOMAIN}}`. Managed Postgres y Managed Redis exponen `DATABASE_PRIVATE_URL` y `REDIS_PRIVATE_URL` en la misma red; consulta la [cadena de conexión de Postgres](/addons/postgres#postgres-connection-string). Estos nombres solo se resuelven dentro del proyecto, y los servicios de otros proyectos no pueden llegar a estas direcciones. El tráfico no sale de la red de Lizard, así que `http://` simple sirve entre servicios.
 
-Los nombres privados solo funcionan entre servicios y bases de datos de la misma región. Entre regiones, usa la URL pública. Lizard fija el nombre una sola vez, a partir del nombre del servicio en minúsculas y con los demás caracteres cambiados por `-`, y añade `-2`, `-3` si hay un conflicto. Renombrar el servicio no lo cambia, así que haz referencia a `${{api.LIZARD_PRIVATE_DOMAIN}}` en lugar de escribir el nombre.
+Los nombres privados solo funcionan entre servicios y bases de datos de la misma región. Entre regiones, usa la URL pública. Lizard fija el nombre una sola vez, a partir del nombre del servicio en minúsculas y con los demás caracteres cambiados por `-`. Añade `s-` delante de un nombre que no empieza por una letra, corta el nombre a 40 caracteres y añade `-2`, `-3` cuando otro servicio u otra base de datos del proyecto ya lo tiene. Dentro del proyecto también se resuelve el nombre solo, como `api`. Renombrar el servicio no cambia el nombre, así que haz referencia a `${{api.LIZARD_PRIVATE_DOMAIN}}` en lugar de escribirlo.
 
 ```bash
 lizard secrets set API_URL='http://${{api.LIZARD_PRIVATE_DOMAIN}}:8080' --service web

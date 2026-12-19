@@ -11,8 +11,10 @@ export default {
   networking: "Redes",
   addons: "Addons gestionados",
   sandboxes: "Sandboxes",
+  ci: "Runners de GitHub Actions",
   observability: "Observabilidad",
   cli: "Referencia de CLI",
   dashboard: "Panel de la app",
   agents: "Agentes de código",
+  mcp: "Lizard MCP",
 };

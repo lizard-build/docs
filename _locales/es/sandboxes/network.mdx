@@ -1,0 +1,103 @@
+---
+title: "Acceso a la red de un sandbox"
+description: "Desactiva internet en un sandbox, o permite solo los hosts que indiques, con la CLI, el SDK o la API. Además: los 2 TB de tráfico saliente incluidos y los puertos de correo bloqueados."
+---
+
+<span id="network-access" />
+
+# Acceso a la red
+
+Un sandbox tiene acceso saliente a internet por defecto: puede instalar paquetes, clonar repositorios y llamar a APIs. Puedes crear un sandbox sin internet, o con internet solo hacia los hosts que indiques. Lizard lo aplica desde fuera del sandbox, así que el código que se ejecuta como root dentro no puede volver a activarlo.
+
+<span id="create-a-sandbox-with-no-internet" />
+
+## Crear un sandbox sin internet
+
+```bash
+lizard sandbox create --no-internet
+```
+
+```ts
+const sandbox = await Sandbox.create('base', { projectId: 'proj_123', internetAccess: false });
+```
+
+```python
+sandbox = Sandbox.create("base", project_id="proj_123", internet_access=False)
+```
+
+Sin internet, el sandbox no puede abrir ninguna conexión saliente: ni TCP, ni UDP, ni DNS, ni ping. Los comandos, los archivos y [`lizard sandbox ssh`](/cli/sandbox) siguen funcionando, porque Lizard llega al sandbox desde fuera. La instalación de paquetes, `git clone` y las llamadas de un agente de programación a la API de su modelo fallan, salvo que permitas sus hosts.
+
+Sin internet, el sandbox queda cerrado en los dos sentidos, así que no tiene puertos públicos:
+
+- `exposePort`, `lizard sandbox expose` y `POST /api/sandboxes/:id/expose/:port` de la API HTTP responden HTTP 403 con `code` igual a `NO_INTERNET_SANDBOX`. Consulta [URLs de vista previa](/sandboxes/preview-urls).
+- El escritorio tampoco arranca: `POST /api/sandboxes/:id/desktop`, `sandbox.desktop.start()` y `lizard sandbox desktop` responden el mismo 403.
+
+Lo eliges al crear el sandbox, para toda su vida. Una pausa y una reanudación conservan el ajuste, y también cada fork. No puedes activar ni desactivar internet en un sandbox que ya existe; crea uno nuevo. El formulario de creación del panel no tiene opción de internet, así que usa la CLI, el SDK o la API.
+
+<span id="allow-only-some-hosts" />
+
+## Permitir solo algunos hosts
+
+Pasa los hosts a los que el sandbox aún puede llegar. Una lista implica que no hay internet, así que no necesitas añadir `--no-internet`.
+
+```bash
+lizard sandbox create --allow-host pypi.org --allow-host files.pythonhosted.org
+```
+
+```ts
+const sandbox = await Sandbox.create('base', {
+  projectId: 'proj_123',
+  allowedHosts: ['pypi.org', 'files.pythonhosted.org'],
+});
+```
+
+```python
+sandbox = Sandbox.create(
+    "base", project_id="proj_123",
+    allowed_hosts=["pypi.org", "files.pythonhosted.org"],
+)
+```
+
+En la API HTTP, envía `allowedHosts` en `POST /api/sandboxes`. Omite `internetAccess` o ponlo en `false`; con `true`, la API responde 400.
+
+| Entrada | Qué abre |
+|---|---|
+| Un nombre de host, como `pypi.org` | Ese nombre en los puertos 80 y 443. Lizard compara el nombre que pide la solicitud, así que un `/etc/hosts` modificado no llega a nada más. |
+| `*.` y un nombre, como `*.pythonhosted.org` | Todos los subdominios de ese nombre en los puertos 80 y 443, pero no el propio nombre. |
+| Una dirección IPv4, como `140.82.112.3` | Esa dirección en todos los puertos y protocolos. |
+| Un rango IPv4, como `140.82.112.0/20` | Todas las direcciones del rango en todos los puertos y protocolos. |
+
+- Hasta 50 entradas.
+- Un nombre de host tiene al menos dos partes (`example.com`) y ningún puerto. `*` solo funciona al principio, y `*.com` solo se rechaza.
+- Un rango no puede ser más amplio que `/8`. Las direcciones privadas y reservadas, como `10.0.0.0/8` y `192.168.0.0/16`, se rechazan: un sandbox nunca llega a ellas.
+- No se admiten direcciones IPv6.
+
+Con al menos un nombre de host en la lista, el sandbox también puede llegar a un servidor DNS (`8.8.8.8`) para resolver nombres. Ese servidor responde consultas de cualquier nombre, así que el código del sandbox aún puede enviar datos hacia fuera dentro de consultas DNS. Una lista solo de direcciones y rangos IPv4 mantiene DNS cerrado.
+
+<span id="check-a-sandboxs-setting" />
+
+## Comprobar el ajuste de un sandbox
+
+`lizard sandbox create` muestra `Internet: off`, o `Internet: only` y la lista. La API, `getInfo()` y `list()` devuelven `internetAccess` (Python: `internet_access`) y `allowedHosts` (Python: `allowed_hosts`). `internetAccess` es `false` en un sandbox sin internet, y `allowedHosts` es `[]` cuando no se permite nada.
+
+<span id="errors" />
+
+## Errores
+
+| Estado | `code` | Causa |
+|---|---|---|
+| 400 | `INVALID_ALLOWED_HOSTS` | Una entrada incumple las reglas de arriba, hay más de 50, o la solicitud también fija `internetAccess: true`. El texto de `error` indica la entrada. |
+| 400 | `INTERNET_ACCESS_UNSUPPORTED` | Esta creación no puede ejecutarse sin internet, por ejemplo por el volumen o el snapshot que usa. No se creó nada. |
+| 403 | `NO_INTERNET_SANDBOX` | Un puerto o el escritorio en un sandbox sin internet. Los comandos y los archivos siguen funcionando. |
+
+<span id="egress-allowance" />
+
+## Tráfico saliente incluido
+
+El tráfico saliente de Sandboxes no tiene cobro por GB hasta [2 TB por cuenta](/platform/limits#sandbox-egress) en un periodo móvil de 30 días, contado entre todos tus sandboxes en todas las regiones. Por encima de 2 TB, todos tus sandboxes pierden la red saliente, también los nuevos, hasta que tu total de 30 días vuelva a quedar por debajo. Los comandos, los archivos y las URLs de vista previa siguen funcionando, porque entran desde fuera. Si tu carga de trabajo necesita más, contacta con nosotros antes de ejecutarla.
+
+<span id="blocked-ports-and-traffic-limits" />
+
+## Puertos bloqueados y límites de tráfico
+
+En las regiones de EE. UU., un sandbox no puede conectarse hacia fuera a los puertos de correo 25, 465, 587 y 2525, así que no puede enviar correo por SMTP. Usa la API HTTPS de tu proveedor de correo. Allí, cada sandbox también puede tener como máximo 1,024 conexiones abiertas a la vez, y abrir hasta 200 conexiones TCP nuevas y enviar hasta 2,000 paquetes UDP por segundo; Lizard descarta el tráfico que supere eso.
