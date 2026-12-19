@@ -1,0 +1,177 @@
+---
+title: "Flask アプリをデプロイする"
+description: "Lizard で Flask アプリをホストします。lizardpack は app.py を見つけ、requirements.txt をインストールし、ポート 8000 で Gunicorn を起動します。アプリファクトリー、ワーカー、Postgres についても説明します。"
+---
+
+<span id="deploy-a-flask-app" />
+
+# Flask アプリをデプロイする
+
+Lizard (lizard.build) に Flask アプリをデプロイするには、アプリを `app.py` に置き、Flask と Gunicorn を `requirements.txt` に書き、`lizard up --port 8000` を実行します。lizardpack は `app.py` が Flask を使っていることを検出し、`gunicorn --bind 0.0.0.0:8000 app:app` を起動します。`flask run` と `app.run()` が起動するのは開発サーバーです。本番用のサーバーは Gunicorn です。
+
+**テスト状況:** 以下のサンプルは、Lizard のビルダーと同じ手順で lizardpack と Docker を使ってビルドし、2026-12-19 に Flask 3.1.3 と Gunicorn 27.0.1 でルートをリクエストしました。このガイドを使った Lizard へのデプロイは、まだ試していません。
+
+<span id="before-you-start" />
+
+## 始める前に
+
+- アプリのテストに使う、手元のコンピューターの Python 3。
+- `lizard login` でサインイン済みで、Pro または 7 日間の Pro トライアル（カードが必要）を利用している Lizard CLI。[料金](https://lizard.build/pricing)を参照してください。
+
+<span id="a-minimal-app" />
+
+## 最小構成のアプリ
+
+`app.py`:
+
+```python
+from flask import Flask
+
+app = Flask(__name__)
+
+
+@app.get("/")
+def index():
+    return "Hello from Flask on Lizard\n"
+
+
+@app.get("/healthz")
+def healthz():
+    return {"status": "ok"}
+```
+
+`requirements.txt`:
+
+```text
+flask==3.1.3
+gunicorn==27.0.1
+```
+
+`.python-version`:
+
+```text
+3.13
+```
+
+Lizard と同じ方法でローカルで実行します:
+
+```bash
+python -m venv .venv && . .venv/bin/activate
+pip install -r requirements.txt
+gunicorn --bind 0.0.0.0:8000 app:app
+curl http://localhost:8000/healthz
+```
+
+`.venv/`、`__pycache__/`、`.env` を `.gitignore` に追加してください。
+
+<span id="what-lizardpack-builds" />
+
+## lizardpack がビルドするもの
+
+| ステップ | 内容 |
+|---|---|
+| 検出 | ルートにある `requirements.txt`、`pyproject.toml`、`Pipfile`、`setup.py`、`setup.cfg`、または任意の `.py` ファイル。lizardpack は先に Hugo、Go、Node.js を確認します。[その他の Python アプリ](/framework-guides/python#detection)を参照してください。 |
+| Python のバージョン | `.python-version`、次に `.tool-versions`、次に `pyproject.toml` の `requires-python`。使われるのはメジャーとマイナーだけです。デフォルトは `3.13`。 |
+| インストール | `pip install --no-cache-dir -r requirements.txt`。uv、Poetry、Pipenv のファイルがある場合はそれらを使用 |
+| 起動 | Procfile の `web:` 行。それがなく、`app.py` に Flask が出てくる場合は `gunicorn --bind 0.0.0.0:8000 app:app` |
+| ランタイム | `python:<x.y>-slim`、`PYTHONUNBUFFERED=1`、ポート `8000` |
+
+`--port 8000` でデプロイしたサンプルに対して生成される Dockerfile:
+
+```dockerfile
+FROM python:3.13-slim
+WORKDIR /app
+ENV PYTHONUNBUFFERED=1
+ENV PYTHONDONTWRITEBYTECODE=1
+ENV PORT=8000
+COPY requirements*.txt* ./
+RUN pip install --no-cache-dir -r requirements.txt
+COPY . .
+EXPOSE 8000
+CMD ["/bin/sh", "-c", "gunicorn --bind 0.0.0.0:8000 app:app"]
+```
+
+アプリは `main.py`、`server.py`、`run.py` に置くこともできます。その場合、lizardpack は `gunicorn … main:app`（または `server:app`、`run:app`）を起動します。ただし、そのファイルが `if __name__` と `app.run(` で自分自身を実行する場合は例外です。その場合は `python main.py` を実行し、Flask の開発サーバーが `127.0.0.1:5000` で待ち受けるため、コンテナの外からは誰もアクセスできません。どちらの場合も、Gunicorn を requirements に含める必要があります。
+
+<span id="use-a-procfile-for-other-layouts" />
+
+## ほかの構成では Procfile を使う
+
+アプリファクトリー、パッケージ、または Gunicorn のほかのオプションを使う場合は、`Procfile` を追加します:
+
+```text
+web: gunicorn --bind 0.0.0.0:8000 'app:create_app()'
+```
+
+シングルクォートを使ってください。lizardpack はこの行をイメージの起動コマンドにコピーするため、そこでダブルクォートを使うと壊れます。ログには `Syntax error: "(" unexpected` が表示されます。
+
+<span id="deploy" />
+
+## デプロイ
+
+アプリのフォルダーから実行します:
+
+```bash
+lizard init --name flask-app
+lizard add --service web
+lizard up --service web --port 8000
+```
+
+この構成では Gunicorn は常にポート `8000` にバインドするため、`--port 8000` を渡してください。指定しないと、新しいサービスにはポート `3000` が割り当てられ、いつまでも healthy になりません。`lizard up` はフォルダーをアップロードし、Lizard 上でビルドして URL を表示します。git の外では `.venv` と `.env` ファイルをスキップし、git リポジトリ内では `.gitignore` に書かれたものをスキップします。[ローカルコードからデプロイする](/deploy/upload#what-gets-uploaded)を参照してください。
+
+git push to deploy を使う場合は、`lizard add -r your-org/your-app -n web` で [GitHub リポジトリを接続](/deploy/github) し、`lizard port 8000 --service web` でポートを設定してください。
+
+<span id="workers-variables-and-managed-postgres" />
+
+## ワーカー、変数、Managed Postgres
+
+Gunicorn はデフォルトでワーカーを 1 つ起動します。ワーカー数は `WEB_CONCURRENCY` から読み取るため、新しいビルドなしで変更できます:
+
+```bash
+lizard secrets set WEB_CONCURRENCY=2 SECRET_KEY="$(openssl rand -hex 32)" --service web
+```
+
+値は `os.environ["SECRET_KEY"]` で読み取ります。変数を変更すると、サービスが再起動します。[変数とシークレット](/variables)を参照してください。
+
+データベースには [Managed Postgres](/addons/postgres) を追加し、[参照](/variables/references) を使ってそのプライベート URL を渡します:
+
+```bash
+lizard add postgres
+lizard secrets set DATABASE_URL='${{postgres.DATABASE_PRIVATE_URL}}' --service web
+```
+
+`psycopg[binary]` などのドライバーを `requirements.txt` に追加し、`os.environ["DATABASE_URL"]` で接続します。アプリがコンテナ内に書き込んだファイルは、次のデプロイで失われます。データはデータベースか [Managed Object Storage](/addons/storage) に保存してください。
+
+<span id="check-that-it-works" />
+
+## 動作を確認する
+
+```bash
+lizard logs --build --service web
+lizard logs --service web --tail 100
+lizard ps
+```
+
+ランタイムログには `Listening at: http://0.0.0.0:8000` が表示されます。`lizard up` が表示した URL で `/healthz` をリクエストし、続いて実際の処理を行うルートをリクエストします。
+
+<span id="common-problems" />
+
+## よくある問題
+
+| 症状 | 対処 |
+|---|---|
+| `gunicorn: not found` | `requirements.txt` に `gunicorn` を追加します。 |
+| `Failed to find attribute 'app' in 'app'` | アプリオブジェクトの名前が違うか、ファクトリーから作られています。`'app:create_app()'` のような正しいターゲットを書いた Procfile を追加してください。 |
+| ログに `Running on http://127.0.0.1:5000` と表示され、デプロイがいつまでも healthy にならない | ファイルが自分で `app.run()` を実行するため、lizardpack が開発サーバーを起動しました。`if __name__` ブロックを削除するか、Procfile を追加してください。 |
+| デプロイがいつまでも healthy にならない | サービスポートが `8000` ではありません。`lizard port 8000 --service web` を実行してから、`lizard redeploy --service web` を実行してください。[サービスが healthy にならない](/deploy/troubleshooting/service-never-healthy)を参照してください。 |
+| `ModuleNotFoundError` | パッケージを `requirements.txt` に追加し、もう一度デプロイします。 |
+
+<span id="related" />
+
+## 関連項目
+
+- [その他の Python アプリ](/framework-guides/python)
+- [FastAPI をデプロイする](/framework-guides/fastapi)
+- [Django をデプロイする](/framework-guides/django)
+- [ランタイムバージョン](/deploy/runtime-versions)
+- [Managed Postgres](/addons/postgres)

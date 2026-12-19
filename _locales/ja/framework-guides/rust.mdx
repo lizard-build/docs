@@ -1,0 +1,169 @@
+---
+title: "Rust アプリをデプロイする"
+description: "Lizard で Rust アプリをホストします。lizardpack は Cargo.toml を見つけ、rust:1-slim 上でリリースバイナリをビルドし、PORT を設定して Debian 上のポート 8080 で実行します。"
+---
+
+<span id="deploy-a-rust-app" />
+
+# Rust アプリをデプロイする
+
+Lizard (lizard.build) に Rust アプリをデプロイするには、ルートに `Cargo.toml` と `Cargo.lock` があり、`src/main.rs` にバイナリがある crate をアップロードするか push します。lizardpack は最新の stable Rust で `cargo build --release` を実行してビルドし、Debian 上で `/app/bin/<name>` を実行します。`<name>` はパッケージ名です。サービスポートは `8080` で、Lizard はそれを `PORT` でプロセスに渡します。`PORT` を読み取り、すべてのインターフェースで待ち受けてください。
+
+**テスト状況:** 以下のサンプルは、Lizard のビルダーと同じ手順で、lizardpack と Docker を使ってビルドしました。2026-12-19 に Rust 1.100.1、axum 0.8.9、Tokio 1.54.2 でルートをリクエストして確認しました。このガイドの手順で Lizard にデプロイすることは、まだ試していません。
+
+<span id="before-you-start" />
+
+## 始める前に
+
+- `Cargo.lock` の作成とローカルでのテストのために、手元のコンピューターにある Rust と Cargo。
+- `lizard login` でサインイン済みで、Pro または 7 日間の Pro トライアル（カードが必要）を利用している Lizard CLI。[料金](https://lizard.build/pricing)を参照してください。
+
+<span id="a-minimal-app" />
+
+## 最小構成のアプリ
+
+`Cargo.toml`:
+
+```toml
+[package]
+name = "hello"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+axum = "0.8"
+tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
+```
+
+`src/main.rs`:
+
+```rust
+use axum::{Router, routing::get};
+
+#[tokio::main]
+async fn main() {
+    let port = std::env::var("PORT").unwrap_or_else(|_| "8080".to_string());
+    let app = Router::new()
+        .route("/", get(|| async { "Hello from Rust on Lizard\n" }))
+        .route("/healthz", get(|| async { "ok\n" }));
+
+    let listener = tokio::net::TcpListener::bind(format!("0.0.0.0:{port}"))
+        .await
+        .unwrap();
+    println!("listening on {port}");
+    axum::serve(listener, app).await.unwrap();
+}
+```
+
+`0.0.0.0` はすべてのインターフェースで待ち受けます。`127.0.0.1:8080` のようなアドレスではコンテナ内からの接続しか受け付けず、デプロイはいつまでも healthy になりません。
+
+`cargo build` を実行して `Cargo.lock` を作成し、コミットして、`target` を `.gitignore` に追加します。ローカルで確認します:
+
+```bash
+cargo run
+curl http://localhost:8080/healthz
+```
+
+<span id="what-lizardpack-builds" />
+
+## lizardpack がビルドするもの
+
+| ステップ | 内容 |
+|---|---|
+| 検出 | ルートの `Cargo.toml`。lizardpack は先に Hugo、Go、Node.js、Python を確認するため、`package.json` やルートの `.py` ファイルがあればそちらが優先されます。 |
+| Rust のバージョン | `rust:1-slim` に含まれる最新の stable リリース。lizardpack はバージョンファイルを読みません。 |
+| ビルド | `pkg-config` と `libssl-dev` をインストールし、`Cargo.toml` と `Cargo.lock`、プレースホルダーの `src/main.rs` だけで最初の `cargo build --release` を実行します。これにより、依存関係は独自のキャッシュされたレイヤーでビルドされます。その後、完全な `cargo build --release` を実行します。 |
+| ランタイム | `ca-certificates` と `libssl3` を含む `debian:bookworm-slim`。lizardpack は `target/release/` を `/app/bin/` にコピーし、それ以外は何もコピーしません。 |
+| 起動とポート | `/app/bin/<name>`。`<name>` は `Cargo.toml` の最初の `name` 行です。ポートは `8080` |
+
+`--port 8080` を付けてデプロイしたサンプルで生成される Dockerfile:
+
+```dockerfile
+FROM rust:1-slim AS build
+WORKDIR /app
+RUN apt-get update && apt-get install -y --no-install-recommends pkg-config libssl-dev && rm -rf /var/lib/apt/lists/*
+COPY Cargo.toml Cargo.lock* ./
+RUN mkdir src && echo 'fn main(){}' > src/main.rs && cargo build --release && rm -rf src
+COPY . .
+RUN touch src/main.rs && cargo build --release
+
+FROM debian:bookworm-slim
+RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates libssl3 && rm -rf /var/lib/apt/lists/*
+COPY --from=build /app/target/release/ /app/bin/
+ENV PORT=8080
+EXPOSE 8080
+CMD ["/app/bin/hello"]
+```
+
+イメージに入っているのはビルド出力だけで、プロセスは `/` で起動します。テンプレートや静的アセットなど、アプリが実行時に読み取るファイルはイメージにありません。`include_str!` や `include_bytes!` でバイナリに埋め込むか、[Dockerfile](/deploy/dockerfile) でデプロイしてください。
+
+<span id="deploy" />
+
+## デプロイ
+
+crate のルートから実行します:
+
+```bash
+lizard init --name rust-app
+lizard add --service api
+lizard up --service api --port 8080
+```
+
+`--port 8080` を渡してください。渡さないと、新しいサービスにはポート `3000` が設定されます。`lizard up` はフォルダーをアップロードし、Lizard のビルドマシンでビルドして URL を表示します。コマンドを実行するマシンに Docker や Rust は必要ありません。git リポジトリ内では `.gitignore` に書かれたものをスキップします。git の外では `target` をスキップしないため、`target` を `.lizardignore` ファイルに追加してください。[ローカルコードからデプロイする](/deploy/upload#what-gets-uploaded)を参照してください。
+
+git push to deploy を使う場合は、`lizard add -r your-org/your-app -n api` で [GitHub リポジトリを接続](/deploy/github) し、`lizard port --service api` が `8080` を表示することを確認してください。
+
+<span id="variables-and-databases" />
+
+## 変数とデータベース
+
+サービスに設定を追加し、`std::env::var` で読み取ります:
+
+```bash
+lizard secrets set RUST_LOG=info API_KEY=change-me --service api
+```
+
+データベースには [Managed Postgres](/addons/postgres) を追加し、[参照](/variables/references) を使ってそのプライベート URL を渡します:
+
+```bash
+lizard add postgres
+lizard secrets set DATABASE_URL='${{postgres.DATABASE_PRIVATE_URL}}' --service api
+```
+
+その後、`sqlx::PgPool::connect(&std::env::var("DATABASE_URL")?).await?` のようにドライバーで接続します。変数を変更すると、再ビルドなしでサービスが再起動します。
+
+<span id="check-that-it-works" />
+
+## 動作を確認する
+
+```bash
+lizard logs --build --service api
+lizard logs --service api --tail 100
+lizard ps
+```
+
+ランタイムログには `listening on 8080` が表示されます。`lizard up` が表示した URL で `/healthz` をリクエストし、続いて実際の処理を行うルートをリクエストします。
+
+<span id="common-problems" />
+
+## よくある問題
+
+| 症状 | 対処 |
+|---|---|
+| `failed to load manifest for workspace member` | ルートの `Cargo.toml` が workspace です。目的のメンバーをビルドする Dockerfile でデプロイしてください。 |
+| 最初の `cargo build` がファイルが見つからずに失敗する | このステップにあるのは `Cargo.toml`、`Cargo.lock`、プレースホルダーの `src/main.rs` だけです。`[[bin]] path = "src/bin/server.rs"` のようにほかのパスを指定するマニフェストには、Dockerfile が必要です。 |
+| コンテナが `/app/bin/<name>` を見つけられない | `[[bin]] name` などのため、バイナリ名がパッケージ名と異なります。バイナリにパッケージ名を付けるか、Dockerfile を追加してください。 |
+| テンプレートやアセットで `No such file or directory` が出る | イメージにはバイナリしかありません。ファイルを埋め込むか、それをコピーする Dockerfile を追加してください。 |
+| デプロイがいつまでも healthy にならない | `PORT`（または `8080`）で、`0.0.0.0` に対して待ち受けてください。[サービスが healthy にならない](/deploy/troubleshooting/service-never-healthy)を参照してください。 |
+| Rust のバージョンを固定したい | lizardpack は常に `rust:1-slim` を使います。目的のタグを指定した Dockerfile を書いてください。[ランタイムバージョン](/deploy/runtime-versions#fixed-versions)を参照してください。 |
+
+キューコンシューマーのように HTTP を提供しない Rust プロセスは、`--port 0` を付けて [バックグラウンドワーカー](/deploy/workers) として実行します。
+
+<span id="related" />
+
+## 関連項目
+
+- [フレームワークガイド](/framework-guides)
+- [ビルドパイプライン](/concepts/build-pipeline)
+- [Dockerfile から Docker コンテナをデプロイする](/deploy/dockerfile)
+- [変数とシークレット](/variables)

@@ -1,0 +1,184 @@
+---
+title: "PHP または Laravel アプリをデプロイする"
+description: "Lizard で PHP をホストします。lizardpack は Apache と PHP 8.4 でポート 80 から配信します。Laravel は package.json がなければそのままビルドできます。Vite を使う標準の Laravel アプリには Dockerfile が必要です。"
+---
+
+<span id="deploy-a-php-or-laravel-app" />
+
+# PHP または Laravel アプリをデプロイする
+
+Lizard (lizard.build) は、Apache と PHP 8.4 を使ってポート `80` で PHP アプリを実行します。lizardpack は、プレーンな PHP アプリと `package.json` のない Laravel アプリを、Dockerfile なしでビルドします。新しい Laravel アプリにはアセット用の `package.json` と `vite.config.js` があるため、lizardpack はそれを Node.js サイトと判断し、正しく動作しません。そのようなアプリは[後述の Dockerfile](#laravel-with-vite-assets)でデプロイしてください。
+
+**テスト状況:** プレーンな PHP アプリ、`package.json` のない Laravel 13、そしてこのページの Dockerfile を使った標準の Laravel 13 アプリを、Lizard のビルダーと同じ手順で、lizardpack と Docker を使ってビルドしました。2026-12-19 に各ページをリクエストして確認し、Dockerfile のアプリでは PostgreSQL 17 に対してマイグレーションを実行しました。このガイドの手順で Lizard にデプロイすることは、まだ試していません。
+
+<span id="before-you-start" />
+
+## 始める前に
+
+- アプリをテストするために、手元のコンピューターにある PHP と Composer。
+- `lizard login` でサインイン済みで、Pro または 7 日間の Pro トライアル（カードが必要）を利用している Lizard CLI。[料金](https://lizard.build/pricing)を参照してください。
+
+<span id="a-minimal-php-app" />
+
+## 最小構成の PHP アプリ
+
+`index.php`:
+
+```php
+<?php
+header('Content-Type: text/plain');
+echo "Hello from PHP " . PHP_VERSION . " on Lizard\n";
+```
+
+そのフォルダーからデプロイします:
+
+```bash
+lizard init --name php-app
+lizard add --service web
+lizard up --service web --port 80
+```
+
+Apache はポート `80` で待ち受けるため、`--port 80` を渡してください。渡さないと、新しいサービスにはポート `3000` が設定され、いつまでも healthy になりません。
+
+<span id="what-lizardpack-builds" />
+
+## lizardpack がビルドするもの
+
+| ステップ | 内容 |
+|---|---|
+| 検出 | ルートの `composer.json`、`index.php`、`artisan`、または任意の `.php` ファイル。lizardpack は先に Hugo、Go、Node.js、Python、Rust、Ruby を確認するため、`package.json` があればそちらが優先されます。 |
+| PHP のバージョン | 常に `8.4` で、`php:8.4-apache` を使います。lizardpack は `composer.json` の `require.php` を読みません。 |
+| 拡張機能 | `mbstring`、`pdo_sqlite`、`openssl`、`curl` など、公式イメージに含まれるもの。`pdo_pgsql`、`pdo_mysql`、`intl`、`zip`、`gd` はありません。これらが必要なアプリには Dockerfile が必要です。 |
+| インストール | `composer.json` がある場合: `composer install --no-dev --optimize-autoloader --no-interaction`。まずソースのコピー前にスクリプトなしで実行し、コピー後にすべてを実行します |
+| Web サーバー | `mod_rewrite` が有効で、`.htaccess` ファイルを読み込む Apache。`/var/www/html` からフォルダー全体を配信します。 |
+| 起動とポート | ポート `80` で `apache2-foreground` |
+
+Apache は `vendor/` を含め、アップロードされたすべてのファイルを配信するため、誰でも URL からそれらを取得できます。シークレットや非公開のファイルはフォルダーに置かないか、`.htaccess` でブロックしてください。git の外では、`lizard up` は `.env` ファイルをスキップします。git リポジトリ内では `.gitignore` に書かれたものをスキップします。[ローカルコードからデプロイする](/deploy/upload#what-gets-uploaded)を参照してください。
+
+<span id="laravel-without-a-packagejson" />
+
+## package.json のない Laravel
+
+アプリに `artisan` があり、`package.json` がない場合、lizardpack は Laravel イメージをビルドします。Apache は `public/` を配信し、`public/.htaccess` を通してルーティングします。`storage/` と `bootstrap/cache/` の所有者は、Apache を実行するユーザーである `www-data` になります。`package:discover` などの Composer スクリプトは、ソースのコピー後に実行されます。
+
+`.env` ファイルはアップロードされないため、その値はサービスに設定してください。Laravel のデフォルトでは、セッションとキャッシュはアップロードに含まれない SQLite ファイルに保存されるため、保存先を変更してください。また、`lizard logs` に表示されるように、ログを出力に送ってください:
+
+```bash
+lizard init --name laravel-app
+lizard add --service web
+lizard secrets set APP_KEY="$(php artisan key:generate --show)" \
+  SESSION_DRIVER=cookie CACHE_STORE=file LOG_CHANNEL=stderr --service web
+lizard up --service web --port 80
+```
+
+このイメージには PostgreSQL や MySQL のドライバーがありません。[Managed Postgres](/addons/postgres) を使うには、以下の Dockerfile でデプロイしてください。
+
+<span id="laravel-with-vite-assets" />
+
+## Vite アセットを使う Laravel
+
+標準の `laravel/laravel` アプリには `package.json` と `vite.config.js` があります。lizardpack はそれを Vite サイトとしてビルドし、空の `dist/` フォルダーを nginx で配信するため、URL には nginx のウェルカムページが表示されます。アプリのルートに次の `Dockerfile` を追加してください。この Dockerfile は Node.js でアセットをビルドし、PHP パッケージと PostgreSQL ドライバーをインストールして、Apache で `public/` を配信します:
+
+```dockerfile
+FROM node:24-slim AS assets
+WORKDIR /app
+COPY package.json package-lock.json ./
+RUN npm ci
+COPY . .
+RUN npm run build
+
+FROM php:8.4-apache
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends libpq-dev unzip \
+ && docker-php-ext-install pdo_pgsql \
+ && rm -rf /var/lib/apt/lists/*
+COPY --from=composer:2 /usr/bin/composer /usr/bin/composer
+WORKDIR /var/www/html
+COPY composer.json composer.lock ./
+RUN composer install --no-dev --no-scripts --no-autoloader --no-interaction
+COPY . .
+COPY --from=assets /app/public/build public/build
+RUN composer install --no-dev --optimize-autoloader --no-interaction \
+ && sed -ri 's!/var/www/html!/var/www/html/public!g' /etc/apache2/sites-available/*.conf \
+ && a2enmod rewrite \
+ && chown -R www-data:www-data storage bootstrap/cache
+EXPOSE 80
+```
+
+`npm install` を実行して `package-lock.json` を作成し、コミットします。`.dockerignore` を追加します:
+
+```text
+.git
+.env
+node_modules
+vendor
+public/build
+```
+
+Lizard はアプリを HTTPS で配信しますが、リクエストはプレーンな HTTP でコンテナに届きます。そのため、Laravel はアセットへのリンクを `http://` で書き出し、ブラウザーはそれをブロックします。`app/Providers/AppServiceProvider.php` で、本番環境では HTTPS のリンクを強制してください:
+
+```php
+use Illuminate\Support\Facades\URL;
+
+public function boot(): void
+{
+    if ($this->app->environment('production')) {
+        URL::forceScheme('https');
+    }
+}
+```
+
+データベースを作成し、変数を設定してデプロイします。`lizard up` は Dockerfile の `EXPOSE 80` を読み取り、ポートを設定します:
+
+```bash
+lizard init --name laravel-app
+lizard add --service web
+lizard add postgres
+lizard secrets set APP_KEY="$(php artisan key:generate --show)" \
+  DB_CONNECTION=pgsql DB_URL='${{postgres.DATABASE_PRIVATE_URL}}' \
+  LOG_CHANNEL=stderr --service web
+lizard up --service web
+```
+
+シングルクォートで囲むと、シェルは `${{…}}` を解釈しません。Lizard はこの [参照](/variables/references) をデプロイ時に解決します。これで Laravel のデフォルトのセッション、キャッシュ、キューはデータベースを使うようになるため、データベースの公開 URL を使って手元のコンピューターからマイグレーションを実行してください。これには、手元のコンピューターに `pdo_pgsql` を含む PHP が必要です:
+
+```bash
+lizard run --service postgres -- sh -c 'DB_CONNECTION=pgsql DB_URL="$DATABASE_URL" php artisan migrate --force'
+```
+
+git push to deploy を使う場合は、[GitHub リポジトリを接続](/deploy/github) してください。Dockerfile には `npm` のビルドステップがあるため、Lizard はその内容どおりに使います。
+
+<span id="check-that-it-works" />
+
+## 動作を確認する
+
+```bash
+lizard logs --build --service web
+lizard logs --service web --tail 100
+lizard domain --service web
+```
+
+Laravel は起動すると、`/up` に HTTP 200 で応答します。続いてホームページを開き、CSS が読み込まれることを確認してください。
+
+<span id="common-problems" />
+
+## よくある問題
+
+| 症状 | 対処 |
+|---|---|
+| URL に `Welcome to nginx!` が表示される | `package.json` があるため、lizardpack がアプリを Node.js サイトとしてビルドしました。[上記の Dockerfile](#laravel-with-vite-assets)を使ってください。 |
+| HTTP 500 と `Database file at path [...database.sqlite] does not exist` | セッションまたはキャッシュがまだ SQLite を使っています。`SESSION_DRIVER` と `CACHE_STORE` を設定するか、Dockerfile で Postgres を使ってください。 |
+| `could not find driver` | イメージに `pdo_pgsql` などの PHP 拡張機能がありません。`docker-php-ext-install` でそれをインストールする Dockerfile を使ってください。 |
+| `No application encryption key has been specified` | サービスに `APP_KEY` を設定します。 |
+| ページがスタイルなしで表示される | アセットのリンクが `http://` で始まっています。上記のとおり HTTPS のリンクを強制してください。 |
+| デプロイがいつまでも healthy にならない | サービスポートが `80` ではありません。`lizard port 80 --service web` を実行してから、`lizard redeploy --service web` を実行します。 |
+
+<span id="related" />
+
+## 関連項目
+
+- [フレームワークガイド](/framework-guides)
+- [Dockerfile から Docker コンテナをデプロイする](/deploy/dockerfile)
+- [Managed Postgres](/addons/postgres)
+- [ランタイムバージョン](/deploy/runtime-versions#fixed-versions)
+- [変数とシークレット](/variables)
