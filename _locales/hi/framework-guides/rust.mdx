@@ -1,0 +1,169 @@
+---
+title: "Rust ऐप डिप्लॉय करें"
+description: "Lizard पर Rust ऐप होस्ट करें: lizardpack Cargo.toml ढूँढता है, rust:1-slim पर रिलीज़ बाइनरी बिल्ड करता है और उसे PORT सेट करके Debian पर पोर्ट 8080 पर चलाता है।"
+---
+
+<span id="deploy-a-rust-app" />
+
+# Rust ऐप डिप्लॉय करें
+
+Lizard पर Rust ऐप डिप्लॉय करने के लिए ऐसा crate अपलोड या पुश करें जिसके रूट में `Cargo.toml` और `Cargo.lock` हों और `src/main.rs` में बाइनरी हो। lizardpack उसे Rust के सबसे नए stable वर्ज़न पर `cargo build --release` से बिल्ड करता है और Debian पर `/app/bin/<name>` चलाता है, जहाँ `<name>` पैकेज का नाम है। सर्विस पोर्ट `8080` है, और Lizard उसे `PORT` में आपके प्रोसेस को पास करता है, इसलिए ऐप में `PORT` पढ़ें और सभी इंटरफ़ेस पर सुनें।
+
+**टेस्ट स्टेटस:** हमने नीचे दिया गया सैंपल lizardpack और Docker से बिल्ड किया, यानी वही स्टेप जो Lizard का बिल्डर चलाता है, और 2026-12-19 को Rust 1.100.1, axum 0.8.9 और Tokio 1.54.2 के साथ उसके रूट पर रिक्वेस्ट भेजीं। हमने अभी इस गाइड के साथ इसे Lizard पर डिप्लॉय नहीं किया है।
+
+<span id="before-you-start" />
+
+## शुरू करने से पहले
+
+- आपके कंप्यूटर पर Rust और Cargo, ताकि आप `Cargo.lock` बना सकें और लोकल टेस्ट कर सकें।
+- Lizard CLI, जिसमें `lizard login` से साइन इन किया गया हो, और Pro प्लान या 7 दिन का Pro ट्रायल (कार्ड ज़रूरी)। [प्राइसिंग](https://lizard.build/pricing) देखें।
+
+<span id="a-minimal-app" />
+
+## मिनिमल ऐप
+
+`Cargo.toml`:
+
+```toml
+[package]
+name = "hello"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+axum = "0.8"
+tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
+```
+
+`src/main.rs`:
+
+```rust
+use axum::{Router, routing::get};
+
+#[tokio::main]
+async fn main() {
+    let port = std::env::var("PORT").unwrap_or_else(|_| "8080".to_string());
+    let app = Router::new()
+        .route("/", get(|| async { "Hello from Rust on Lizard\n" }))
+        .route("/healthz", get(|| async { "ok\n" }));
+
+    let listener = tokio::net::TcpListener::bind(format!("0.0.0.0:{port}"))
+        .await
+        .unwrap();
+    println!("listening on {port}");
+    axum::serve(listener, app).await.unwrap();
+}
+```
+
+`0.0.0.0` हर इंटरफ़ेस पर सुनता है। `127.0.0.1:8080` जैसा एड्रेस सिर्फ़ कंटेनर के अंदर से कनेक्शन स्वीकार करता है, और डिप्लॉय कभी हेल्दी नहीं होता।
+
+`Cargo.lock` बनाने के लिए `cargo build` चलाएँ, उसे कमिट करें, और `target` को `.gitignore` में जोड़ें। इसे लोकल जाँचें:
+
+```bash
+cargo run
+curl http://localhost:8080/healthz
+```
+
+<span id="what-lizardpack-builds" />
+
+## lizardpack क्या बिल्ड करता है
+
+| स्टेप | क्या होता है |
+|---|---|
+| डिटेक्शन | रूट में `Cargo.toml`। lizardpack पहले Hugo, Go, Node.js और Python की जाँच करता है, इसलिए `package.json` या रूट की `.py` फ़ाइल को प्राथमिकता मिलती है। |
+| Rust वर्ज़न | `rust:1-slim` में मौजूद सबसे नया stable रिलीज़। lizardpack कोई वर्ज़न फ़ाइल नहीं पढ़ता। |
+| बिल्ड | `pkg-config` और `libssl-dev`, फिर सिर्फ़ `Cargo.toml`, `Cargo.lock` और एक प्लेसहोल्डर `src/main.rs` के साथ पहला `cargo build --release`, ताकि डिपेंडेंसी अपनी अलग कैश की गई लेयर में बिल्ड हों। फिर पूरा `cargo build --release`। |
+| रनटाइम | `ca-certificates` और `libssl3` के साथ `debian:bookworm-slim`। lizardpack `target/release/` को `/app/bin/` में कॉपी करता है, और कुछ नहीं। |
+| स्टार्ट और पोर्ट | `/app/bin/<name>`, जहाँ `<name>` `Cargo.toml` की पहली `name` लाइन है; पोर्ट `8080` |
+
+सैंपल के लिए जनरेट किया गया Dockerfile, `--port 8080` के साथ डिप्लॉय करने पर:
+
+```dockerfile
+FROM rust:1-slim AS build
+WORKDIR /app
+RUN apt-get update && apt-get install -y --no-install-recommends pkg-config libssl-dev && rm -rf /var/lib/apt/lists/*
+COPY Cargo.toml Cargo.lock* ./
+RUN mkdir src && echo 'fn main(){}' > src/main.rs && cargo build --release && rm -rf src
+COPY . .
+RUN touch src/main.rs && cargo build --release
+
+FROM debian:bookworm-slim
+RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates libssl3 && rm -rf /var/lib/apt/lists/*
+COPY --from=build /app/target/release/ /app/bin/
+ENV PORT=8080
+EXPOSE 8080
+CMD ["/app/bin/hello"]
+```
+
+इमेज में सिर्फ़ बिल्ड आउटपुट होता है, और प्रोसेस `/` में शुरू होता है। जो फ़ाइलें आपका ऐप रन टाइम पर पढ़ता है, जैसे टेम्पलेट या स्टैटिक एसेट्स, वे वहाँ नहीं होतीं: उन्हें `include_str!` या `include_bytes!` से बाइनरी में बिल्ड करें, या [Dockerfile](/deploy/dockerfile) से डिप्लॉय करें।
+
+<span id="deploy" />
+
+## डिप्लॉय
+
+crate के रूट से:
+
+```bash
+lizard init --name rust-app
+lizard add --service api
+lizard up --service api --port 8080
+```
+
+`--port 8080` पास करें: इसके बिना नई सर्विस को पोर्ट `3000` मिलता है। `lizard up` फ़ोल्डर अपलोड करता है, उसे Lizard की बिल्ड मशीनों पर बिल्ड करता है और URL प्रिंट करता है। कमांड चलाने वाली मशीन पर Docker या Rust की ज़रूरत नहीं है। git रिपॉज़िटरी के अंदर यह वह सब छोड़ देता है जो `.gitignore` में लिखा है। git के बाहर यह `target` को नहीं छोड़ता, इसलिए `target` को `.lizardignore` फ़ाइल में जोड़ें। [लोकल कोड से डिप्लॉय करें](/deploy/upload#what-gets-uploaded) देखें।
+
+git push to deploy के लिए `lizard add -r your-org/your-app -n api` से [GitHub रिपॉज़िटरी कनेक्ट करें](/deploy/github), फिर जाँचें कि `lizard port --service api` `8080` प्रिंट करता है।
+
+<span id="variables-and-databases" />
+
+## वेरिएबल्स और डेटाबेस
+
+कॉन्फ़िगरेशन सर्विस पर सेट करें और उसे `std::env::var` से पढ़ें:
+
+```bash
+lizard secrets set RUST_LOG=info API_KEY=change-me --service api
+```
+
+डेटाबेस के लिए [Managed Postgres](/addons/postgres) जोड़ें और उसका प्राइवेट URL [रेफ़रेंस](/variables/references) से पास करें:
+
+```bash
+lizard add postgres
+lizard secrets set DATABASE_URL='${{postgres.DATABASE_PRIVATE_URL}}' --service api
+```
+
+फिर उसे अपने ड्राइवर से खोलें, जैसे `sqlx::PgPool::connect(&std::env::var("DATABASE_URL")?).await?`। वेरिएबल बदलने पर सर्विस बिना रीबिल्ड के रीस्टार्ट होती है।
+
+<span id="check-that-it-works" />
+
+## जाँचें कि ऐप काम कर रहा है
+
+```bash
+lizard logs --build --service api
+lizard logs --service api --tail 100
+lizard ps
+```
+
+रनटाइम लॉग में `listening on 8080` दिखता है। `lizard up` ने जो URL प्रिंट किया था, उस पर `/healthz` खोलें, फिर कोई ऐसा रूट जाँचें जो असली काम करता हो।
+
+<span id="common-problems" />
+
+## आम समस्याएँ
+
+| लक्षण | समाधान |
+|---|---|
+| `failed to load manifest for workspace member` | रूट का `Cargo.toml` एक workspace है। ऐसे Dockerfile से डिप्लॉय करें जो आपका चाहा member बिल्ड करे। |
+| पहला `cargo build` किसी गायब फ़ाइल पर फ़ेल होता है | उस स्टेप में सिर्फ़ `Cargo.toml`, `Cargo.lock` और एक प्लेसहोल्डर `src/main.rs` होते हैं। जो मैनिफ़ेस्ट दूसरे पाथ बताता है, जैसे `[[bin]] path = "src/bin/server.rs"`, उसके लिए Dockerfile चाहिए। |
+| कंटेनर को `/app/bin/<name>` नहीं मिलता | बाइनरी का नाम पैकेज के नाम से अलग है, जैसे `[[bin]] name` की वजह से। बाइनरी को पैकेज का नाम दें, या Dockerfile जोड़ें। |
+| किसी टेम्पलेट या एसेट के लिए `No such file or directory` | इमेज में सिर्फ़ बाइनरी है। फ़ाइल को बाइनरी में एम्बेड करें, या ऐसा Dockerfile जोड़ें जो उसे कॉपी करे। |
+| डिप्लॉय कभी हेल्दी नहीं होता | `0.0.0.0` पर `PORT` (या `8080`) पर सुनें। [सर्विस कभी हेल्दी नहीं होती](/deploy/troubleshooting/service-never-healthy) देखें। |
+| आपको Rust का तय वर्ज़न चाहिए | lizardpack हमेशा `rust:1-slim` इस्तेमाल करता है। अपने चाहे टैग के साथ Dockerfile लिखें। [रनटाइम वर्ज़न](/deploy/runtime-versions#fixed-versions) देखें। |
+
+जो Rust प्रोसेस HTTP सर्व नहीं करता, जैसे क्यू कंज्यूमर, वह `--port 0` के साथ [बैकग्राउंड वर्कर](/deploy/workers) के रूप में चलता है।
+
+<span id="related" />
+
+## संबंधित
+
+- [फ़्रेमवर्क गाइड](/framework-guides)
+- [बिल्ड पाइपलाइन](/concepts/build-pipeline)
+- [Dockerfile से Docker कंटेनर डिप्लॉय करें](/deploy/dockerfile)
+- [वेरिएबल्स और सीक्रेट्स](/variables)

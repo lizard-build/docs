@@ -1,0 +1,201 @@
+---
+title: "GitHub Actions ランナー: Lizard でジョブを実行"
+description: "GitHub Actions のジョブを Lizard のランナーで実行します: ウィザードまたは lizard gha によるセットアップ、ランナーのサイズと料金、トライアルとプランの上限、キュー、キャッシュディスク、トラブルシューティング。"
+---
+
+<span id="github-actions-runners" />
+
+# GitHub Actions ランナー
+
+GitHub Actions のジョブを Lizard のランナーで実行します。ワークフローの `runs-on` を Lizard のラベルに変えると、各ジョブは新しい Firecracker VM の中で GitHub 自身のランナーを実行し、Sandbox の料金で秒単位で課金されます。ジョブが終わると Lizard は VM を削除します。次のジョブに引き継がれるのは、リポジトリの[キャッシュディスク](#cache)だけです。
+
+```yaml
+jobs:
+  build:
+    runs-on: lizard-medium-ubuntu-2404
+    steps:
+      - uses: actions/checkout@v4
+      - run: npm ci && npm test
+```
+
+Lizard のランナーは、GitHub の組織のリポジトリでも、個人の GitHub アカウントのリポジトリでも使えます。ジョブを開始するのは引き続き GitHub です。ワークフローファイル、シークレット、ログ、チェックは GitHub に残ります。
+
+<span id="runner-sizes-and-labels" />
+
+## ランナーのサイズとラベル
+
+| ラベル | CPU とメモリ | 1 分あたりの料金 | 1 時間あたりの料金 |
+|---|---|---|---|
+| `lizard-small-ubuntu-2404` | 2 vCPU / 4 GB | $0.00027 | $0.0162 |
+| `lizard-medium-ubuntu-2404` | 4 vCPU / 8 GB | $0.00054 | $0.0324 |
+| `lizard-large-ubuntu-2404` | 8 vCPU / 16 GB | $0.00108 | $0.0648 |
+| `lizard-big-ubuntu-2404` | 16 vCPU / 32 GB | $0.00216 | $0.1296 |
+
+料金は、同じ名前の [Sandbox のサイズ](/platform/limits#sandbox-sizes)と同じです。Big は最初の請求書の支払い後にのみ実行されます。
+
+- `runs-on` には Lizard のラベルを 1 つだけ指定します。`self-hosted`、`linux`、`x64` は追加できますが、それ以外は追加できません。ほかのラベルや 2 つの Lizard ラベルを求めるジョブを Lizard は無視し、そのジョブは GitHub 上で別のランナーを待ちます。
+- 以前のラベル `lizard-2vcpu-ubuntu-2404`、`lizard-4vcpu-ubuntu-2404`、`lizard-8vcpu-ubuntu-2404`、`lizard-16vcpu-ubuntu-2404` も引き続き使えます。それぞれ Small、Medium、Large、Big で実行されます。
+- `lizard-` で始まるものの、これらのどれでもないラベル（たとえば `lizard-med-ubuntu-2404`）には、ランナーが割り当てられません。[`lizard gha`](/cli/gha) はこれを `UNKNOWN_LABEL` として報告します。
+
+各ランナーは Ubuntu 24.04 で、GitHub のランナー、Compose と Buildx 付きの Docker、Node.js、Python 3、GitHub CLI、ビルドツールが入っています。`runner` ユーザーはパスワードなしで `sudo` を使えます。PostgreSQL 16 はインストールされていますが、起動していません。
+
+<span id="set-up" />
+
+## セットアップ
+
+セットアップは 3 つの手順です。GitHub を Lizard アカウントにリンクし、GitHub の組織またはアカウントを接続し、ワークフローを Lizard のランナーに向けます。どの手順も、ダッシュボードの移行ウィザードか [`lizard gha`](/cli/gha) で行えます。どちらも同じチェックを使い、各手順で同じ内容を表示します。
+
+`runs-on` は、組織またはアカウントを接続してから変更してください。それまでは、Lizard のラベルに送られたジョブは、起動しないランナーを GitHub 上で待ち続けます。
+
+<span id="link-github-and-install-the-app" />
+
+### GitHub をリンクしてアプリをインストールする
+
+1. GitHub を Lizard アカウントにリンクします。GitHub でサインインしている場合は、すでにリンクされています。そうでない場合は、ウィザードと `lizard gha` が、GitHub で一度サインインするためのリンクを表示します。
+2. Lizard の GitHub App をインストールします:
+   - **組織**: 組織に Lizard アプリをインストールし、使いたいリポジトリ、またはすべてのリポジトリへのアクセスを許可します。インストールできるのは組織のオーナーだけです。オーナーでない場合は、GitHub がオーナーに承認のリクエストを送ります。
+   - **個人アカウント**: **Lizard Personal Runners** をインストールします。このアプリは、選んだリポジトリへの Administration アクセスを求めます。GitHub では、アプリが 1 つのリポジトリにランナーを追加するにはこの権限が必要だからです。Lizard はこの権限を、ジョブの実行中にランナーを追加し、その後ランナーを削除するためだけに使います。自分の個人アカウントを接続できるのは本人だけです。
+3. GitHub にアプリの権限リクエストが表示された場合は、GitHub でアプリの設定を開き、**Review request**、続いて **Accept new permissions** を選びます。権限を承認していない組織やアカウントには、Lizard はランナーを起動しません。
+
+<span id="connect" />
+
+### 接続する
+
+接続すると、組織またはアカウントがあなたの Lizard アカウントに結び付きます。以降、そのランナーのジョブはあなたのアカウントが支払います。1 つの組織を保持できる Lizard アカウントは 1 つだけです。別のアカウントがすでに接続している場合は、その人に先に接続を解除してもらってください。
+
+組織のオーナーとしてウィザードからアプリをインストールすると、ウィザードが組織を接続します。ターミナルでは [`lizard gha connect`](/cli/gha#lizard-gha-connect) を実行します。Lizard のラベル宛てに GitHub ですでにキューに入っていたジョブは、接続後に開始します。
+
+組織の接続を解除するには、ダッシュボードの **GitHub Actions** ページを使います。解除すると、その組織のキュー内のジョブは開始されず、実行中のジョブは停止します。
+
+<span id="move-the-workflows" />
+
+### ワークフローを移行する
+
+次の 3 つの方法から 1 つを選びます。どれも `.github/workflows` 内の `runs-on` の行と、指定した `uses:` の行だけを変更します。
+
+- **移行ウィザード**: ダッシュボードのサイドバーで **GitHub Actions** を開き、**Open the migration wizard** を選びます。**Repository**、**Runners**、**Docker builds**、**Git checkout**、**Pull request** の順に進み、最後に `lizard-runners-<sha>` ブランチ上の 1 つのコミットで、既定のブランチに対するプルリクエストを作成します。
+- **CLI**: リポジトリのチェックアウトで `lizard gha migrate --dry-run` を実行して変更内容を確認し、`lizard gha migrate` で書き込みます。いつもどおりにコミットして push してください。[`lizard gha migrate`](/cli/gha#lizard-gha-migrate) を参照してください。
+- **手作業**: `ubuntu-latest`、`ubuntu-24.04`、`ubuntu-22.04` を Lizard のラベルに置き換え、`lizard gha` を実行してラベルを確認します。
+
+ウィザードと `lizard gha migrate` は、Linux x64 のジョブならどれでも移行します。GitHub のホスト型ランナー、他社のホスト型ランナー、独自のセルフホストランナーのどれでも対象です。macOS、Windows、Arm、GPU のランナー上のジョブはそのまま残ります。サイズは、古いラベルが CPU 数を示している場合はそれを次の Lizard のサイズに切り上げたもの、そうでない場合は Medium になります。`runs-on` に `${{ matrix.* }}` を使うジョブは、マトリックスを保ちます。移行できる値だけが Lizard のラベルになります。同じリポジトリのワークフローを呼び出すだけのジョブはそのまま残り、代わりに呼び出されたワークフローのジョブが移行されます。
+
+ウィザードと `--cache`/`--docker` は、標準のアクションを [Lizard のアクション](#lizard-actions)に置き換えることもできます。Lizard のアクションは状態をキャッシュディスクに保持します。
+
+<span id="which-project-pays" />
+
+### どのプロジェクトが支払うか
+
+リポジトリのランナーのジョブは、1 つの Lizard プロジェクトに課金されます:
+
+- ウィザードまたは [`lizard gha project`](/cli/gha#lizard-gha-project) でリポジトリ用に選んだプロジェクト。ただし、そのプロジェクトのワークスペースをあなたのアカウントが所有している場合に限ります。
+- それ以外の場合は、個人ワークスペースの最初のプロジェクト。
+
+選んだプロジェクトにアクセスできる人は全員、そのプロジェクトの **GitHub Actions** ページでリポジトリの実行を読み取り専用で確認できます。リポジトリをプロジェクトに追加、移動、削除できるのは、組織を接続したアカウントだけです。
+
+<span id="billing" />
+
+## 請求
+
+ランナーは、VM が起動してから停止するまでの各秒について、サイズの料金で課金されます。それ以外は計測しません。ジョブ内の CPU、メモリ、トラフィックに追加料金はかかりません。ランナーのジョブは、ほかの利用と同じくプランの含まれる利用分に計上され、利用の内訳には Sandboxes として表示されます。Pro に含まれる $19 の利用分で、Medium なら約 35,000 分を実行できます。[請求](/platform/billing)を参照してください。
+
+請求によって一時停止したワークスペースでは、Lizard はランナーを起動せず、実行中のランナーを停止します。
+
+[キャッシュディスク](#cache)にも料金がかかります。
+
+<span id="trial" />
+
+## トライアル
+
+最初の請求書を支払うまで、アカウントで実行できるジョブは次のとおりです:
+
+| サイズ | ジョブの合計数 |
+|---|---|
+| Small | 50 |
+| Medium | 20 |
+| Large | 10 |
+| Big | なし |
+
+Lizard はサイズごとに、すべての組織を合わせて数えます。トライアルのジョブは 15 分で停止します。
+
+あるサイズのジョブを使い切ると、そのサイズの新しいジョブは実行されません。ダッシュボードには、`Not run: trial limit.` で始まる注記とともにジョブが表示されます。`lizard gha migrate` は、ジョブを残りのある小さいサイズに移します。請求ページの **Start Pro now** または [`lizard billing start-now`](/cli/billing#lizard-billing-start-now) で Pro を開始すると、GitHub でまだキューに入っているジョブは 24 時間以内に自動で開始します。それ以外のジョブは再実行してください。
+
+Pro、Pro 5x、Pro 10x、Pro 25x には、ジョブ数の制限も 15 分の制限もありません。
+
+<span id="limits-and-queueing" />
+
+## 上限とキュー
+
+ランナーには独自の上限があります。ランナーは [Sandbox の上限](/platform/limits#sandbox-account-limits)に計上されず、Sandboxes もランナーの上限に計上されません。
+
+- **同時に使える vCPU**: 各アカウントは、すべての組織を合わせて、vCPU の上限までランナーを実行できます。同時に実行できるランナーは、Pro 5x で最大 220 vCPU、Pro 10x で 440、Pro 25x で 1,200 です。トライアルと Pro は、Lizard のランナープールを共有します。
+- **同時に実行できるジョブ**: 有料プランにはジョブ数の上限はなく、vCPU の上限だけがあります。トライアルでは、同時に実行するジョブの数も制限されます。
+- **ジョブの長さ**: ジョブは最長 6 時間実行でき、その後 Lizard が VM を停止します。トライアルでは 15 分が上限です。
+- **リージョン**: 選ぶ必要はありません。Lizard は空きのあるランナーリージョンで各ジョブを開始します。
+
+収まらないジョブは Lizard のキューで待ち、GitHub ではキュー待ちとして表示されます。空きができると開始します。Lizard が空き不足を理由にジョブを拒否することはありません。上限に達している間は、自分のジョブのどれかが終わると次のジョブが開始します。共有プールが満杯のときは、次の空きは実行中の vCPU が最も少ないアカウントに、古いジョブから順に割り当てられます。そのため、利用の少ないユーザーのジョブが、別のアカウントの長いキューの後ろで待つことはありません。3 分間待った Large または Big のジョブは、小さいジョブより先に開始します。
+
+マトリックスの `max-parallel` を超えるジョブや、混雑している `concurrency` グループのジョブは、GitHub 自身が保留します。これらは GitHub が解放すると開始します。
+
+[`lizard gha capacity`](/cli/gha#lizard-gha-capacity) は、各サイズのジョブが今いくつ開始できるかを表示します。まだすべてのアカウントでは使えません。
+
+<span id="cache" />
+
+## キャッシュ
+
+各リポジトリには、ジョブからジョブへ引き継がれる 24 GB のキャッシュディスクがあります。Docker のデータ、ツールキャッシュ（`/opt/hostedtoolcache`）、[Lizard のアクション](#lizard-actions)の状態を保持します。
+
+- **対象**: フォークからのジョブを一度も実行したことがないプライベートリポジトリのジョブ。パブリックリポジトリと、GitHub Free の組織では、ジョブのたびに空のディスクになります。
+- **書き込みが残るもの**: 既定のブランチへの push、スケジュール、手動実行は、書き込んだ内容を残します。ほかのブランチ、タグ、プルリクエストのジョブはキャッシュを読み取れますが、書き込んだ内容は Lizard が破棄します。
+- **フォーク**: フォークからのジョブはキャッシュを受け取りません。リポジトリが一度フォークからのジョブを実行すると、そのジョブはすべて空のディスクで始まります。
+- **有効期限**: 7 日間どのジョブにも使われなかったキャッシュは、Lizard が削除します。
+- **請求**: キャッシュが使うディスク容量は [Persistent Volume の料金](/platform/billing#resource-rates)で課金されます。GB秒あたり $0.000000054、つまり GB月あたり約 $0.14 です。1 つのリポジトリのコピーが Lizard の複数のマシンにある場合があり、各コピーが計上されます。キャッシュは利用の内訳に **Build cache** として表示されます。
+
+標準の `actions/cache` ステップと `setup-*` アクションのキャッシュは、引き続き GitHub のキャッシュサービスを使います。
+
+<span id="lizard-actions" />
+
+### Lizard のアクション
+
+これらのアクションは、標準のアクションと同じ入力を受け取り、同じ出力を返します。Lizard のランナー上では状態をキャッシュディスクに保持します。それ以外の場所では標準のアクションを実行します。
+
+| 標準のアクション | Lizard のアクション | Lizard のランナー上での動作 |
+|---|---|---|
+| `actions/checkout` | `lizard-build/checkout@v1` | リポジトリのミラーを保持するため、各ジョブは新しいコミットだけを取得します |
+| `actions/cache` | `lizard-build/cache@v1` | エントリーをディスクに保持するため、アップロードもダウンロードも発生しません。リポジトリごとに最大 10 GB で、最も長く使われていないものから削除されます |
+| `docker/setup-buildx-action` | `lizard-build/setup-docker-builder@v1` | ランナーの Docker を使い、レイヤーをディスクに保持します |
+| `docker/build-push-action` | `lizard-build/build-push-action@v1` | 以前の実行のレイヤーを使ってビルドし、`type=gha` のキャッシュ設定を無視します |
+
+`lizard-build/cache@v1` が置き換えるのは `actions/cache` だけで、`actions/cache/restore` と `actions/cache/save` は置き換えません。ウィザードと `lizard gha migrate --docker` は、複数のプラットフォーム向けにビルドするジョブでは Docker のアクションを置き換えません。
+
+<span id="dashboard" />
+
+## ダッシュボード
+
+**GitHub Actions** は、サイドバーの **Databases & apps** の下にあります。2 つのビューがあります:
+
+- **Run history**: プロジェクトのリポジトリのジョブです。状態、ステップ、ログ、ランナーのコンソール（起動、GitHub のランナー、キャッシュディスク）を表示します。
+- **Repositories**: このプロジェクトに実行が表示されるリポジトリです。リポジトリを接続したアカウントは、ここで追加、移動、削除ができます。
+
+**Migration wizard** も同じページから開きます。
+
+<span id="troubleshooting" />
+
+## トラブルシューティング
+
+まず、リポジトリで `lizard gha` を実行してください。このページのすべての手順をチェックし、次にすべきことを表示します。
+
+| 症状 | 原因 | 対処 |
+|---|---|---|
+| ジョブがキュー待ちのままで、Lizard に表示されない | 組織またはアカウントが接続されていない | `lizard gha connect` を実行するか、ウィザードで接続します。キュー内のジョブはその後に開始します |
+| ジョブがキュー待ちのままで、Lizard に表示されない | `runs-on` に、Lizard のラベル 1 つと `self-hosted`、`linux`、`x64` 以外のラベルがある | `runs-on` を修正するか、`lizard gha migrate` を実行します |
+| `lizard gha` が `UNKNOWN_LABEL` と表示する | 存在しない `lizard-` ラベル | [ランナーのサイズとラベル](#runner-sizes-and-labels)のラベルを使います |
+| `lizard gha` が `APP_NOT_INSTALLED` と表示する | 組織に Lizard アプリがインストールされていない | `lizard gha` が表示するリンクからインストールします。組織のオーナーの承認が必要です |
+| `lizard gha` が `REPO_NOT_IN_INSTALLATION` と表示する | アプリは一部のリポジトリにアクセスできるが、このリポジトリは対象外 | GitHub のアプリの設定で、**Repository access** にリポジトリを追加します |
+| `lizard gha` が `PERMISSIONS_PENDING` と表示する | 組織が承認していない権限をアプリが求めている | GitHub で **Review request**、続いて **Accept new permissions** を選びます |
+| `lizard gha` が `INSTALLATION_SUSPENDED` と表示する | 組織でアプリが一時停止されている | 組織のオーナーが GitHub で一時停止を解除します |
+| `lizard gha` が `NOT_ORG_OWNER` と表示する | 組織を接続できるのはそのオーナーだけ | オーナーに `lizard gha` を実行してもらうか、あなたをオーナーにしてもらいます |
+| `lizard gha` が `CONNECTED_TO_OTHER_ACCOUNT` と表示する | 別の Lizard アカウントが組織を保持している | そのアカウントを使うか、そのアカウントで組織の接続を解除してもらいます |
+| ジョブに `Not run: trial limit.` と表示される | トライアルのそのサイズのジョブを使い切った | Pro を開始するか、ジョブを残りのある小さいサイズに移します |
+| ジョブが Lizard でキュー待ちのまま | vCPU の上限に達しているか、ランナープールが満杯 | 待ちます。実行中のジョブが終わると開始します |
+| GitHub Free の組織のパブリックリポジトリにランナーが割り当てられない | 組織の Default ランナーグループがパブリックリポジトリを許可していない | GitHub で Default ランナーグループのパブリックリポジトリを許可します |
+| `lizard gha jobs` がランナーの起動に失敗したと表示する | ランナーの VM が起動しなかった | GitHub でジョブを再実行します |

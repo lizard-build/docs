@@ -6,6 +6,8 @@ export default {
   'runtime-versions': 'Runtime versions',
   workers: 'Background Workers',
   scaling: 'Scaling',
+  volumes: 'Volumes for apps',
   regions: 'Regions',
+  templates: 'App templates',
   troubleshooting: 'Troubleshooting',
 };

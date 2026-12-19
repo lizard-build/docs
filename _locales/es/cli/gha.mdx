@@ -1,0 +1,204 @@
+---
+title: "lizard gha: runners de GitHub Actions desde la terminal"
+description: "lizard gha configura runners de GitHub Actions en Lizard: muestra en qué punto está la configuración y el siguiente paso, conecta la organización, elige el proyecto que paga, mueve los workflows y lista los jobs."
+---
+
+# lizard gha
+
+Ejecuta los jobs de GitHub Actions de un repositorio en [runners de Lizard](/ci). Ejecuta `lizard gha` en una copia local del repositorio, haz lo único que te indica y vuelve a ejecutarlo. Cada ejecución calcula el estado desde cero, así que puedes repetirlo sin riesgo, y nunca espera a un navegador: un paso que haces en GitHub viene con un enlace y el comando que debes ejecutar después.
+
+<span id="usage" />
+
+## Uso
+
+```bash
+lizard gha [flags]
+lizard gha connect [flags]
+lizard gha project [project] [flags]
+lizard gha migrate [flags]
+lizard gha jobs [flags]
+lizard gha capacity [flags]
+```
+
+Todos los comandos excepto `capacity` aceptan `--repo <owner/name>`. Sin esta bandera, la CLI usa el remoto de GitHub de la copia local en la que estás: primero `origin` y luego cualquier otro remoto. Fuera de un repositorio git, pasa `--repo`. Un `--repo` en `lizard gha` también se aplica a sus subcomandos.
+
+Los comandos necesitan tu propio inicio de sesión, con [`lizard login`](/cli/login). Con una clave de API (`LIZARD_TOKEN=liz_...`) salen con el código `2`, y `lizard gha`, `connect`, `project` y `migrate` dicen `API_KEY_NOT_ALLOWED`. Solo `capacity` acepta una clave de API, y solo una sin ámbitos: una clave limitada a un proyecto o a un espacio de trabajo recibe `SCOPED_KEY_NOT_ALLOWED`.
+
+<span id="subcommands" />
+
+## Subcomandos
+
+### `lizard gha`
+
+Muestra en qué punto está la configuración del repositorio y el único paso siguiente. Una vez conectada la organización, también lee los archivos de workflow de esta copia local y lista los jobs que se moverían, los jobs que ya están en runners de Lizard y los jobs que se quedan donde están.
+
+| Bandera | Descripción |
+|------|-------------|
+| `--repo <owner/name>` | Repositorio de GitHub (por defecto: el remoto de GitHub de esta copia local) |
+| `--require-ready` | Sale con `1` a menos que el repositorio esté listo (para CI) |
+
+La respuesta tiene un veredicto:
+
+| Veredicto | Significado |
+|---------|---------|
+| `READY` | La organización o la cuenta está conectada y los jobs pueden ejecutarse en runners de Lizard |
+| `NOT_READY` | Queda un paso. El paso siguiente dice cuál es y quién lo hace |
+| `BLOCKED` | Lizard no puede continuar, por ejemplo porque el propietario del repositorio no existe en GitHub. Reintentar no sirve |
+
+El código de salida es `0` siempre que el estado se conoce, esté listo o no. Con `--require-ready`, es `1` a menos que el veredicto sea `READY`.
+
+Una vez que el repositorio está listo, `lizard gha` comprueba esta copia local. Primero hace fetch del upstream de la rama. Si la copia local está atrasada y sus archivos de workflow son distintos, el estado es `CHECKOUT_OUT_OF_DATE`: ejecuta primero `git pull`. Después, el estado es uno de estos:
+
+| Estado | Significado |
+|-------|---------|
+| `NEEDS_MIGRATION` | Algunos jobs aún se ejecutan en los runners de GitHub. Siguiente: `lizard gha migrate --dry-run` |
+| `UNKNOWN_LABEL` | Un job pide una etiqueta `lizard-` que no existe, así que esperaría para siempre |
+| `NOT_PUSHED` | Los workflows usan runners de Lizard, pero el cambio aún no tiene commit |
+| `WAITING_FOR_FIRST_RUN` | Los workflows usan runners de Lizard y todavía no se ha ejecutado ningún job en Lizard |
+| `ACTIVE` | Los jobs se ejecutan en runners de Lizard. Muestra el último |
+| `NOTHING_TO_MOVE` | Ningún job puede moverse: los jobs de macOS, Windows y otros se quedan donde están |
+| `NO_WORKFLOWS` | La copia local no tiene archivos de workflow en `.github/workflows` |
+
+La salida también dice a qué proyecto se facturan los jobs de runner. Consulta [Qué proyecto paga](/ci#which-project-pays).
+
+### `lizard gha connect`
+
+Conecta la organización de GitHub del repositorio, o tu cuenta personal de GitHub, a tu cuenta de Lizard. Tu cuenta paga entonces sus jobs de runner. El comando solo conecta cuando la app de GitHub está instalada y no hay nada más antes. En otro caso, o una vez conectada, imprime el estado y el paso siguiente como hace `lizard gha`.
+
+| Bandera | Descripción |
+|------|-------------|
+| `--repo <owner/name>` | Repositorio de GitHub (por defecto: el remoto de GitHub de esta copia local) |
+| `--project <project>` | Factura los jobs de runner de este repositorio a este proyecto: un nombre o ID, en un espacio de trabajo del que eres propietario |
+
+### `lizard gha project`
+
+Elige el proyecto de Lizard al que se facturan los jobs de runner de este repositorio: `lizard gha project [project]`, con un nombre o ID de proyecto. Las ejecuciones del repositorio aparecen entonces en la página **GitHub Actions** de ese proyecto. Sin argumento, usa el proyecto vinculado a esta carpeta. Conecta primero la organización.
+
+| Bandera | Descripción |
+|------|-------------|
+| `--repo <owner/name>` | Repositorio de GitHub (por defecto: el remoto de GitHub de esta copia local) |
+| `--default` | Vuelve al proyecto predeterminado de tu cuenta |
+
+Pasa un proyecto o `--default`, no ambos. Sin ninguno de los dos, en una carpeta que no está vinculada, el comando falla con `PROJECT_REQUIRED`.
+
+### `lizard gha migrate`
+
+Cambia `runs-on` en `.github/workflows` de esta copia local a runners de Lizard. Solo edita archivos: haz commit y push, o abre un pull request, para aplicar el cambio. Los comentarios y el formato se quedan como están.
+
+| Bandera | Descripción |
+|------|-------------|
+| `--repo <owner/name>` | Repositorio de GitHub (por defecto: el remoto de GitHub de esta copia local) |
+| `--size <size>` | Tamaño de runner para cada job que se mueve: `small`, `medium` o `large`. Por defecto: el tamaño que indica la etiqueta antigua, redondeado hacia arriba, y si no, `medium` |
+| `--job <job=size...>` | Tamaño para un job, por ejemplo `--job build=large`. Repetible |
+| `--cache` | Usa también las acciones de checkout con caché y de caché de Lizard |
+| `--docker` | Usa también las acciones de build de Docker de Lizard |
+| `--dry-run` | Muestra qué cambiaría sin escribir nada |
+| `--force` | Edita los archivos aunque la organización aún no esté configurada o la copia local esté atrasada |
+
+- Ejecútalo dentro de una copia local del repositorio. Lee hasta 50 archivos `.yml` y `.yaml`.
+- Hasta que la organización esté conectada, no cambia nada e imprime el estado: los jobs movidos ahora esperarían a un runner que no puede arrancar. `--force` escribe los archivos de todos modos.
+- Si la copia local está atrasada respecto a su upstream y los archivos de workflow son distintos, falla con `CHECKOUT_OUT_OF_DATE`. Ejecuta `git pull`, o pasa `--force`.
+- `--cache` cambia `actions/checkout` por `lizard-build/checkout@v1` y `actions/cache` por `lizard-build/cache@v1`. `--docker` cambia `docker/setup-buildx-action` por `lizard-build/setup-docker-builder@v1` y `docker/build-push-action` por `lizard-build/build-push-action@v1`. Consulta [Acciones de Lizard](/ci#lizard-actions).
+- Los jobs en runners de macOS, Windows, Arm o GPU se quedan donde están y aparecen en "Staying where they are".
+- Para usar runners Big, pon `runs-on: lizard-big-ubuntu-2404` a mano: `--size` y `--job` aceptan `small`, `medium` o `large`.
+- Durante la prueba, un job pasa a un tamaño menor cuando se agotan los jobs de prueba de su tamaño. Consulta [Prueba](/ci#trial).
+
+### `lizard gha jobs`
+
+Lista los jobs recientes de GitHub Actions que se ejecutaron en runners de Lizard para este repositorio, del más nuevo al más antiguo: cuándo, workflow, job, resultado y rama. Si un runner no pudo arrancar, el comando lo indica debajo de la tabla.
+
+| Bandera | Descripción |
+|------|-------------|
+| `--repo <owner/name>` | Repositorio de GitHub (por defecto: el remoto de GitHub de esta copia local) |
+| `--all` | Jobs de todos los repositorios que conectaste, no solo de este |
+| `--limit <n>` | Cuántos jobs, de `1` a `200` (por defecto `20`) |
+
+### `lizard gha capacity`
+
+Muestra lo que obtendría un job de runner más de cada tamaño si GitHub lo enviara ahora: tus jobs en ejecución y en cola, la espera más antigua, cuántos más arrancarían a la vez y qué frena un job nuevo. Úsalo en un enrutador de CI que elige la etiqueta `runs-on` de un job antes de que GitHub envíe el job: tus propios runners, Lizard u otro proveedor.
+
+`lizard gha capacity` todavía no está en todas las cuentas. Donde no está, el comando falla con `Not found` y el código de salida `3`.
+
+| Bandera | Descripción |
+|------|-------------|
+| `--size <size>` | Solo este tamaño (`small`, `medium`, `large`, `big`) o su etiqueta `runs-on` |
+| `--check` | Sale con `1` cuando ningún job de `--size` arrancaría ahora. Necesita `--size` |
+
+`available` es una estimación, no una reserva. Cuando es `0`, la columna `limited by` dice por qué: el límite de jobs de tu cuenta, el límite de vCPU de tu cuenta, el pool de runners está lleno o se agotaron los jobs de la prueba. El comando funciona con una clave de API sin ámbitos (`LIZARD_TOKEN=liz_...`). Los mismos datos están en `GET https://lizard.build/api/gha/capacity`, y en Lizard SDK como `lizard.githubActions.capacity()` (Python: `lizard.github_actions.capacity()`).
+
+<span id="json-output" />
+
+## Salida JSON
+
+Con `--json`, `lizard gha`, `connect` y `project` imprimen el estado: `state`, `verdict`, `message`, `next`, `repo`, `billedTo`, `trial`, `sizes`, `recentJobs` y, una vez listo, `workflows`. `next` contiene el paso siguiente:
+
+| Campo | Significado |
+|-------|---------|
+| `actor` | Quién lo hace: `user` u `org_owner` (una persona, en un navegador), `agent` (el comando puede ejecutarlo) o `none` (no queda nada por hacer) |
+| `say` | Qué hacer, en palabras para mostrar al usuario |
+| `url` | La página que hay que abrir, cuando lo tiene que hacer una persona |
+| `command` | El comando que hay que ejecutar después |
+| `confirm` | `true` cuando el paso necesita primero el visto bueno del usuario: conectar hace que su cuenta pague, y migrar edita sus archivos |
+
+`howToUse` repite la regla para el `next` que recibiste, en una frase para un agente. `lizard gha migrate --json` imprime `repo`, `dryRun`, `filesChanged`, `moves`, `kept`, `errors`, `trial`, `next` y `howToUse`. Consulta [JSON y automatización](/cli/json).
+
+<span id="examples" />
+
+## Ejemplos
+
+<span id="see-where-setup-stands" />
+
+### Ver en qué punto está la configuración
+
+```bash
+lizard gha
+```
+
+<span id="check-another-repository" />
+
+### Comprobar otro repositorio
+
+```bash
+lizard gha --repo acme/api
+```
+
+<span id="connect-the-organization-and-bill-its-runner-jobs-to-a-project" />
+
+### Conectar la organización y facturar sus jobs de runner a un proyecto
+
+```bash
+lizard gha connect --project api
+```
+
+<span id="preview-the-change-then-write-it" />
+
+### Ver el cambio antes y luego escribirlo
+
+```bash
+lizard gha migrate --dry-run
+lizard gha migrate --job build=large --cache --docker
+```
+
+<span id="fail-a-ci-step-unless-the-repository-is-ready" />
+
+### Hacer fallar un paso de CI a menos que el repositorio esté listo
+
+```bash
+lizard gha --require-ready
+```
+
+<span id="route-a-job-to-lizard-when-a-runner-is-free" />
+
+### Enviar un job a Lizard cuando hay un runner libre
+
+```bash
+lizard gha capacity --size medium --check && echo lizard-medium-ubuntu-2404 || echo other-runner
+```
+
+<span id="see-also" />
+
+## Véase también
+
+- [Runners de GitHub Actions](/ci) — tamaños, precios, límites, la caché y solución de problemas
+- [lizard git](/cli/git) — conectar la GitHub App para despliegues
+- [lizard billing](/cli/billing) — iniciar Pro después de la prueba

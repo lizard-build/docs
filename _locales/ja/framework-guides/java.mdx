@@ -1,0 +1,165 @@
+---
+title: "Java または Spring Boot アプリをデプロイする"
+description: "Lizard で Java または Spring Boot アプリをホストします。lizardpack は Java 21 で Maven または Gradle を使ってビルドし、jar を Temurin 上で実行して、ポート 8080 にルーティングします。"
+---
+
+<span id="deploy-a-java-or-spring-boot-app" />
+
+# Java または Spring Boot アプリをデプロイする
+
+Lizard (lizard.build) に Java アプリをデプロイするには、Spring Boot アプリのように、実行可能な jar を 1 つビルドする Maven または Gradle のプロジェクトをアップロードするか push します。lizardpack は Java 21 でビルドします。プロジェクトに `mvnw` や `gradlew` があればそれを使い、なければ Maven または Gradle を使います。ポート `8080` で `java -jar app.jar` を実行します。Lizard はポートを `PORT` で渡します。Spring Boot は 1 行の設定でそれを読み取ります。
+
+**テスト状況:** 以下の Spring Boot 4.2.1 サンプルは、Lizard のビルダーと同じ手順で、lizardpack と Docker を使ってビルドしました。Maven プロジェクトと Gradle プロジェクトとして、それぞれ wrapper ありとなしでビルドし、2026-12-19 にリクエストして確認しました。このガイドの手順で Lizard にデプロイすることは、まだ試していません。
+
+<span id="before-you-start" />
+
+## 始める前に
+
+- アプリをテストするために、手元のコンピューターにある JDK。lizardpack は Java 21 でビルドと実行を行うため、Java 21 以下を対象にしてください。
+- `lizard login` でサインイン済みで、Pro または 7 日間の Pro トライアル（カードが必要）を利用している Lizard CLI。[料金](https://lizard.build/pricing)を参照してください。
+
+<span id="a-minimal-spring-boot-app" />
+
+## 最小構成の Spring Boot アプリ
+
+[Spring Initializr](https://start.spring.io) で、Spring Web を含む Maven プロジェクトを作成します:
+
+```bash
+curl -fsSL -o demo.zip "https://start.spring.io/starter.zip?type=maven-project&javaVersion=21&groupId=com.example&artifactId=demo&packageName=com.example.demo&dependencies=web"
+unzip demo.zip -d demo && cd demo
+```
+
+Gradle の場合は `type=gradle-project` を使います。`src/main/java/com/example/demo/DemoApplication.java` を次の内容に置き換えます:
+
+```java
+package com.example.demo;
+
+import org.springframework.boot.SpringApplication;
+import org.springframework.boot.autoconfigure.SpringBootApplication;
+import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.RestController;
+
+@SpringBootApplication
+@RestController
+public class DemoApplication {
+
+	public static void main(String[] args) {
+		SpringApplication.run(DemoApplication.class, args);
+	}
+
+	@GetMapping("/")
+	public String hello() {
+		return "Hello from Spring Boot on Lizard\n";
+	}
+}
+```
+
+`src/main/resources/application.properties` に次の行を追加します。これでアプリは `PORT` で待ち受け、なければ `8080` を使います:
+
+```text
+server.port=${PORT:8080}
+```
+
+ローカルで確認します:
+
+```bash
+./mvnw spring-boot:run
+curl http://localhost:8080/
+```
+
+<span id="what-lizardpack-builds" />
+
+## lizardpack がビルドするもの
+
+| ステップ | 内容 |
+|---|---|
+| 検出 | ルートの `pom.xml`、`build.gradle`、`build.gradle.kts`、`mvnw`、または `gradlew`。lizardpack は先に Hugo、Go、Node.js、Python、Rust、Ruby、PHP を確認するため、`package.json` やルートの `.py` ファイルがあればそちらが優先されます。両方があるプロジェクトでは Maven が優先されます。 |
+| Java のバージョン | 常に `21`。lizardpack は `pom.xml` や `build.gradle` のバージョンを読みません。 |
+| Maven | `mvnw` がある場合: `eclipse-temurin:21-jdk-alpine` 上で `chmod +x mvnw && ./mvnw package -q -DskipTests`。ない場合: `maven:3-eclipse-temurin-21-alpine` 上で `mvn package -q -DskipTests`。 |
+| Gradle | `gradlew` がある場合: `eclipse-temurin:21-jdk-alpine` 上で `./gradlew build -x test`。ない場合: 最新の Gradle を含む `gradle:jdk21-alpine` 上で `gradle build -x test`。 |
+| ランタイム | `eclipse-temurin:21-jre-alpine`。lizardpack は `target/` または `build/libs/` の jar を `/app/app.jar` にコピーします。 |
+| 起動とポート | ポート `8080` で `java -jar app.jar` |
+
+ビルド中にテストは実行されません。`--port 8080` を付けてデプロイした Maven サンプルで生成される Dockerfile:
+
+```dockerfile
+FROM eclipse-temurin:21-jdk-alpine AS build
+WORKDIR /app
+COPY pom.xml ./
+RUN mvn dependency:go-offline -q 2>/dev/null || true
+COPY . .
+RUN chmod +x mvnw && ./mvnw package -q -DskipTests
+
+FROM eclipse-temurin:21-jre-alpine
+WORKDIR /app
+COPY --from=build /app/target/*.jar app.jar
+ENV PORT=8080
+EXPOSE 8080
+CMD ["java", "-jar", "app.jar"]
+```
+
+<span id="deploy" />
+
+## デプロイ
+
+プロジェクトのルートから実行します:
+
+```bash
+lizard init --name java-app
+lizard add --service api
+lizard up --service api --port 8080
+```
+
+`--port 8080` を渡してください。渡さないと、新しいサービスにはポート `3000` が設定されます。`lizard up` はフォルダーをアップロードし、Lizard のビルドマシンでビルドして URL を表示します。コマンドを実行するマシンに JDK は必要ありません。git リポジトリ内では `.gitignore` に書かれたものをスキップします。git の外では `build` はスキップしますが `target` はスキップしないため、`target` を `.lizardignore` ファイルに追加してください。[ローカルコードからデプロイする](/deploy/upload#what-gets-uploaded)を参照してください。
+
+git push to deploy を使う場合は、`lizard add -r your-org/your-app -n api` で [GitHub リポジトリを接続](/deploy/github) し、`lizard port --service api` が `8080` を表示することを確認してください。
+
+<span id="variables-and-databases" />
+
+## 変数とデータベース
+
+Spring Boot はサービスの変数をプロパティとして読み取ります。たとえば `SPRING_PROFILES_ACTIVE=prod` は `spring.profiles.active` を設定します。[Managed Postgres](/addons/postgres) を使うには、`org.postgresql:postgresql` ドライバーと Spring Data JPA または JDBC を追加し、[参照](/variables/references) を使ってデータベースの各要素を渡します:
+
+```bash
+lizard add postgres
+lizard secrets set \
+  SPRING_DATASOURCE_URL='jdbc:postgresql://${{postgres.LIZARD_PRIVATE_DOMAIN}}:5432/postgres' \
+  SPRING_DATASOURCE_USERNAME=postgres \
+  SPRING_DATASOURCE_PASSWORD='${{postgres.PGPASSWORD}}' \
+  --service api
+```
+
+JDBC は `DATABASE_PRIVATE_URL` の `postgresql://user:password@host` 形式を受け付けないため、URL、ユーザー、パスワードを別々に渡します。変数を変更すると、再ビルドなしでサービスが再起動します。
+
+<span id="check-that-it-works" />
+
+## 動作を確認する
+
+```bash
+lizard logs --build --service api
+lizard logs --service api --tail 100
+lizard ps
+```
+
+ランタイムログには `Tomcat started on port 8080` が表示されます。`lizard up` が表示した URL で `/` をリクエストします。
+
+<span id="common-problems" />
+
+## よくある問題
+
+| 症状 | 対処 |
+|---|---|
+| `./gradlew: Permission denied` が出る、またはビルドが終了コード 126 で止まる | ソース内の `gradlew` に実行権限がありません。`git update-index --chmod=+x gradlew` を実行してコミットし、もう一度デプロイします。 |
+| `release version 25 not supported` が出る、または Gradle が Java 25 の toolchain を見つけられない | lizardpack は Java 21 でビルドします。`java.version` または Gradle の toolchain を `21` にするか、[Dockerfile](/deploy/dockerfile) でデプロイしてください。 |
+| `no main manifest attribute, in app.jar` | jar が通常のライブラリ jar です。Spring Boot プラグインを使うか、`Main-Class` を含む jar をビルドしてください。 |
+| デプロイがいつまでも healthy にならない | アプリが `8080` で待ち受けていません。`server.port=${PORT:8080}` を追加し、`lizard port --service api` を確認します。[サービスが healthy にならない](/deploy/troubleshooting/service-never-healthy)を参照してください。 |
+| 代わりにフロントエンドがビルドされる | ルートに `package.json` があると、lizardpack は Node.js アプリとしてビルドします。フロントエンドをフォルダーに移すか、Dockerfile を追加してください。 |
+
+<span id="related" />
+
+## 関連項目
+
+- [フレームワークガイド](/framework-guides)
+- [ランタイムバージョン](/deploy/runtime-versions#fixed-versions)
+- [ビルドパイプライン](/concepts/build-pipeline)
+- [Managed Postgres](/addons/postgres)

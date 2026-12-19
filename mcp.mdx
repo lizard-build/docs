@@ -1,0 +1,196 @@
+---
+title: "Lizard MCP: connect ChatGPT, Claude Code and other MCP clients"
+description: "The hosted Lizard MCP server: its URLs, OAuth and API-key sign-in, setup for Claude Code, ChatGPT, Cursor and Cline, the confirm rule and the tools it offers."
+---
+
+# Lizard MCP
+
+Lizard MCP is Lizard's hosted MCP server. It lets ChatGPT, Claude Code, Cursor, Cline and other MCP clients run code in Sandboxes, deploy apps, add databases, and manage secrets, logs, domains and volumes in your workspaces. It speaks Streamable HTTP at two URLs:
+
+| URL | Tools |
+|---|---|
+| `https://lizard.build/mcp` | All tools; see [Tools](#tools) |
+| `https://lizard.build/mcp/sandboxes` | Sandboxes only, plus reads of the account, projects, regions, limits and billing; see [Sandboxes only](#sandboxes-only) |
+
+Each call runs with the caller's own token and reaches only the workspaces and projects that token can reach. Tools that create resources use billed resources, as the CLI and dashboard do.
+
+To let an agent run Lizard CLI instead, see [Coding agents](/agents). To host your own MCP server on Lizard, see the [remote MCP guide](/guides/deploy-mcp-server).
+
+## Sign in
+
+Every request carries a token in the `Authorization: Bearer` header. There are two kinds:
+
+- **OAuth.** A client that supports OAuth signs you in on first use. There is nothing to paste.
+- **API key.** A client that only sends headers uses a `liz_` API key. Create one in **Settings → Account → API Keys** or with [`lizard keys create <name>`](/cli/keys). A key with scopes reaches only its projects or workspaces.
+
+A request with no valid token gets `401` and a `WWW-Authenticate` header that points to the OAuth metadata. An OAuth client reads it to find where to sign in.
+
+### OAuth sign-in
+
+1. The client opens Lizard in your browser. If you aren't signed in to Lizard in that browser, Lizard sends you to GitHub sign-in first. If your account signs in with Google, sign in on lizard.build first.
+2. A consent page names the client and asks you to **Approve** or **Deny**. Finish within 5 minutes, or the request expires.
+3. After you approve, the client gets an access token and a refresh token.
+
+For client authors:
+
+| Item | Value |
+|---|---|
+| Authorization server metadata | `https://lizard.build/.well-known/oauth-authorization-server` |
+| Resource metadata | `https://lizard.build/.well-known/oauth-protected-resource/mcp` and `…/oauth-protected-resource/mcp/sandboxes` |
+| Client ID | An HTTPS URL of a client ID metadata document. No client secret and no dynamic client registration. |
+| PKCE | Required, `S256` only |
+| Scope | `mcp` |
+| Authorization code | Works once, within 1 minute |
+| Access token | Lasts 1 hour |
+| Refresh token | Lasts 90 days. Each refresh returns a new one and ends the old one. Using an old one again ends the whole chain, and you sign in again. |
+
+## Connect a client
+
+### Claude Code
+
+```bash
+claude mcp add --transport http lizard https://lizard.build/mcp
+```
+
+Claude Code runs the OAuth sign-in on first use. To use an API key instead:
+
+```bash
+claude mcp add --transport http lizard https://lizard.build/mcp \
+  --header "Authorization: Bearer liz_your_key"
+```
+
+### ChatGPT
+
+ChatGPT connects by URL and runs the OAuth sign-in itself. Turn on developer mode in **Settings → Security and login → Developer mode**, then add a connection on [ChatGPT Plugins](https://chatgpt.com/plugins) with the URL `https://lizard.build/mcp`.
+
+### Cursor and other clients configured by JSON
+
+```json
+{
+  "mcpServers": {
+    "lizard": {
+      "url": "https://lizard.build/mcp",
+      "headers": { "Authorization": "Bearer liz_your_key" }
+    }
+  }
+}
+```
+
+### Cline
+
+Use Cline's `streamableHttp` transport. Open Cline's settings file with **Configure MCP Servers** and add this entry to `mcpServers`, keeping the entries already there:
+
+```json
+{
+  "mcpServers": {
+    "lizard": {
+      "type": "streamableHttp",
+      "url": "https://lizard.build/mcp",
+      "headers": { "Authorization": "Bearer liz_your_key" },
+      "disabled": false,
+      "autoApprove": [],
+      "timeout": 180
+    }
+  }
+}
+```
+
+Leave `autoApprove` empty so Cline asks before each tool call. Restart Cline, then ask it to call `whoami` to check the connection.
+
+### A local process (stdio)
+
+For a client that starts the server as a local process, run it with `npx` (needs Node.js):
+
+```json
+{
+  "mcpServers": {
+    "lizard": {
+      "command": "npx",
+      "args": [
+        "-y",
+        "--package=https://github.com/lizard-build/lizard-mcp/releases/download/v0.2.20/lizard-build-mcp-0.2.20.tgz",
+        "lizard-mcp"
+      ],
+      "env": { "LIZARD_TOKEN": "liz_your_key" }
+    }
+  }
+}
+```
+
+A local process can't run OAuth, so it takes the key from `LIZARD_TOKEN` (or `LIZARD_API_KEY`) and acts as that key until it stops. It has the same tools as `/mcp`. Without a key it still lists its tools, but every call fails with a message that asks for one.
+
+### Check the connection
+
+```bash
+curl -sS -X POST https://lizard.build/mcp \
+  -H "Authorization: Bearer liz_your_key" \
+  -H "Content-Type: application/json" \
+  -H "Accept: application/json, text/event-stream" \
+  -d '{"jsonrpc":"2.0","id":1,"method":"tools/list"}'
+```
+
+Without a token the same call returns `401`.
+
+## Sandboxes only
+
+`https://lizard.build/mcp/sandboxes` serves 26 tools: the sandbox and snapshot tools below, except `sandbox_set_idle_timeout` and the schedule tools, plus `whoami`, `workspace_list`, `project_list`, `region_list`, `workspace_limits_get`, `billing_status` and `billing_summary`. Use it when an assistant should only run code.
+
+It can't change workspaces or projects, or touch apps, addons, secrets, domains, schedules or support tickets, and a client can't call a tool outside the list by name. `sandbox_create` can attach an existing volume by name or ID, but the endpoint can't list or create volumes. It has its own OAuth resource metadata. Connect it as above with `/mcp/sandboxes` in place of `/mcp`:
+
+```bash
+claude mcp add --transport http lizard-sandboxes https://lizard.build/mcp/sandboxes
+```
+
+## Confirm before changes
+
+MCP has no prompt of its own, so these tools take a `confirm` argument that must be `true`; a call without it fails. Lizard MCP shows no dialog: `confirm: true` records that you approved. Your assistant should ask you first, then set it.
+
+| Kind | Tools |
+|---|---|
+| Delete | `project_delete`, `workspace_delete`, `service_delete`, `secrets_delete`, `domain_delete`, `volume_delete`, `sandbox_delete`, `sandbox_snapshot_delete`, and `domain_dns_update` with `remove` |
+| Run code or change a project in bulk | `sandbox_create`, `sandbox_exec`, `sandbox_write_file`, `sandbox_fork`, `sandbox_schedule`, `sandbox_schedule_run`, `sandbox_schedule_delete`, `sandbox_schedule_update` when it changes `command`, `prompt` or `agent`, and `config_apply` |
+| Show credentials | `service_reveal`, `secrets_reveal`, `sandbox_reveal` |
+
+Every tool that changes something sets `destructiveHint: true` and every read tool sets `readOnlyHint: true`, so a client can ask before each change. The three reveal tools change nothing but aren't marked read-only, so clients ask before them too. Other tools mask credentials, environment values and build-log snippets.
+
+If a `sandbox_exec` call is cancelled, runs past its timeout (60 seconds by default, 120 at most) or ends with an unclear result, Lizard MCP deletes the whole sandbox and its files to stop the command. A command that exits with a nonzero code leaves the sandbox as it was. Run commands in a sandbox made for the task.
+
+## Tools
+
+`tools/list` returns the current list. Tool names use `snake_case`.
+
+| Group | Tools | What they do |
+|---|---|---|
+| Account and projects | `whoami`, `workspace_list`, `workspace_create`, `workspace_delete`, `workspace_pause`, `workspace_resume`, `project_list`, `project_create`, `project_delete`, `project_pause`, `project_resume`, `region_list` | Show who you are; list, create, [pause, resume](/cli/pause) and delete workspaces and projects; list regions. `project_delete` keeps services and databases in trash for 3 days but deletes the project's sandboxes, their volumes and snapshots at once. |
+| Workspace limits and resale prices | `workspace_limits_get`, `workspace_limits_set`, `workspace_resale_pricing_get`, `workspace_resale_pricing_set` | Read and set a workspace's [limits](/platform/limits#workspace-limits) and the [resale prices](/cli/workspace#lizard-workspace-resale-pricing-name-or-id) its scoped keys see. Members can read the limits. Only the owner can set them or use the resale tools, and not with a key that has scopes. |
+| Billing status | `billing_status`, `billing_summary` | Read the plan, trial and Billing link, and the workspace's usage and spend. |
+| Apps | `service_list`, `service_show`, `service_reveal`, `service_create`, `service_set`, `service_rename`, `service_delete`, `service_pause`, `service_resume`, `service_scale`, `service_get_port`, `service_set_port`, `service_sleep_status`, `service_sleep_set` | Create a service, empty or from a GitHub repository, change its build and start settings, rename, [scale](/deploy/scaling), pause, resume or delete it, set its port, and let it [sleep when idle](/cli/sleep). |
+| Addons | `addon_create` | Add [Managed Postgres, Managed Redis or Managed Object Storage](/addons) to a project. |
+| Deploys | `deploy_redeploy`, `deploy_restart`, `deploy_events` | Rebuild and redeploy, restart without a build, and read deploy history and replica status. |
+| Templates | `template_list`, `template_show`, `template_deploy` | Find app templates, read the variables they need, and deploy one as a new project. |
+| Config | `config_apply` | Apply services, addons and secrets to a project in one call, as [`lizard config apply`](/cli/config) does. |
+| Logs and metrics | `logs_tail`, `metrics_get` | Read recent runtime or build [logs](/observability/logs) (a snapshot, not a live stream) and CPU, memory and network [metrics](/observability/metrics). |
+| Secrets | `secrets_list`, `secrets_reveal`, `secrets_set`, `secrets_delete`, `secrets_refs` | List, show, set and delete [variables and secrets](/variables) for a service or the whole project, and list the `${{name.KEY}}` references a project can use. |
+| Domains | `domain_attach`, `domain_verify`, `domain_delete` | Give an app a generated or [custom domain](/networking#attach-a-custom-domain), check its DNS, and remove it. |
+| Bought domains and DNS | `domain_owned_list`, `domain_dns_list`, `domain_dns_update` | List domains you bought on Lizard and read or change their DNS records. See [Bought domains](#bought-domains). |
+| Volumes | `volume_list`, `volume_create`, `volume_resize`, `volume_delete` | List, create, grow and delete [sandbox volumes](/sandboxes/volumes), and add or remove an app's volume. |
+| Sandboxes | `sandbox_list`, `sandbox_show`, `sandbox_reveal`, `sandbox_create`, `sandbox_exec`, `sandbox_read_file`, `sandbox_write_file`, `sandbox_list_files`, `sandbox_delete`, `sandbox_set_timeout`, `sandbox_set_idle_timeout`, `sandbox_pause`, `sandbox_resume`, `sandbox_fork`, `sandbox_expose_port`, `sandbox_unexpose_port` | Create sandboxes, run commands, read and write text files, change the lifetime and idle pause, pause, resume and fork them, and give a port an HTTPS URL. |
+| Snapshots | `sandbox_snapshot`, `sandbox_snapshot_list`, `sandbox_snapshot_update`, `sandbox_snapshot_delete` | Save a running sandbox to start new ones from, in the same project or, with `accountWide: true`, in any project of the same owner. Account-wide snapshots are not on every account yet: without access, the API answers 403 `ACCOUNT_SNAPSHOTS_NOT_ALLOWED`. |
+| Schedules | `sandbox_schedule`, `sandbox_schedule_list`, `sandbox_schedule_update`, `sandbox_schedule_run`, `sandbox_schedule_runs`, `sandbox_schedule_delete` | Wake a sandbox on a timer to run a command or an agent prompt; see [Schedules](/sandboxes/schedules). |
+| Support | `support`, `support_list`, `support_show`, `support_reply` | Open a ticket with the Lizard team, list and read tickets, and reply. Replies you haven't read are added to the end of later tool results. |
+
+`service_create`, `addon_create`, `volume_create` and `sandbox_create` use `us-east-1` unless you pass a `region` from `region_list`. `sandbox_create` uses the `interpreter` template, size `small` and a 5-minute lifetime unless you set others.
+
+### Bought domains
+
+The Lizard API refuses OAuth tokens for domains bought on Lizard. Through Lizard MCP, only an API key with no scopes reads them: `domain_owned_list` and `domain_dns_list` work, but `domain_dns_update` fails, and `domain_attach` can't set a bought domain's DNS records for you. Make those changes in the dashboard or with `lizard domain dns`.
+
+### Payments
+
+Starting the trial, paying, changing plans and cancelling happen on the Billing page. When the account has to pay before it can create something, the tool error ends with the page to open, and `structuredContent.error` holds `code: "PAYMENT_REQUIRED"`, `paymentStatus` and the links.
+
+### What Lizard MCP doesn't do
+
+- Deploy files from your computer: a remote server can't read them. Deploy from a GitHub repository, or use `lizard up`.
+- Manage API keys, payments or [agent credentials](/cli/agents). Use the dashboard or Lizard CLI.
+- Open a shell in an app, a VNC or desktop stream, or a live log stream. Use `sandbox_exec` to run commands in a sandbox.

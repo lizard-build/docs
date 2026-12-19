@@ -6,6 +6,8 @@ export default {
   'runtime-versions': "Laufzeitversionen",
   workers: "Hintergrund-Worker",
   scaling: "Skalierung",
+  volumes: "Volumes für Apps",
   regions: "Regionen",
+  templates: "App-Vorlagen",
   troubleshooting: "Fehlerbehebung",
 };

@@ -1,0 +1,103 @@
+---
+title: "sandbox のネットワークアクセス"
+description: "CLI、SDK、API で、sandbox のインターネットアクセスをオフにするか、指定したホストだけを許可します。2 TB の送信トラフィックの枠と、ブロックされるメールポートについても説明します。"
+---
+
+<span id="network-access" />
+
+# ネットワークアクセス
+
+sandbox は既定で外向きのインターネットにアクセスでき、パッケージのインストール、リポジトリのクローン、API の呼び出しができます。インターネットにアクセスできない sandbox や、指定したホストにだけアクセスできる sandbox を作成することもできます。Lizard はこの設定を sandbox の外側で適用するため、sandbox 内で root として動くコードでも元に戻すことはできません。
+
+<span id="create-a-sandbox-with-no-internet" />
+
+## インターネットなしの sandbox を作成する
+
+```bash
+lizard sandbox create --no-internet
+```
+
+```ts
+const sandbox = await Sandbox.create('base', { projectId: 'proj_123', internetAccess: false });
+```
+
+```python
+sandbox = Sandbox.create("base", project_id="proj_123", internet_access=False)
+```
+
+インターネットなしの sandbox は、外向きの接続を一切開けません。TCP、UDP、DNS、ping のどれも使えません。Lizard は外側から sandbox に接続するため、コマンド、ファイル、[`lizard sandbox ssh`](/cli/sandbox) は引き続き使えます。パッケージのインストール、`git clone`、コーディングエージェントからモデルの API への呼び出しは、そのホストを許可しない限り失敗します。
+
+インターネットなしの設定は sandbox を双方向で閉じるため、公開ポートもありません。
+
+- `exposePort`、`lizard sandbox expose`、HTTP API の `POST /api/sandboxes/:id/expose/:port` は、HTTP 403 を返し、`code` は `NO_INTERNET_SANDBOX` になります。[プレビュー URL](/sandboxes/preview-urls) を参照してください。
+- デスクトップも起動しません。`POST /api/sandboxes/:id/desktop`、`sandbox.desktop.start()`、`lizard sandbox desktop` は同じ 403 を返します。
+
+この設定は作成時に選び、sandbox が存在する間ずっと有効です。一時停止と再開をしても設定は変わらず、フォークにも引き継がれます。既存の sandbox のインターネットをオンやオフに切り替えることはできないので、新しく作成してください。ダッシュボードの作成フォームにはインターネットの項目がないため、CLI、SDK、API を使ってください。
+
+<span id="allow-only-some-hosts" />
+
+## 一部のホストだけを許可する
+
+sandbox がアクセスできるホストを渡します。一覧を渡すとインターネットなしとして扱われるため、`--no-internet` を併せて指定する必要はありません。
+
+```bash
+lizard sandbox create --allow-host pypi.org --allow-host files.pythonhosted.org
+```
+
+```ts
+const sandbox = await Sandbox.create('base', {
+  projectId: 'proj_123',
+  allowedHosts: ['pypi.org', 'files.pythonhosted.org'],
+});
+```
+
+```python
+sandbox = Sandbox.create(
+    "base", project_id="proj_123",
+    allowed_hosts=["pypi.org", "files.pythonhosted.org"],
+)
+```
+
+HTTP API では、`POST /api/sandboxes` で `allowedHosts` を送ります。`internetAccess` は省略するか `false` にします。`true` にすると API は 400 を返します。
+
+| エントリ | 開放されるもの |
+|---|---|
+| `pypi.org` のようなホスト名 | そのホスト名のポート 80 と 443。Lizard はリクエストが求めるホスト名で照合するため、`/etc/hosts` を書き換えてもほかの宛先には届きません。 |
+| `*.` とホスト名（`*.pythonhosted.org` など） | そのホスト名のすべてのサブドメインのポート 80 と 443。ホスト名そのものは含みません。 |
+| `140.82.112.3` のような IPv4 アドレス | そのアドレスのすべてのポートとプロトコル。 |
+| `140.82.112.0/20` のような IPv4 の範囲 | 範囲内のすべてのアドレスの、すべてのポートとプロトコル。 |
+
+- エントリは 50 個までです。
+- ホスト名は 2 つ以上の部分（`example.com`）からなり、ポートは付けません。`*` は先頭にだけ使え、`*.com` だけのエントリは拒否されます。
+- 範囲は `/8` より広くできません。`10.0.0.0/8` や `192.168.0.0/16` などのプライベートアドレスと予約済みアドレスは拒否されます。sandbox がそれらに到達することはありません。
+- IPv6 アドレスには対応していません。
+
+一覧にホスト名が 1 つ以上あると、名前を解決できるように、sandbox は DNS サーバー（`8.8.8.8`）にもアクセスできます。このサーバーはどの名前の問い合わせにも応答するため、sandbox 内のコードは DNS クエリに乗せてデータを外部に送ることができます。IPv4 アドレスと範囲だけの一覧なら、DNS は閉じたままです。
+
+<span id="check-a-sandboxs-setting" />
+
+## sandbox の設定を確認する
+
+`lizard sandbox create` は `Internet: off`、または `Internet: only` と一覧を表示します。API、`getInfo()`、`list()` は `internetAccess`（Python では `internet_access`）と `allowedHosts`（Python では `allowed_hosts`）を返します。インターネットなしの sandbox では `internetAccess` は `false` で、何も許可していない場合 `allowedHosts` は `[]` です。
+
+<span id="errors" />
+
+## エラー
+
+| ステータス | `code` | 原因 |
+|---|---|---|
+| 400 | `INVALID_ALLOWED_HOSTS` | エントリが上記のルールに反している、エントリが 50 個を超えている、またはリクエストで `internetAccess: true` も指定しています。`error` のテキストに該当するエントリが示されます。 |
+| 400 | `INTERNET_ACCESS_UNSUPPORTED` | 使用するボリュームやスナップショットなどの理由で、この作成はインターネットなしでは実行できません。何も作成されていません。 |
+| 403 | `NO_INTERNET_SANDBOX` | インターネットなしの sandbox のポートまたはデスクトップです。コマンドとファイルは引き続き使えます。 |
+
+<span id="egress-allowance" />
+
+## 送信トラフィックの枠
+
+Sandboxes からの送信トラフィックは、直近 30 日間で[アカウントごとに 2 TB まで](/platform/limits#sandbox-egress) GB 単位の料金がかかりません。すべてのリージョンのすべての sandbox を合わせて数えます。2 TB を超えると、直近 30 日間の合計が上限を下回るまで、新しく作成するものも含め、所有するすべての sandbox で外向きのネットワークが使えなくなります。コマンド、ファイル、プレビュー URL は外側から接続するため、引き続き使えます。それ以上が必要なワークロードは、実行する前にお問い合わせください。
+
+<span id="blocked-ports-and-traffic-limits" />
+
+## ブロックされるポートとトラフィックの上限
+
+US リージョンでは、sandbox はメールポート 25、465、587、2525 に外向きに接続できないため、SMTP でメールを送れません。代わりにメールプロバイダーの HTTPS API を使ってください。また、これらのリージョンの各 sandbox が同時に開いておける接続は最大 1,024 で、1 秒あたりに開ける新しい TCP 接続は最大 200、送れる UDP パケットは最大 2,000 です。それを超えるトラフィックは Lizard が破棄します。

@@ -1,0 +1,182 @@
+---
+title: "lizard gha: GitHub Actions runners from the terminal"
+description: "lizard gha sets up GitHub Actions runners on Lizard: it shows where setup stands and the next step, connects the organization, picks the paying project, moves workflows and lists jobs."
+---
+
+# lizard gha
+
+Run a repository's GitHub Actions jobs on [Lizard runners](/ci). Run `lizard gha` in a checkout of the repository, do the one thing it says, then run it again. Each run works out the state from scratch, so it is safe to repeat, and it never waits for a browser: a step you do on GitHub comes with a link and the command to run afterwards.
+
+## Usage
+
+```bash
+lizard gha [flags]
+lizard gha connect [flags]
+lizard gha project [project] [flags]
+lizard gha migrate [flags]
+lizard gha jobs [flags]
+lizard gha capacity [flags]
+```
+
+Every command except `capacity` takes `--repo <owner/name>`. Without it, the CLI uses the GitHub remote of the checkout you are in: `origin` first, then any other remote. Outside a git repository, pass `--repo`. A `--repo` on `lizard gha` also applies to its subcommands.
+
+The commands need your own login, from [`lizard login`](/cli/login). With an API key (`LIZARD_TOKEN=liz_...`) they exit with code `2`, and `lizard gha`, `connect`, `project` and `migrate` say `API_KEY_NOT_ALLOWED`. Only `capacity` takes an API key, and only one with no scopes: a key limited to a project or workspace gets `SCOPED_KEY_NOT_ALLOWED`.
+
+## Subcommands
+
+### `lizard gha`
+
+Show where setup stands for the repository and the one next step. Once the organization is connected, it also reads the workflow files in this checkout and lists the jobs that would move, the jobs already on Lizard runners and the jobs that stay where they are.
+
+| Flag | Description |
+|------|-------------|
+| `--repo <owner/name>` | GitHub repository (default: this checkout's GitHub remote) |
+| `--require-ready` | Exit `1` unless the repository is ready (for CI) |
+
+The answer has a verdict:
+
+| Verdict | Meaning |
+|---------|---------|
+| `READY` | The organization or account is connected and jobs can run on Lizard runners |
+| `NOT_READY` | A step is left. The next step says what it is and who does it |
+| `BLOCKED` | Lizard can't go on, for example because the repository's owner does not exist on GitHub. Retrying won't help |
+
+The exit code is `0` whenever the state is known, ready or not. With `--require-ready`, it is `1` unless the verdict is `READY`.
+
+Once the repository is ready, `lizard gha` checks this checkout. It first fetches the branch's upstream. If the checkout is behind and its workflow files differ, the state is `CHECKOUT_OUT_OF_DATE`: run `git pull` first. Then the state is one of:
+
+| State | Meaning |
+|-------|---------|
+| `NEEDS_MIGRATION` | Some jobs still run on GitHub's runners. Next: `lizard gha migrate --dry-run` |
+| `UNKNOWN_LABEL` | A job asks for a `lizard-` label that does not exist, so it would wait forever |
+| `NOT_PUSHED` | The workflows use Lizard runners, but the change is not committed yet |
+| `WAITING_FOR_FIRST_RUN` | The workflows use Lizard runners, and no job has run on Lizard yet |
+| `ACTIVE` | Jobs run on Lizard runners. Shows the last one |
+| `NOTHING_TO_MOVE` | No job can move: macOS, Windows and other jobs stay where they are |
+| `NO_WORKFLOWS` | The checkout has no workflow files in `.github/workflows` |
+
+The output also says which project the runner jobs bill to. See [Which project pays](/ci#which-project-pays).
+
+### `lizard gha connect`
+
+Connect the repository's GitHub organization, or your personal GitHub account, to your Lizard account. Your account then pays for its runner jobs. The command connects only when the GitHub app is installed and nothing else comes first. Otherwise, or once connected, it prints the state and the next step as `lizard gha` does.
+
+| Flag | Description |
+|------|-------------|
+| `--repo <owner/name>` | GitHub repository (default: this checkout's GitHub remote) |
+| `--project <project>` | Bill this repository's runner jobs to this project: a name or ID, in a workspace you own |
+
+### `lizard gha project`
+
+Choose the Lizard project this repository's runner jobs bill to: `lizard gha project [project]`, with a project name or ID. The repository's runs then show on that project's **GitHub Actions** page. Without an argument, it uses the project this folder is linked to. Connect the organization first.
+
+| Flag | Description |
+|------|-------------|
+| `--repo <owner/name>` | GitHub repository (default: this checkout's GitHub remote) |
+| `--default` | Go back to your account's default project |
+
+Pass a project or `--default`, not both. With neither, in a folder that is not linked, the command fails with `PROJECT_REQUIRED`.
+
+### `lizard gha migrate`
+
+Switch `runs-on` in this checkout's `.github/workflows` to Lizard runners. It edits files only: commit and push them, or open a pull request, to apply the change. Comments and layout stay as they are.
+
+| Flag | Description |
+|------|-------------|
+| `--repo <owner/name>` | GitHub repository (default: this checkout's GitHub remote) |
+| `--size <size>` | Runner size for every job that moves: `small`, `medium` or `large`. Default: the size the old label names, rounded up, else `medium` |
+| `--job <job=size...>` | Size for one job, for example `--job build=large`. Repeatable |
+| `--cache` | Also use Lizard's cached checkout and cache actions |
+| `--docker` | Also use Lizard's Docker build actions |
+| `--dry-run` | Show what would change without writing anything |
+| `--force` | Edit the files even if the organization is not set up yet, or the checkout is behind |
+
+- Run it inside a checkout of the repository. It reads up to 50 `.yml` and `.yaml` files.
+- Until the organization is connected, it changes nothing and prints the state: jobs moved now would wait for a runner that can't start. `--force` writes the files anyway.
+- If the checkout is behind its upstream and the workflow files differ, it fails with `CHECKOUT_OUT_OF_DATE`. Run `git pull`, or pass `--force`.
+- `--cache` swaps `actions/checkout` for `lizard-build/checkout@v1` and `actions/cache` for `lizard-build/cache@v1`. `--docker` swaps `docker/setup-buildx-action` for `lizard-build/setup-docker-builder@v1` and `docker/build-push-action` for `lizard-build/build-push-action@v1`. See [Lizard's actions](/ci#lizard-actions).
+- Jobs on macOS, Windows, Arm or GPU runners stay where they are and are listed under "Staying where they are".
+- To use Big runners, set `runs-on: lizard-big-ubuntu-2404` by hand: `--size` and `--job` take `small`, `medium` or `large`.
+- On the trial, a job moves to a smaller size when the trial's jobs of its size are used up. See [Trial](/ci#trial).
+
+### `lizard gha jobs`
+
+List recent GitHub Actions jobs that ran on Lizard runners for this repository, newest first: when, workflow, job, result and branch. If a runner failed to start, the command says so below the table.
+
+| Flag | Description |
+|------|-------------|
+| `--repo <owner/name>` | GitHub repository (default: this checkout's GitHub remote) |
+| `--all` | Jobs of every repository you connected, not just this one |
+| `--limit <n>` | How many jobs, `1`–`200` (default `20`) |
+
+### `lizard gha capacity`
+
+Show what one more runner job of each size would get if GitHub sent it now: your jobs running and queued, the oldest wait, how many more would start at once, and what holds a new job back. Use it in a CI router that picks a job's `runs-on` label before GitHub sends the job: your own runners, Lizard, or another provider.
+
+`lizard gha capacity` is not on every account yet. Where it is not, the command fails with `Not found` and exit code `3`.
+
+| Flag | Description |
+|------|-------------|
+| `--size <size>` | Only this size (`small`, `medium`, `large`, `big`) or its `runs-on` label |
+| `--check` | Exit `1` when no job of `--size` would start now. Needs `--size` |
+
+`available` is an estimate, not a reservation. When it is `0`, the `limited by` column says why: your account's job limit, your account's vCPU limit, the runner pool is full, or the trial's jobs are used up. The command works with an API key that has no scopes (`LIZARD_TOKEN=liz_...`). The same data is at `GET https://lizard.build/api/gha/capacity`, and in the Lizard SDK as `lizard.githubActions.capacity()` (Python: `lizard.github_actions.capacity()`).
+
+## JSON output
+
+With `--json`, `lizard gha`, `connect` and `project` print the state: `state`, `verdict`, `message`, `next`, `repo`, `billedTo`, `trial`, `sizes`, `recentJobs` and, once ready, `workflows`. `next` holds the next step:
+
+| Field | Meaning |
+|-------|---------|
+| `actor` | Who does it: `user` or `org_owner` (a person, in a browser), `agent` (the command can run it), or `none` (nothing left to do) |
+| `say` | What to do, in words to show the user |
+| `url` | The page to open, when a person has to do it |
+| `command` | The command to run afterwards |
+| `confirm` | `true` when the step needs the user's OK first: connecting makes their account pay, and migrating edits their files |
+
+`howToUse` repeats the rule for the `next` you got, in one sentence for an agent. `lizard gha migrate --json` prints `repo`, `dryRun`, `filesChanged`, `moves`, `kept`, `errors`, `trial`, `next` and `howToUse`. See [JSON & Automation](/cli/json).
+
+## Examples
+
+### See where setup stands
+
+```bash
+lizard gha
+```
+
+### Check another repository
+
+```bash
+lizard gha --repo acme/api
+```
+
+### Connect the organization and bill its runner jobs to a project
+
+```bash
+lizard gha connect --project api
+```
+
+### Preview the change, then write it
+
+```bash
+lizard gha migrate --dry-run
+lizard gha migrate --job build=large --cache --docker
+```
+
+### Fail a CI step unless the repository is ready
+
+```bash
+lizard gha --require-ready
+```
+
+### Route a job to Lizard when a runner is free
+
+```bash
+lizard gha capacity --size medium --check && echo lizard-medium-ubuntu-2404 || echo other-runner
+```
+
+## See also
+
+- [GitHub Actions runners](/ci) — sizes, prices, limits, the cache and troubleshooting
+- [lizard git](/cli/git) — connect the GitHub App for deploys
+- [lizard billing](/cli/billing) — start Pro after the trial

@@ -1,0 +1,166 @@
+---
+title: "Deploy a PHP or Laravel app"
+description: "Host PHP on Lizard: lizardpack serves it with Apache and PHP 8.4 on port 80. Laravel builds without package.json; a stock Laravel app with Vite needs a Dockerfile."
+---
+
+# Deploy a PHP or Laravel app
+
+Lizard runs a PHP app with Apache and PHP 8.4 on port `80`. lizardpack builds a plain PHP app, and a Laravel app without a `package.json`, with no Dockerfile. A new Laravel app has a `package.json` and `vite.config.js` for its assets, so lizardpack takes it for a Node.js site and the result does not work; deploy it with the [Dockerfile below](#laravel-with-vite-assets).
+
+**Test status:** we built a plain PHP app, Laravel 13 without `package.json`, and a stock Laravel 13 app with the Dockerfile on this page, using lizardpack and Docker, the same steps Lizard's builder runs. We requested their pages on 2026-12-19, and the Dockerfile app ran its migrations against PostgreSQL 17. We have not yet deployed them on Lizard with this guide.
+
+## Before you start
+
+- PHP and Composer on your computer to test the app.
+- Lizard CLI, signed in with `lizard login`, on Pro or the 7-day Pro trial (card required). See [pricing](https://lizard.build/pricing).
+
+## A minimal PHP app
+
+`index.php`:
+
+```php
+<?php
+header('Content-Type: text/plain');
+echo "Hello from PHP " . PHP_VERSION . " on Lizard\n";
+```
+
+Deploy it from its folder:
+
+```bash
+lizard init --name php-app
+lizard add --service web
+lizard up --service web --port 80
+```
+
+Apache listens on port `80`, so pass `--port 80`: without it, a new service gets port `3000` and never becomes healthy.
+
+## What lizardpack builds
+
+| Step | What happens |
+|---|---|
+| Detection | `composer.json`, `index.php`, `artisan` or any `.php` file at the root. lizardpack checks Hugo, Go, Node.js, Python, Rust and Ruby first, so a `package.json` wins. |
+| PHP version | Always `8.4`, on `php:8.4-apache`. lizardpack does not read `require.php` in `composer.json`. |
+| Extensions | Those in the official image, such as `mbstring`, `pdo_sqlite`, `openssl` and `curl`. There is no `pdo_pgsql`, `pdo_mysql`, `intl`, `zip` or `gd`; an app that needs one needs a Dockerfile. |
+| Install | With `composer.json`: `composer install --no-dev --optimize-autoloader --no-interaction`, first without scripts before the source is copied, then in full after it |
+| Web server | Apache with `mod_rewrite` on and `.htaccess` files read. It serves the whole folder from `/var/www/html`. |
+| Start and port | `apache2-foreground` on port `80` |
+
+Apache serves every uploaded file, `vendor/` included, so anyone can fetch them by URL. Keep secrets and private files out of the folder, or block them in `.htaccess`. Outside git, `lizard up` skips `.env` files; inside a git repository it skips what `.gitignore` lists. See [deploy from local code](/deploy/upload#what-gets-uploaded).
+
+## Laravel without a package.json
+
+When the app has `artisan` and no `package.json`, lizardpack builds a Laravel image: Apache serves `public/`, routes through `public/.htaccess`, and `storage/` and `bootstrap/cache/` belong to `www-data`, the user Apache runs as. Composer scripts such as `package:discover` run after the source is copied.
+
+Your `.env` file is not uploaded, so set its values on the service. Laravel's defaults keep sessions and the cache in a SQLite file that is not in the upload, so point them elsewhere, and send logs to the output so `lizard logs` shows them:
+
+```bash
+lizard init --name laravel-app
+lizard add --service web
+lizard secrets set APP_KEY="$(php artisan key:generate --show)" \
+  SESSION_DRIVER=cookie CACHE_STORE=file LOG_CHANNEL=stderr --service web
+lizard up --service web --port 80
+```
+
+The image has no PostgreSQL or MySQL driver. To use [Managed Postgres](/addons/postgres), deploy with the Dockerfile below.
+
+## Laravel with Vite assets
+
+A stock `laravel/laravel` app has a `package.json` and a `vite.config.js`. lizardpack builds it as a Vite site and serves an empty `dist/` folder with nginx, so the URL shows nginx's welcome page. Add this `Dockerfile` at the app's root. It builds the assets with Node.js, installs the PHP packages and the PostgreSQL driver, and serves `public/` with Apache:
+
+```dockerfile
+FROM node:24-slim AS assets
+WORKDIR /app
+COPY package.json package-lock.json ./
+RUN npm ci
+COPY . .
+RUN npm run build
+
+FROM php:8.4-apache
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends libpq-dev unzip \
+ && docker-php-ext-install pdo_pgsql \
+ && rm -rf /var/lib/apt/lists/*
+COPY --from=composer:2 /usr/bin/composer /usr/bin/composer
+WORKDIR /var/www/html
+COPY composer.json composer.lock ./
+RUN composer install --no-dev --no-scripts --no-autoloader --no-interaction
+COPY . .
+COPY --from=assets /app/public/build public/build
+RUN composer install --no-dev --optimize-autoloader --no-interaction \
+ && sed -ri 's!/var/www/html!/var/www/html/public!g' /etc/apache2/sites-available/*.conf \
+ && a2enmod rewrite \
+ && chown -R www-data:www-data storage bootstrap/cache
+EXPOSE 80
+```
+
+Run `npm install` to create `package-lock.json` and commit it. Add a `.dockerignore`:
+
+```text
+.git
+.env
+node_modules
+vendor
+public/build
+```
+
+Lizard serves the app over HTTPS, but the request reaches the container over plain HTTP, so Laravel would write `http://` links to your assets and the browser would block them. In `app/Providers/AppServiceProvider.php`, force HTTPS links in production:
+
+```php
+use Illuminate\Support\Facades\URL;
+
+public function boot(): void
+{
+    if ($this->app->environment('production')) {
+        URL::forceScheme('https');
+    }
+}
+```
+
+Create the database, set the variables and deploy. `lizard up` reads `EXPOSE 80` from the Dockerfile and sets the port:
+
+```bash
+lizard init --name laravel-app
+lizard add --service web
+lizard add postgres
+lizard secrets set APP_KEY="$(php artisan key:generate --show)" \
+  DB_CONNECTION=pgsql DB_URL='${{postgres.DATABASE_PRIVATE_URL}}' \
+  LOG_CHANNEL=stderr --service web
+lizard up --service web
+```
+
+The single quotes keep `${{…}}` away from your shell; Lizard resolves the [reference](/variables/references) at deploy time. Laravel's default sessions, cache and queue now use the database, so run the migrations from your computer: `lizard run --service postgres` runs the command locally with the database's public `DATABASE_URL`. This needs PHP with `pdo_pgsql` on your computer:
+
+```bash
+lizard run --service postgres -- sh -c 'DB_CONNECTION=pgsql DB_URL="$DATABASE_URL" php artisan migrate --force'
+```
+
+For git push to deploy, [connect a GitHub repository](/deploy/github). The Dockerfile has an `npm` build step, so Lizard uses it as written.
+
+## Check that it works
+
+```bash
+lizard logs --build --service web
+lizard logs --service web --tail 100
+lizard domain --service web
+```
+
+Laravel answers `/up` with HTTP 200 once it boots. Then open the home page and check that its CSS loads.
+
+## Common problems
+
+| Symptom | Fix |
+|---|---|
+| The URL shows `Welcome to nginx!` | lizardpack built the app as a Node.js site because of `package.json`. Use the [Dockerfile above](#laravel-with-vite-assets). |
+| HTTP 500 and `Database file at path [...database.sqlite] does not exist` | Sessions or the cache still use SQLite. Set `SESSION_DRIVER` and `CACHE_STORE`, or use Postgres with the Dockerfile. |
+| `could not find driver` | The image lacks the PHP extension, such as `pdo_pgsql`. Use a Dockerfile that installs it with `docker-php-ext-install`. |
+| `No application encryption key has been specified` | Set `APP_KEY` on the service. |
+| Pages load without styles | The asset links start with `http://`. Force HTTPS links as shown above. |
+| Deploy never becomes healthy | The service port is not `80`. Run `lizard port 80 --service web`, then `lizard redeploy --service web`. |
+
+## Related
+
+- [Framework guides](/framework-guides)
+- [Deploy a Docker container from a Dockerfile](/deploy/dockerfile)
+- [Managed Postgres](/addons/postgres)
+- [Runtime versions](/deploy/runtime-versions#fixed-versions)
+- [Variables and secrets](/variables)

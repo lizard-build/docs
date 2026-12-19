@@ -1,0 +1,184 @@
+---
+title: "Desplegar una app de PHP o Laravel"
+description: "Aloja PHP en Lizard: lizardpack lo sirve con Apache y PHP 8.4 en el puerto 80. Laravel se compila sin package.json; una app de Laravel estándar con Vite necesita un Dockerfile."
+---
+
+<span id="deploy-a-php-or-laravel-app" />
+
+# Desplegar una app de PHP o Laravel
+
+Lizard (lizard.build) ejecuta una app de PHP con Apache y PHP 8.4 en el puerto `80`. lizardpack compila una app de PHP sencilla, y una app de Laravel sin `package.json`, sin Dockerfile. Una app de Laravel nueva tiene un `package.json` y un `vite.config.js` para sus assets, así que lizardpack la toma por un sitio de Node.js y el resultado no funciona; despliégala con el [Dockerfile de abajo](#laravel-with-vite-assets).
+
+**Estado de las pruebas:** compilamos una app de PHP sencilla, Laravel 13 sin `package.json` y una app de Laravel 13 estándar con el Dockerfile de esta página, usando lizardpack y Docker, los mismos pasos que ejecuta el sistema de compilación de Lizard. Solicitamos sus páginas el 2026-12-19, y la app con Dockerfile ejecutó sus migraciones contra PostgreSQL 17. Todavía no las hemos desplegado en Lizard con esta guía.
+
+<span id="before-you-start" />
+
+## Antes de empezar
+
+- PHP y Composer en tu equipo para probar la app.
+- Lizard CLI, con la sesión iniciada mediante `lizard login`, en Pro o en la prueba de Pro de 7 días (se requiere tarjeta). Consulta los [precios](https://lizard.build/pricing).
+
+<span id="a-minimal-php-app" />
+
+## Una app mínima de PHP
+
+`index.php`:
+
+```php
+<?php
+header('Content-Type: text/plain');
+echo "Hello from PHP " . PHP_VERSION . " on Lizard\n";
+```
+
+Despliégala desde su carpeta:
+
+```bash
+lizard init --name php-app
+lizard add --service web
+lizard up --service web --port 80
+```
+
+Apache escucha en el puerto `80`, así que pasa `--port 80`: sin él, un servicio nuevo recibe el puerto `3000` y nunca alcanza el estado healthy.
+
+<span id="what-lizardpack-builds" />
+
+## Qué compila lizardpack
+
+| Paso | Qué ocurre |
+|---|---|
+| Detección | `composer.json`, `index.php`, `artisan` o cualquier archivo `.php` en la raíz. lizardpack comprueba antes Hugo, Go, Node.js, Python, Rust y Ruby, así que un `package.json` tiene prioridad. |
+| Versión de PHP | Siempre `8.4`, sobre `php:8.4-apache`. lizardpack no lee `require.php` de `composer.json`. |
+| Extensiones | Las de la imagen oficial, como `mbstring`, `pdo_sqlite`, `openssl` y `curl`. No hay `pdo_pgsql`, `pdo_mysql`, `intl`, `zip` ni `gd`; una app que necesite alguna de ellas necesita un Dockerfile. |
+| Instalación | Con `composer.json`: `composer install --no-dev --optimize-autoloader --no-interaction`, primero sin scripts antes de copiar el código fuente y luego completo después |
+| Servidor web | Apache con `mod_rewrite` activado y lectura de archivos `.htaccess`. Sirve toda la carpeta desde `/var/www/html`. |
+| Inicio y puerto | `apache2-foreground` en el puerto `80` |
+
+Apache sirve todos los archivos subidos, `vendor/` incluido, así que cualquiera puede descargarlos por URL. Deja los secretos y los archivos privados fuera de la carpeta, o bloquéalos en `.htaccess`. Fuera de git, `lizard up` omite los archivos `.env`; dentro de un repositorio git omite lo que aparece en `.gitignore`. Consulta [desplegar desde código local](/deploy/upload#what-gets-uploaded).
+
+<span id="laravel-without-a-packagejson" />
+
+## Laravel sin package.json
+
+Cuando la app tiene `artisan` y no tiene `package.json`, lizardpack compila una imagen de Laravel: Apache sirve `public/` y enruta a través de `public/.htaccess`, y `storage/` y `bootstrap/cache/` pertenecen a `www-data`, el usuario con el que se ejecuta Apache. Los scripts de Composer como `package:discover` se ejecutan después de copiar el código fuente.
+
+Tu archivo `.env` no se sube, así que define sus valores en el servicio. Los valores predeterminados de Laravel guardan las sesiones y la caché en un archivo SQLite que no está en la subida, así que apúntalos a otro sitio, y envía los logs a la salida para que `lizard logs` los muestre:
+
+```bash
+lizard init --name laravel-app
+lizard add --service web
+lizard secrets set APP_KEY="$(php artisan key:generate --show)" \
+  SESSION_DRIVER=cookie CACHE_STORE=file LOG_CHANNEL=stderr --service web
+lizard up --service web --port 80
+```
+
+La imagen no tiene driver de PostgreSQL ni de MySQL. Para usar [Managed Postgres](/addons/postgres), despliega con el Dockerfile de abajo.
+
+<span id="laravel-with-vite-assets" />
+
+## Laravel con assets de Vite
+
+Una app `laravel/laravel` estándar tiene un `package.json` y un `vite.config.js`. lizardpack la compila como un sitio de Vite y sirve una carpeta `dist/` vacía con nginx, así que la URL muestra la página de bienvenida de nginx. Añade este `Dockerfile` en la raíz de la app. Compila los assets con Node.js, instala los paquetes de PHP y el driver de PostgreSQL, y sirve `public/` con Apache:
+
+```dockerfile
+FROM node:24-slim AS assets
+WORKDIR /app
+COPY package.json package-lock.json ./
+RUN npm ci
+COPY . .
+RUN npm run build
+
+FROM php:8.4-apache
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends libpq-dev unzip \
+ && docker-php-ext-install pdo_pgsql \
+ && rm -rf /var/lib/apt/lists/*
+COPY --from=composer:2 /usr/bin/composer /usr/bin/composer
+WORKDIR /var/www/html
+COPY composer.json composer.lock ./
+RUN composer install --no-dev --no-scripts --no-autoloader --no-interaction
+COPY . .
+COPY --from=assets /app/public/build public/build
+RUN composer install --no-dev --optimize-autoloader --no-interaction \
+ && sed -ri 's!/var/www/html!/var/www/html/public!g' /etc/apache2/sites-available/*.conf \
+ && a2enmod rewrite \
+ && chown -R www-data:www-data storage bootstrap/cache
+EXPOSE 80
+```
+
+Ejecuta `npm install` para crear `package-lock.json` y haz commit de él. Añade un `.dockerignore`:
+
+```text
+.git
+.env
+node_modules
+vendor
+public/build
+```
+
+Lizard sirve la app por HTTPS, pero la solicitud llega al contenedor por HTTP sin cifrar, así que Laravel escribiría enlaces `http://` a tus assets y el navegador los bloquearía. En `app/Providers/AppServiceProvider.php`, fuerza los enlaces HTTPS en producción:
+
+```php
+use Illuminate\Support\Facades\URL;
+
+public function boot(): void
+{
+    if ($this->app->environment('production')) {
+        URL::forceScheme('https');
+    }
+}
+```
+
+Crea la base de datos, define las variables y despliega. `lizard up` lee `EXPOSE 80` del Dockerfile y configura el puerto:
+
+```bash
+lizard init --name laravel-app
+lizard add --service web
+lizard add postgres
+lizard secrets set APP_KEY="$(php artisan key:generate --show)" \
+  DB_CONNECTION=pgsql DB_URL='${{postgres.DATABASE_PRIVATE_URL}}' \
+  LOG_CHANNEL=stderr --service web
+lizard up --service web
+```
+
+Las comillas simples evitan que tu shell interprete `${{…}}`; Lizard resuelve la [referencia](/variables/references) al desplegar. Las sesiones, la caché y la cola predeterminadas de Laravel usan ahora la base de datos, así que ejecuta las migraciones desde tu equipo: `lizard run --service postgres` ejecuta el comando en tu equipo con la `DATABASE_URL` pública de la base de datos. Esto necesita PHP con `pdo_pgsql` en tu equipo:
+
+```bash
+lizard run --service postgres -- sh -c 'DB_CONNECTION=pgsql DB_URL="$DATABASE_URL" php artisan migrate --force'
+```
+
+Para usar git push to deploy, [conecta un repositorio de GitHub](/deploy/github). El Dockerfile tiene un paso de compilación `npm`, así que Lizard lo usa tal cual.
+
+<span id="check-that-it-works" />
+
+## Comprobar que funciona
+
+```bash
+lizard logs --build --service web
+lizard logs --service web --tail 100
+lizard domain --service web
+```
+
+Laravel responde a `/up` con HTTP 200 en cuanto arranca. Después abre la página de inicio y comprueba que su CSS se carga.
+
+<span id="common-problems" />
+
+## Problemas comunes
+
+| Síntoma | Solución |
+|---|---|
+| La URL muestra `Welcome to nginx!` | lizardpack compiló la app como un sitio de Node.js por el `package.json`. Usa el [Dockerfile de arriba](#laravel-with-vite-assets). |
+| HTTP 500 y `Database file at path [...database.sqlite] does not exist` | Las sesiones o la caché siguen usando SQLite. Define `SESSION_DRIVER` y `CACHE_STORE`, o usa Postgres con el Dockerfile. |
+| `could not find driver` | A la imagen le falta la extensión de PHP, como `pdo_pgsql`. Usa un Dockerfile que la instale con `docker-php-ext-install`. |
+| `No application encryption key has been specified` | Define `APP_KEY` en el servicio. |
+| Las páginas cargan sin estilos | Los enlaces a los assets empiezan por `http://`. Fuerza los enlaces HTTPS como se muestra arriba. |
+| El despliegue nunca alcanza el estado healthy | El puerto del servicio no es `80`. Ejecuta `lizard port 80 --service web` y luego `lizard redeploy --service web`. |
+
+<span id="related" />
+
+## Relacionado
+
+- [Guías de frameworks](/framework-guides)
+- [Desplegar un contenedor Docker desde un Dockerfile](/deploy/dockerfile)
+- [Managed Postgres](/addons/postgres)
+- [Versiones del entorno de ejecución](/deploy/runtime-versions#fixed-versions)
+- [Variables y secretos](/variables)

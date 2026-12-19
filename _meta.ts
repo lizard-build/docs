@@ -11,8 +11,10 @@ export default {
   networking: 'Networking',
   addons: 'Managed Addons',
   sandboxes: 'Sandboxes',
+  ci: 'GitHub Actions runners',
   observability: 'Observability',
   cli: 'CLI Reference',
   dashboard: 'App dashboard',
   agents: 'Coding agents',
+  mcp: 'Lizard MCP',
 };

@@ -1,0 +1,104 @@
+---
+title: "Harbor with Lizard Sandboxes"
+description: "Run Harbor evals such as Terminal-Bench in Lizard Sandboxes: install lizard-sdk[harbor], point Harbor at LizardEnvironment and set the size and lifetime."
+---
+
+# Harbor: run agent evals in Lizard Sandboxes
+
+[Harbor](https://github.com/harbor-framework/harbor) runs agent evals such as Terminal-Bench. Each eval is a set of trials, and each trial needs a machine for the task. With `lizard-sdk[harbor]` that machine is a Lizard sandbox: `LizardEnvironment` gives each trial its own Firecracker microVM with its own kernel, creates it when the trial starts and deletes it when the trial stops.
+
+To use Lizard Sandboxes as a Harbor environment, install the extra and point Harbor's environment import path at `lizard.integrations.harbor:LizardEnvironment`:
+
+```sh
+pip install 'lizard-sdk[harbor]'
+```
+
+## Install and keys
+
+The extra needs Python 3.12 or later and installs `harbor` 0.27 or later next to Lizard SDK. On older Python it installs no Harbor, and importing `lizard.integrations.harbor` raises `ImportError`. Set two variables:
+
+```sh
+export LIZARD_API_KEY="<your-api-key>"
+export LIZARD_PROJECT="my-project"
+```
+
+- `LIZARD_API_KEY`: create a key in **Settings → Account → API Keys** or with [`lizard keys create <name>`](/cli/keys). You can pass `--ek api_key=<key>` instead. Unlike the rest of Lizard SDK, the environment does not fall back to the [`lizard login`](/cli/login) sign-in: without a key, it stops before Harbor starts.
+- `LIZARD_PROJECT`: the ID, slug or name of the project the sandboxes belong to. You can pass `--ek project=<id, slug or name>` instead.
+
+You need Lizard Pro or the 7-day Pro trial (card required); see [billing](/platform/billing).
+
+## Run an eval
+
+```sh
+harbor run -d terminal-bench@2.0 -a oracle -n 1 \
+  --env lizard.integrations.harbor:LizardEnvironment --ek size=small
+```
+
+`--env` takes the import path of the environment class, and each `--ek key=value` passes one option to it. Each trial runs in a new Small sandbox.
+
+Sandboxes start from Lizard's templates, not from task images. Every trial starts from the `base` template, which ships Docker Engine and Compose, and runs the task under `docker compose` inside the sandbox, as Harbor's Docker environment does on your own machine. Tasks with an `environment/Dockerfile`, a prebuilt `docker_image` or an `environment/docker-compose.yaml` all work this way. The sandbox is the Docker host: Docker builds the task's images in it, and Harbor runs the task's commands in the task's main container.
+
+## Options
+
+Pass each option as `--ek key=value`.
+
+| Option | Default | What it sets |
+|---|---|---|
+| `size` | the smallest that holds the task | `"mini"`, `"small"`, `"medium"`, `"large"` or `"big"`. |
+| `timeout_sec` | `3600` | The sandbox lifetime in seconds, at least `60`. |
+| `region` | `us-east-1` | The region the sandbox runs in. |
+| `project` | `LIZARD_PROJECT` | The project the sandboxes belong to. |
+| `api_key` | `LIZARD_API_KEY` | The API key. |
+| `api_url` | `LIZARD_API_URL`, else `https://lizard.build` | The API address. |
+
+- With no `size`, the sandbox is the smallest of Mini, Small, Medium and Large that holds the task's `cpus`, `memory_mb` and `storage_mb`. Big is used only when you name it, and runs only on paid plans in US East. See [sizes and prices](/platform/limits#sandbox-sizes) for what each size holds.
+- The task's CPU and memory limits also cap its main container.
+- `timeout_sec` is a deadline for the whole sandbox, and commands do not reset it. It also caps a command that Harbor sends with no timeout of its own. During the Pro trial a sandbox lives 1 hour at most, so a `timeout_sec` over `3600` is refused.
+- Each sandbox carries the metadata key `harbor_session` with Harbor's session ID, so you can tell which trial it belongs to.
+
+## Lifecycle and cost
+
+`LizardEnvironment` creates the sandbox when a trial starts and deletes it:
+
+- when the trial stops;
+- when its start fails, or Harbor cancels it while the sandbox is still being created;
+- in any case when `timeout_sec` ends, even if Harbor never stops it.
+
+If Harbor stops a trial and asks to keep its environment, the sandbox keeps running until its lifetime ends.
+
+Billing is per second by size from create to delete, image builds and idle time included. A 20-minute trial on Small costs about $0.0054 (1,200 s × $0.0162 / 3,600 s).
+
+How many trials run at once depends on your plan's [account limits](/platform/limits#sandbox-account-limits): Pro runs up to 40 vCPU of sandboxes at once, for example 20 Small trials. The Pro trial runs 1 Small, 2 Mini and 2 Nano sandboxes at a time, only in US regions, and Medium, Large and Big unlock after the first payment. So during the Pro trial, run one Harbor trial at a time on Small, or two with `--ek size=mini`, and keep `timeout_sec` at `3600` or less.
+
+## Limits
+
+- Commands in the sandbox run as root. Inside the task's container, Harbor's user settings apply.
+- Each command runs as a job in the sandbox, so it can run longer than the 10 minutes one API call allows. A command that runs past its timeout is killed, with all the processes it started, and returns exit code `124`.
+- A command's output can be larger than the 512 KiB the platform returns: the environment reads larger output back from files, so nothing is cut off.
+- Files of any size move in and out of the sandbox; large ones go in pieces.
+
+## What is refused
+
+These stop a run with an error instead of running some other way:
+
+| Case | Error |
+|---|---|
+| No `LIZARD_API_KEY` and no `api_key` | Harbor exits before it starts: `Lizard requires LIZARD_API_KEY to be set.` |
+| No `LIZARD_PROJECT` and no `project` | Harbor exits before it starts: `Lizard requires a project`. |
+| The task has `docker-compose.yml` | `ValueError`: rename it to `docker-compose.yaml`. |
+| The task has no `docker_image`, `Dockerfile` or `docker-compose.yaml` | `ValueError`. |
+| No size up to Large holds the task and `size` is not set | `ValueError`: pass `--ek size=big` or lower the task's resources. |
+| `docker compose build` or `docker compose up` fails | `RuntimeError` with the command's output. The sandbox is deleted. |
+
+Errors from the platform, such as a size or lifetime the Pro trial does not allow, come from Lizard SDK; see the [SDK reference](/sandboxes/sdk-reference).
+
+## Supported versions
+
+`lizard-sdk[harbor]` pins `harbor>=0.27.0` on Python 3.12 or later. The environment builds on Harbor's Docker Compose code, so a new Harbor version can break it. The environment is Python only.
+
+## See also
+
+- [OpenAI Agents SDK sandbox](/sandboxes/openai-agents-sdk): run a `SandboxAgent` in a Lizard sandbox.
+- [SDK reference](/sandboxes/sdk-reference): every sandbox call in Lizard SDK.
+- [Limits](/platform/limits) and [billing](/platform/billing): sizes, prices and plan limits.
+- [Package README](https://github.com/lizard-build/lizard-sdk/blob/main/packages/python/README.md#run-harbor-evals-terminal-bench) and [source](https://github.com/lizard-build/lizard-sdk/blob/main/packages/python/lizard/integrations/harbor.py).

@@ -1,0 +1,165 @@
+---
+title: "Desplegar una app de Java o Spring Boot"
+description: "Aloja una app de Java o Spring Boot en Lizard: lizardpack la compila con Maven o Gradle sobre Java 21, ejecuta el jar en Temurin y enruta el puerto 8080."
+---
+
+<span id="deploy-a-java-or-spring-boot-app" />
+
+# Desplegar una app de Java o Spring Boot
+
+Para desplegar una app de Java en Lizard (lizard.build), sube o haz push de un proyecto Maven o Gradle que compile un único jar ejecutable, como una app de Spring Boot. lizardpack lo compila con Java 21 usando `mvnw` o `gradlew` si el proyecto los tiene, y con Maven o Gradle si no. Ejecuta `java -jar app.jar` en el puerto `8080`. Lizard pasa el puerto en `PORT`; Spring Boot lo lee con una línea de configuración.
+
+**Estado de las pruebas:** compilamos la app de ejemplo de Spring Boot 4.2.1 de abajo con lizardpack y Docker, los mismos pasos que ejecuta el sistema de compilación de Lizard, como proyecto Maven y como proyecto Gradle, cada uno con y sin su wrapper, y la solicitamos el 2026-12-19. Todavía no la hemos desplegado en Lizard con esta guía.
+
+<span id="before-you-start" />
+
+## Antes de empezar
+
+- Un JDK en tu equipo para probar la app. lizardpack compila y ejecuta con Java 21, así que usa como objetivo Java 21 o una versión anterior.
+- Lizard CLI, con la sesión iniciada mediante `lizard login`, en Pro o en la prueba de Pro de 7 días (se requiere tarjeta). Consulta los [precios](https://lizard.build/pricing).
+
+<span id="a-minimal-spring-boot-app" />
+
+## Una app mínima de Spring Boot
+
+Crea un proyecto Maven con Spring Web desde [Spring Initializr](https://start.spring.io):
+
+```bash
+curl -fsSL -o demo.zip "https://start.spring.io/starter.zip?type=maven-project&javaVersion=21&groupId=com.example&artifactId=demo&packageName=com.example.demo&dependencies=web"
+unzip demo.zip -d demo && cd demo
+```
+
+Para Gradle, usa `type=gradle-project`. Reemplaza `src/main/java/com/example/demo/DemoApplication.java`:
+
+```java
+package com.example.demo;
+
+import org.springframework.boot.SpringApplication;
+import org.springframework.boot.autoconfigure.SpringBootApplication;
+import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.RestController;
+
+@SpringBootApplication
+@RestController
+public class DemoApplication {
+
+	public static void main(String[] args) {
+		SpringApplication.run(DemoApplication.class, args);
+	}
+
+	@GetMapping("/")
+	public String hello() {
+		return "Hello from Spring Boot on Lizard\n";
+	}
+}
+```
+
+Añade esta línea a `src/main/resources/application.properties` para que la app escuche en `PORT` y, si no existe, use `8080`:
+
+```text
+server.port=${PORT:8080}
+```
+
+Pruébala localmente:
+
+```bash
+./mvnw spring-boot:run
+curl http://localhost:8080/
+```
+
+<span id="what-lizardpack-builds" />
+
+## Qué compila lizardpack
+
+| Paso | Qué ocurre |
+|---|---|
+| Detección | `pom.xml`, `build.gradle`, `build.gradle.kts`, `mvnw` o `gradlew` en la raíz. lizardpack comprueba antes Hugo, Go, Node.js, Python, Rust, Ruby y PHP, así que un `package.json` o un archivo `.py` en la raíz tiene prioridad. Si un proyecto tiene ambos, Maven tiene prioridad. |
+| Versión de Java | Siempre `21`. lizardpack no lee la versión de `pom.xml` ni de `build.gradle`. |
+| Maven | Con `mvnw`: `chmod +x mvnw && ./mvnw package -q -DskipTests` sobre `eclipse-temurin:21-jdk-alpine`. Sin él: `mvn package -q -DskipTests` sobre `maven:3-eclipse-temurin-21-alpine`. |
+| Gradle | Con `gradlew`: `./gradlew build -x test` sobre `eclipse-temurin:21-jdk-alpine`. Sin él: `gradle build -x test` sobre `gradle:jdk21-alpine`, con la versión más reciente de Gradle. |
+| Ejecución | `eclipse-temurin:21-jre-alpine`. lizardpack copia el jar de `target/` o `build/libs/` a `/app/app.jar`. |
+| Inicio y puerto | `java -jar app.jar` en el puerto `8080` |
+
+Las pruebas no se ejecutan durante la compilación. El Dockerfile generado para el ejemplo de Maven, desplegado con `--port 8080`:
+
+```dockerfile
+FROM eclipse-temurin:21-jdk-alpine AS build
+WORKDIR /app
+COPY pom.xml ./
+RUN mvn dependency:go-offline -q 2>/dev/null || true
+COPY . .
+RUN chmod +x mvnw && ./mvnw package -q -DskipTests
+
+FROM eclipse-temurin:21-jre-alpine
+WORKDIR /app
+COPY --from=build /app/target/*.jar app.jar
+ENV PORT=8080
+EXPOSE 8080
+CMD ["java", "-jar", "app.jar"]
+```
+
+<span id="deploy" />
+
+## Desplegar
+
+Desde la raíz del proyecto:
+
+```bash
+lizard init --name java-app
+lizard add --service api
+lizard up --service api --port 8080
+```
+
+Pasa `--port 8080`: sin él, un servicio nuevo recibe el puerto `3000`. `lizard up` sube la carpeta, la compila en las máquinas de compilación de Lizard e imprime la URL. No necesitas un JDK en la máquina que ejecuta el comando. Dentro de un repositorio git omite lo que aparece en `.gitignore`. Fuera de git omite `build` pero no `target`, así que añade `target` a un archivo `.lizardignore`. Consulta [desplegar desde código local](/deploy/upload#what-gets-uploaded).
+
+Para usar git push to deploy, [conecta un repositorio de GitHub](/deploy/github) con `lizard add -r your-org/your-app -n api` y luego comprueba que `lizard port --service api` imprime `8080`.
+
+<span id="variables-and-databases" />
+
+## Variables y bases de datos
+
+Spring Boot lee las variables del servicio como propiedades: `SPRING_PROFILES_ACTIVE=prod` define `spring.profiles.active`. Para [Managed Postgres](/addons/postgres), añade el driver `org.postgresql:postgresql` y Spring Data JPA o JDBC, y luego pasa las partes de la base de datos con [referencias](/variables/references):
+
+```bash
+lizard add postgres
+lizard secrets set \
+  SPRING_DATASOURCE_URL='jdbc:postgresql://${{postgres.LIZARD_PRIVATE_DOMAIN}}:5432/postgres' \
+  SPRING_DATASOURCE_USERNAME=postgres \
+  SPRING_DATASOURCE_PASSWORD='${{postgres.PGPASSWORD}}' \
+  --service api
+```
+
+JDBC no acepta la forma `postgresql://user:password@host` de `DATABASE_PRIVATE_URL`, así que la URL, el usuario y la contraseña se pasan por separado. Un cambio de variable reinicia el servicio sin volver a compilar.
+
+<span id="check-that-it-works" />
+
+## Comprobar que funciona
+
+```bash
+lizard logs --build --service api
+lizard logs --service api --tail 100
+lizard ps
+```
+
+El log de ejecución muestra `Tomcat started on port 8080`. Solicita `/` en la URL que imprimió `lizard up`.
+
+<span id="common-problems" />
+
+## Problemas comunes
+
+| Síntoma | Solución |
+|---|---|
+| `./gradlew: Permission denied`, o la compilación se detiene con el código de salida 126 | `gradlew` no es ejecutable en tu código fuente. Ejecuta `git update-index --chmod=+x gradlew`, haz commit y vuelve a desplegar. |
+| `release version 25 not supported`, o Gradle no encuentra una toolchain de Java 25 | lizardpack compila con Java 21. Pon `java.version` o la toolchain de Gradle en `21`, o despliega con un [Dockerfile](/deploy/dockerfile). |
+| `no main manifest attribute, in app.jar` | El jar es un jar de biblioteca simple. Usa el plugin de Spring Boot o compila un jar con un `Main-Class`. |
+| El despliegue nunca alcanza el estado healthy | La app no escucha en `8080`. Añade `server.port=${PORT:8080}` y comprueba `lizard port --service api`. Consulta [el servicio nunca alcanza el estado healthy](/deploy/troubleshooting/service-never-healthy). |
+| La compilación toma el frontend en su lugar | Un `package.json` en la raíz hace que lizardpack compile una app de Node.js. Mueve el frontend a una carpeta o añade un Dockerfile. |
+
+<span id="related" />
+
+## Relacionado
+
+- [Guías de frameworks](/framework-guides)
+- [Versiones del entorno de ejecución](/deploy/runtime-versions#fixed-versions)
+- [Pipeline de compilación](/concepts/build-pipeline)
+- [Managed Postgres](/addons/postgres)

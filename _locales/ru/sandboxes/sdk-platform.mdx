@@ -1,0 +1,407 @@
+---
+title: "API платформы в Lizard SDK"
+description: "Управляйте проектами, сервисами, Managed Postgres, Managed Redis, секретами, доменами, API-ключами и оплатой из TypeScript или Python с помощью клиента Lizard."
+---
+
+<span id="sdk-platform-apis" />
+
+# SDK: API платформы
+
+Клиент `Lizard` в Lizard SDK даёт вашему коду доступ ко всему остальному в Lizard: рабочим пространствам, проектам, сервисам, аддонам, секретам, доменам, API-ключам, метрикам и оплате. Каждая часть находится в своём пространстве имён на клиенте, например `lizard.services` или `lizard.addons`. Вызовы для sandbox описаны в [справочнике SDK](/sandboxes/sdk-reference).
+
+<span id="the-lizard-client" />
+
+## Клиент Lizard
+
+```ts
+import { Lizard } from '@lizard-build/sdk';
+
+const lizard = new Lizard({ project: 'my-project' });
+const projects = await lizard.projects.list();
+```
+
+```python
+from lizard import Lizard
+
+lizard = Lizard(project="my-project")
+projects = lizard.projects.list()
+```
+
+| TypeScript | Python | Что задаёт |
+|---|---|---|
+| `project` | `project` | ID, slug или имя проекта. Он нужен только для `create`, `projectId()` (в Python: `project_id()`) и `volumes`; пространства имён принимают ID в каждом вызове. |
+| `apiKey` | `api_key` | Ключ, который нужно отправлять. |
+| `apiUrl` | `api_url` | Адрес API. |
+
+Конструктору TypeScript нужен объект, поэтому пишите `new Lizard({})`, если не передаёте параметров.
+
+Клиент ищет ключ в таком порядке:
+
+1. `apiKey` (в Python: `api_key`).
+2. Переменная окружения `LIZARD_API_KEY`.
+3. Вход, который [`lizard login`](/cli/login) сохранил в `~/.lizard/config.json`, или в `$LIZARD_HOME/.lizard/config.json`, если задан `LIZARD_HOME`.
+
+Если нет ни одного из них, конструктор выбрасывает ошибку (в Python: `ValueError`). Клиент отправляет API-ключ в заголовке `X-API-Key`, а токен сессии CLI — как `Authorization: Bearer`. URL API берётся из `apiUrl` (в Python: `api_url`), затем из `LIZARD_API_URL`, затем используется `https://lizard.build`.
+
+`lizard.create()`, `lizard.connect()` и `lizard.list()` вызывают методы `Sandbox` с ключом клиента. Статические вызовы, такие как `Sandbox.create`, не используют ключ клиента: они снова ищут ключ в том же порядке, поэтому передавайте им `apiKey` (в Python: `api_key`) или вызывайте их через клиент.
+
+<span id="volumes" />
+
+## Тома
+
+`lizard.volumes` содержит тома [Persistent Volumes](/sandboxes/volumes) проекта клиента. Вызовы совпадают со статическими методами `Volume`, только без аргумента проекта.
+
+| TypeScript | Python | Что делает |
+|---|---|---|
+| `volumes.create(name, { sizeGb, region })` | `volumes.create(name, size_gb=5, region=None)` | Создать том; по умолчанию 5 GB. Если имя занято, выбрасывается `ConflictError`. |
+| `volumes.getOrCreate(name, { sizeGb })` | `volumes.get_or_create(name, size_gb=5)` | Вернуть том с этим именем или создать его. Существующий том сохраняет свой размер. |
+| `volumes.get(nameOrId)` | `volumes.get(name_or_id)` | Получить один том. |
+| `volumes.list()` | `volumes.list()` | Получить список томов проекта. |
+| `volumes.resize(nameOrId, sizeGb)` | `volumes.resize(name_or_id, size_gb)` | Изменить размер тома. |
+| `volumes.delete(nameOrId)` | `volumes.delete(name_or_id)` | Удалить том. |
+
+```ts
+await lizard.volumes.getOrCreate('scratch', { sizeGb: 10 });
+const sandbox = await lizard.create('base', { volumeName: 'scratch' });
+```
+
+```python
+lizard.volumes.get_or_create("scratch", size_gb=10)
+sandbox = lizard.create("base", volume_name="scratch")
+```
+
+## whoami
+
+`whoami()` возвращает аккаунт, которому принадлежит ключ, как [`lizard whoami`](/cli/whoami). Ключ без области действия или вход через CLI получает аккаунт: `id`, `username`, `email`, `avatarUrl` и другие поля. Ключ с ограниченной областью никогда не узнаёт, чей это аккаунт: он получает только `scoped: true` и `scopes` — список проектов и рабочих пространств, к которым у него есть доступ, у каждого из которых есть `type`, `id` и `name`. Вызов в TypeScript возвращает объект `Account`, вызов в Python — `dict`.
+
+```ts
+const me = await lizard.whoami();
+console.log(me.scoped ? me.scopes : me.username);
+```
+
+```python
+me = lizard.whoami()
+print(me["scopes"] if me.get("scoped") else me["username"])
+```
+
+<span id="workspaces-and-api-keys" />
+
+## Рабочие пространства и API-ключи
+
+Рабочее пространство содержит проекты; проект содержит сервисы, аддоны, sandbox и тома. Чтобы отделить одного из ваших пользователей от остальных, дайте ему рабочее пространство и ключ, ограниченный этим пространством. Выполняйте это на своём сервере с ключом без области действия:
+
+```ts
+const workspace = await lizard.workspaces.create({ name: 'user-42' });
+const project = await lizard.projects.create({ workspaceId: workspace.id, name: 'default' });
+const key = await lizard.apiKeys.create({ name: 'user-42', workspaces: [workspace.id] });
+// key.key is the full key. The API returns it only here: store it now.
+```
+
+```python
+workspace = lizard.workspaces.create(name="user-42")
+project = lizard.projects.create(workspace_id=workspace.id, name="default")
+key = lizard.api_keys.create(name="user-42", workspaces=[workspace.id])
+# key.key is the full key. The API returns it only here: store it now.
+```
+
+Ключ без области действия имеет доступ ко всему, что доступно аккаунту. Ключ с ограниченной областью не может создать ключ с большим доступом, не может создать рабочее пространство (HTTP 403, `code` `ACCOUNT_SCOPE_REQUIRED`) и создаёт проекты только в рабочем пространстве из своей области (в других — HTTP 403, `PROJECT_OUT_OF_SCOPE`). Оплата остаётся за аккаунтом, которому принадлежит рабочее пространство.
+
+| TypeScript | Python | Что делает |
+|---|---|---|
+| `workspaces.list()` | `workspaces.list()` | Получить список рабочих пространств, которые видит ключ. |
+| `workspaces.find(nameOrSlugOrId)` | `workspaces.find(name_or_slug_or_id)` | Найти одно по точному ID, slug или имени; `null` (в Python: `None`), если такого нет. |
+| `workspaces.create({ name })` | `workspaces.create(name=...)` | Создать рабочее пространство; вы становитесь его владельцем. Нужен ключ без области действия. |
+| `workspaces.pause(id)` / `workspaces.resume(id)` | `workspaces.pause(id)` / `workspaces.resume(id)` | Поставить на паузу или возобновить все приложения и управляемые базы данных в рабочем пространстве. Только для владельца. |
+| `workspaces.getLimits(id)` | `workspaces.get_limits(id)` | Лимиты рабочего пространства и то, сколько оно использует сейчас. TypeScript возвращает `{ limits, usage }`; Python возвращает один объект с обоими. |
+| `workspaces.setLimits(id, { maxRunningSandboxes, maxCpuVcpus, maxMemoryMb, maxDiskGb })` | `workspaces.set_limits(id, max_running_sandboxes=..., ...)` | Ограничить, сколько рабочее пространство запускает одновременно. Поле, которое вы не передали, не меняется; `null` (в Python: `None`) снимает ограничение. Только для владельца, с ключом без области действия. |
+| `workspaces.delete(id, { force })` | `workspaces.delete(id, force=False)` | Удалить пустое рабочее пространство. `force` также удаляет его приложения, аддоны и проекты, но не sandbox, тома и снимки: сначала удалите их. |
+| `apiKeys.list()` | `api_keys.list()` | Получить список ключей с коротким превью вместо полного ключа. |
+| `apiKeys.create({ name, workspaces, projects })` | `api_keys.create(name=..., workspaces=..., projects=...)` | Создать ключ. Не передавайте `workspaces` и `projects`, чтобы получить ключ без области действия. |
+| `apiKeys.delete(id)` | `api_keys.delete(id)` | Отозвать ключ. Он сразу перестаёт работать. |
+
+Сверх `maxRunningSandboxes` создание, fork или возобновление sandbox в рабочем пространстве завершается ошибкой HTTP 429 с `WORKSPACE_SANDBOX_LIMIT`. `maxCpuVcpus` и `maxMemoryMb` учитывают то, что используют его приложения и базы данных: когда любое из этих значений достигнуто или превышено, деплои, перезапуски, масштабирование вверх, возобновления и новые базы данных в нём завершаются ошибкой HTTP 429 с `WORKSPACE_USAGE_LIMIT`. `maxDiskGb` учитывает данные в его базах данных и томах: когда значение достигнуто или превышено, новые тома, увеличение томов и новые базы данных завершаются такой же ошибкой. Уже работающие сервисы продолжают работать. Чтобы создавать ключи из терминала, см. [`lizard keys`](/cli/keys).
+
+<span id="projects" />
+
+## Проекты
+
+| TypeScript | Python | Что делает |
+|---|---|---|
+| `projects.list({ workspaceId })` | `projects.list(workspace_id=None)` | Получить список проектов, доступных ключу. |
+| `projects.get(id)` | `projects.get(id)` | Получить один проект. |
+| `projects.create({ workspaceId, name })` | `projects.create(workspace_id=..., name=...)` | Создать проект. |
+| `projects.update(id, { name })` | `projects.update(id, name=...)` | Переименовать проект. |
+| `projects.delete(id)` | `projects.delete(id)` | Удалить проект. |
+| `projects.pause(id)` / `projects.resume(id)` | `projects.pause(id)` / `projects.resume(id)` | Поставить на паузу или возобновить все приложения и управляемые базы данных. Каждое сохраняет свой URL, хост, пароль, настройки и тома. Возвращает `done` и `skipped`, с причиной для каждого пропуска. |
+| `projects.services(id)` | `projects.services(id)` | Получить список приложений и аддонов проекта. |
+| `projects.apply(id, config)` | `projects.apply(id, config)` | Изменить сервисы, аддоны и секреты одним вызовом. Передайте `revision`, чтобы отклонить изменение, если кто-то изменил конфигурацию после этой ревизии. |
+| `projects.logs(id, { service, level, limit, since, until })` | `projects.logs(id, service=..., ...)` | Прочитать последние логи. |
+| `projects.streamLogs(id)` | `projects.stream_logs(id)` | Следить за логами по мере их появления. |
+| `projects.volumeLimits(id)` | `projects.volume_limits(id)` | Ограничения размера и цена для новых томов. |
+
+<span id="services" />
+
+## Сервисы
+
+| TypeScript | Python | Что делает |
+|---|---|---|
+| `services.list({ projectId })` | `services.list(project_id=...)` | Получить список сервисов проекта. |
+| `services.get(id)` | `services.get(id)` | Получить один сервис со `status` и `deployStatus`. |
+| `services.deploy({ projectId, name, repoUrl, branch, ... })` | `services.deploy(project_id=..., name=..., repo_url=..., ...)` | Создать сервис из репозитория GitHub и развернуть его. Если имя уже используется в проекте, этот сервис развёртывается заново. Возвращает `DeployHandle`. |
+| `services.upload({ projectId, name, source })` | `services.upload(project_id=..., name=..., source=...)` | Развернуть `.tar.gz` с вашим кодом. Передайте `serviceId` (в Python: `service_id`) вместо `name`, чтобы развернуть в существующий сервис. Возвращает `DeployHandle`. |
+| `services.redeploy(id)` | `services.redeploy(id)` | Собрать заново из текущего исходного кода. Возвращает `DeployHandle`. |
+| `services.restart(id)` | `services.restart(id)` | Перезапустить без сборки. |
+| `services.update(id, opts)` | `services.update(id, opts)` | Изменить настройки, например `startCommand` или `branch`. Выбрасывает `ConflictError`, если конфигурация изменилась во время вызова. |
+| `services.scale(id, { replicas, cpuMillis, memoryMi })` | `services.scale(id, replicas=..., cpu_millis=..., memory_mi=...)` | Задать реплики, CPU и память. |
+| `services.pause(id)` / `services.resume(id)` | `services.pause(id)` / `services.resume(id)` | Масштабировать до 0 и обратно. Сервис на паузе сохраняет свой URL, настройки, секреты и тома. |
+| `services.getSleep(id)` / `services.setSleep(id, { enabled, idleMinutes })` | `services.get_sleep(id)` / `services.set_sleep(id, enabled=..., idle_minutes=...)` | Позволить сервису [засыпать при простое](/cli/sleep) и просыпаться при следующем запросе. `idleMinutes` — от 5 до 1440. |
+| `services.exec(id, cmd)` | `services.exec_(id, cmd)` | Выполнить команду в сервисе; возвращает `stdout`, `stderr` и `exitCode`. |
+| `services.logs(id, { limit, since })` | `services.logs(id, limit=200, since=None)` | Прочитать последние строки логов; не больше 1000. |
+| `services.streamLogs(id)` / `services.buildLogs(buildId)` | `services.stream_logs(id)` / `services.build_logs(build_id)` | Следить за логами рантайма или сборки. |
+| `services.delete(id)` | `services.delete(id)` | Удалить сервис. |
+
+`deploy`, `upload` и `redeploy` возвращают ответ, как только начинается сборка. `DeployHandle`, который они возвращают, отслеживает её:
+
+- `serviceId` (в Python: `service_id`): ID сервиса.
+- `logs()`: выдаёт строки лога сборки, пока сборка не закончится.
+- `wait({ timeoutMs, pollMs })` (в Python: `wait(timeout_ms=..., poll_ms=...)`): проверяет каждые 3 секунды, по умолчанию до 10 минут, пока сервис не заработает. Возвращает `{ url, status }`, где `url` — адрес сервиса `https://` или `null` (в Python: `None`). Выбрасывает `LizardError`, если сборка не удалась или сервис упал, и `TimeoutError`, если время вышло.
+
+Передайте `waitForDeploy: true` (в Python: `wait_for_deploy=True`) в `deploy`, чтобы он дождался деплоя перед возвратом. Для приватного репозитория нужен доступ через [GitHub](/deploy/github#private-repositories).
+
+```ts
+const deploy = await lizard.services.deploy({
+  projectId: project.id,
+  name: 'api',
+  repoUrl: 'https://github.com/acme/api',
+  branch: 'main',
+});
+for await (const line of deploy.logs()) console.log(line);
+const { url } = await deploy.wait();
+console.log('Live at', url);
+```
+
+```python
+deploy = lizard.services.deploy(
+    project_id=project.id,
+    name="api",
+    repo_url="https://github.com/acme/api",
+    branch="main",
+)
+for line in deploy.logs():
+    print(line)
+result = deploy.wait()
+print("Live at", result["url"])
+```
+
+<span id="addons-and-secrets" />
+
+## Аддоны и секреты
+
+`addons.create` принимает `type`: `'postgres'` для Managed Postgres, `'redis'` для Managed Redis или `'s3'` для Managed Object Storage. Переменные каждого из них описаны в разделе [Managed Addons](/addons).
+
+| TypeScript | Python | Что делает |
+|---|---|---|
+| `addons.list({ projectId })` | `addons.list(project_id=...)` | Получить список аддонов проекта. |
+| `addons.get(projectId, addonId)` | `addons.get(project_id, addon_id)` | Получить один аддон. |
+| `addons.create({ projectId, type, name, version, region, vcpu, memoryMb, storageGb })` | `addons.create(project_id=..., type=..., name=..., version=..., region=..., cpu_millis=..., memory_mi=..., storage_mi=...)` | Создать аддон. Первый аддон своего типа получает тип в качестве имени. |
+| `addons.resize(projectId, addonId, { vcpu, memoryMb, storageGb })` | `addons.resize(project_id, addon_id, cpu_millis=..., memory_mi=..., storage_mi=...)` | Изменить CPU, память или диск. В Python `cpu_millis` должен быть кратен 1000. |
+| `addons.rename(projectId, addonId, name)` | `addons.rename(project_id, addon_id, name)` | Переименовать аддон. Ссылки на старое имя перестают работать. |
+| `addons.secrets(projectId, addonId)` | `addons.secrets(project_id, addon_id)` | Получить список переменных аддона, например `DATABASE_URL`. |
+| `addons.redeploy(projectId, addonId)` | `addons.redeploy(project_id, addon_id)` | Перезапустить аддон. |
+| `addons.pause` / `addons.resume` | `addons.pause` / `addons.resume` | Поставить на паузу или возобновить Managed Postgres или Managed Redis. Аддон сохраняет хост, порт, пароль и данные. |
+| `addons.getSleep` / `addons.setSleep` | `addons.get_sleep` / `addons.set_sleep` | Позволить Managed Postgres или Managed Redis засыпать при простое. |
+| `addons.logs(projectId, addonId)` | `addons.logs(project_id, addon_id)` | Прочитать логи аддона. |
+| `addons.delete(projectId, addonId)` | `addons.delete(project_id, addon_id)` | Удалить аддон. |
+| `secrets.list(projectId, { serviceId })` | `secrets.list(project_id, service_id=None)` | Получить список общих секретов проекта или секретов одного сервиса. |
+| `secrets.set(projectId, { key, value, serviceId })` | `secrets.set(project_id, {"KEY": "value"}, service_id=None)` | Задать один или несколько секретов. Без сервиса секрет общий для всех сервисов проекта. TypeScript также принимает массив. |
+| `secrets.delete(projectId, { key, serviceId })` | `secrets.delete(project_id, key, service_id=None)` | Удалить секрет. |
+| `secrets.refs(projectId, serviceId?)` | `secrets.refs(project_id, service_id=None)` | Получить список [ссылок](/variables/references), которые можно использовать. |
+
+Lizard применяет новые секреты к работающим сервисам. Чтобы направить сервис на аддон, используйте ссылку, например `${{postgres.DATABASE_URL}}`:
+
+```ts
+const pg = await lizard.addons.create({ projectId: project.id, type: 'postgres' });
+await lizard.secrets.set(project.id, {
+  serviceId: deploy.serviceId,
+  key: 'DATABASE_URL',
+  value: '${{' + pg.name + '.DATABASE_URL}}',
+});
+```
+
+```python
+pg = lizard.addons.create(project_id=project.id, type="postgres")
+lizard.secrets.set(
+    project.id,
+    {"DATABASE_URL": "${{" + pg.name + ".DATABASE_URL}}"},
+    service_id=deploy.service_id,
+)
+```
+
+<span id="domains-and-storage" />
+
+## Домены и хранилище
+
+| TypeScript | Python | Что делает |
+|---|---|---|
+| `domains.list(serviceId)` | `domains.list(service_id)` | Получить список доменов сервиса с `verified` для каждого. |
+| `domains.info(serviceId)` | `domains.info(service_id)` | Полное состояние доменов: работающие домены, ожидающие и цель CNAME. |
+| `domains.add(serviceId, domain)` | `domains.add(service_id, domain)` | Добавить свой домен. Возвращает DNS-записи, которые нужно создать. |
+| `domains.verify(serviceId, domain)` | `domains.verify(service_id, domain)` | Проверить DNS и включить домен. |
+| `domains.generate(serviceId)` | `domains.generate(service_id)` | Выдать сервису адрес `onlizard.com`. |
+| `domains.delete(serviceId, hostname)` | `domains.delete(service_id, hostname)` | Удалить домен. |
+| `storage.list(projectId, addonId, { bucket, prefix })` | `storage.list(project_id, addon_id, bucket="default", prefix=None)` | Получить список объектов в бакете Managed Object Storage. |
+| `storage.upload(projectId, addonId, { key, source, bucket, contentType })` | `storage.upload(project_id, addon_id, key=..., source=..., bucket="default", content_type=...)` | Загрузить объект. Возвращает `key`, `etag`, `size` и `url`. |
+
+<span id="metrics-and-regions" />
+
+## Метрики и регионы
+
+`range` принимает `'1h'` (по умолчанию), `'6h'`, `'24h'`, `'7d'`, `'14d'` или `'30d'`.
+
+| TypeScript | Python | Что делает |
+|---|---|---|
+| `metrics.cpu(id, range)`, `memory`, `network`, `disk` | `metrics.cpu(id, range="1h")`, `memory`, `network`, `disk` | Один ряд для сервиса в виде точек с `t` и `value`. |
+| `metrics.all(id, range)` | `metrics.all(id, range="1h")` | Все ряды для сервиса сразу. |
+| `metrics.service(id, range)` | `metrics.service(id, range="1h")` | Необработанные метрики сервиса. |
+| `metrics.addon(projectId, addonId, range)` | `metrics.addon(project_id, addon_id, range="1h")` | Необработанные метрики аддона. |
+| `metrics.project(id, { range, live })` | `metrics.project(id, range="1h", live=False)` | Метрики всего проекта. |
+| `metrics.cost(projectId, range)` | `metrics.cost(project_id, range="30d")` | Стоимость проекта в USD за период или `null` (в Python: `None`). |
+| `regions.list()` | `regions.list()` | Получить список регионов с `available` для каждого. Эти ID принимает `region`. |
+
+<span id="billing" />
+
+## Оплата
+
+Lizard Pro стоит $19 в месяц и включает использование на $19; использование сверх этого оплачивается по модели pay as you go. Тарифы, пробный период и ставки описаны в разделе [оплата](/platform/billing). Вызовам оплаты нужен ключ без области действия, кроме `subscription` с ID рабочего пространства: ключ с ограниченной областью получает HTTP 403 с `ACCOUNT_SCOPE_REQUIRED`.
+
+| TypeScript | Python | Что делает |
+|---|---|---|
+| `billing.subscription({ workspaceId })` | `billing.subscription(workspace_id=None)` | Тариф, его `tier`, пробный период, включённое использование и перерасход за этот месяц (`period`), следующее списание и неоплаченный счёт, если он есть. С ID рабочего пространства — тариф владельца рабочего пространства, без полей карты и счёта. |
+| `billing.startCheckout({ returnUrl, tier })` | `billing.start_checkout(return_url=None, tier=None)` | Открыть Stripe Checkout и вернуть его `url`: пробный период, если он доступен аккаунту, иначе сразу Pro. `tier` `'pro_99'`, `'pro_199'` или `'pro_499'` (Pro 5x, Pro 10x, Pro 25x) не имеет пробного периода, и списание происходит сегодня. |
+| `billing.changeTier(tier)` | `billing.change_tier(tier)` | Перевести платный тариф на `'pro'`, `'pro_99'`, `'pro_199'` или `'pro_499'`. Не во время пробного периода (HTTP 409, `TRIAL_ACTIVE`). |
+| `billing.startProNow()` | `billing.start_pro_now()` | Завершить пробный период, списать $19 и начать первый оплаченный месяц. |
+| `billing.cancel()` | `billing.cancel()` | Отменить в конце месяца или пробного периода. Возвращает `cancelAt` (в Python: `cancel_at`) — время окончания Pro в миллисекундах. |
+| `billing.resume()` | `billing.resume()` | Отменить отмену. |
+| `billing.redeemPromo(code)` | `billing.redeem_promo(code)` | Применить промокод до первого платежа. |
+| `billing.paymentMethods()` | `billing.payment_methods()` | Получить список сохранённых карт. Добавить карту можно в Checkout или на странице «Биллинг». |
+| `billing.removePaymentMethod(id)` | `billing.remove_payment_method(id)` | Удалить сохранённую карту. |
+
+Повышение тарифа начинает новый месяц в тот же день по полной цене нового тарифа, за вычетом неиспользованного включённого использования старого месяца и плюс ещё не выставленный перерасход за него. Новые лимиты действуют после оплаты этого списания; `changeTier` возвращает `status` `'upgraded'`. Если банк требует подтверждения, `status` равен `'requires_action'`, а `invoiceUrl` (в Python: `invoice_url`) — страница, которую нужно открыть. Понижение тарифа начинается с вашей следующей даты продления: `status` равен `'scheduled'`. Checkout и счета — это веб-страницы, которые человек проходит в браузере. SDK никогда не повторяет платёж, поэтому вызывайте эти методы, только когда об этом просит владелец аккаунта.
+
+```ts
+const sub = await lizard.billing.subscription();
+if (sub.plan === 'none' && sub.trial.eligible) {
+  const { url } = await lizard.billing.startCheckout();
+  console.log('Start the trial:', url);
+} else if (sub.period) {
+  console.log(`${sub.period.usedCents} of ${sub.period.includedCents} cents used`);
+}
+```
+
+```python
+sub = lizard.billing.subscription()
+if sub.plan == "none" and sub.trial.eligible:
+    print("Start the trial:", lizard.billing.start_checkout().url)
+elif sub.period:
+    print(f"{sub.period.used_cents} of {sub.period.included_cents} cents used")
+```
+
+<span id="github-and-github-actions-runners" />
+
+## GitHub и раннеры GitHub Actions
+
+| TypeScript | Python | Что делает |
+|---|---|---|
+| `github.status()` | `github.status()` | Подключён ли GitHub к аккаунту. |
+| `github.installUrl()` | `github.install_url()` | Страница, которая устанавливает GitHub-приложение Lizard. Откройте её в браузере. |
+| `github.checkout(serviceId, branch)` | `github.checkout(service_id, branch)` | Переключить сервис на другую ветку и развернуть его заново. Возвращает `DeployHandle`. |
+| `githubActions.capacity()` | `github_actions.capacity()` | Для каждого размера раннера: его метка `runs-on`, ваши выполняемые и ожидающие задания и `available` — сколько ещё заданий запустилось бы сейчас. Используйте это, чтобы выбрать метку до того, как GitHub отправит задание. |
+
+`capacity()` нужен ключ без области действия. Он доступен пока не на всех аккаунтах: остальные аккаунты получают HTTP 404.
+
+<span id="raw-http" />
+
+## Прямые HTTP-запросы
+
+`lizard.platform` отправляет запросы по любому пути API с ключом и URL клиента — для эндпоинтов, для которых в SDK нет обёрток. У него есть `get`, `post`, `put`, `patch` и `delete`; он принимает путь и тело и выбрасывает те же ошибки, что и пространства имён. Пути для sandbox перечислены в разделе [HTTP API](/sandboxes/sdk-reference#http-api).
+
+```ts
+const usage = await lizard.platform.get(`/api/billing/summary?workspaceId=${workspace.id}&range=7d`);
+```
+
+```python
+usage = lizard.platform.get(f"/api/billing/summary?workspaceId={workspace.id}&range=7d")
+```
+
+<span id="errors" />
+
+## Ошибки
+
+`ConfigApplyError` означает, что Lizard сохранил ваше изменение, но затем не смог с ним развернуть, перезапустить или обновить сервис. Его могут выбросить `projects.apply`, `services.update`, `services.scale`, `addons.resize`, `secrets.set`, `secrets.delete` и `github.checkout`. Его `result` содержит ответ сервера: новую `revision`, изменённые `services` и `addons`, а также `sideEffectFailures` — что не удалось. Прочитайте `result` перед повторной попыткой, потому что изменение уже сохранено.
+
+```ts
+import { ConfigApplyError } from '@lizard-build/sdk';
+
+try {
+  await lizard.secrets.set(project.id, { key: 'LOG_LEVEL', value: 'info' });
+} catch (err) {
+  if (err instanceof ConfigApplyError) console.error(err.result);
+  else throw err;
+}
+```
+
+```python
+from lizard import ConfigApplyError
+
+try:
+    lizard.secrets.set(project.id, {"LOG_LEVEL": "info"})
+except ConfigApplyError as err:
+    print(err.result)
+```
+
+При любом другом сбое выбрасываются ошибки из [справочника SDK](/sandboxes/sdk-reference#errors), например `AuthenticationError` для HTTP 403, `PaymentRequiredError` для HTTP 402 и `LimitExceededError` для HTTP 429.
+
+<span id="run-the-cli-from-code" />
+
+## Запуск CLI из кода
+
+`LizardCLI` запускает бинарный файл `lizard` из [Lizard CLI](/cli), который должен быть в `PATH`. Он передаёт ваши аргументы без оболочки и добавляет перед ними `--json`. Он не добавляет `--yes` и не повторяет попытки.
+
+| TypeScript | Python | Что задаёт |
+|---|---|---|
+| `executable` | `executable` | Бинарный файл; по умолчанию `lizard`. |
+| `cwd` | `cwd` | Папка, в которой выполняется команда. |
+| `apiKey` | `api_key` | Ключ для входа, передаётся как `LIZARD_API_KEY` и `LIZARD_TOKEN`. Без него CLI использует собственный вход. |
+| `apiUrl` | `api_url` | Передаётся как `LIZARD_API_URL`. |
+| `timeoutMs` | `timeout_ms` | Сколько может выполняться команда; по умолчанию 600000 (10 минут). |
+
+`run(args)` принимает аргументы списком и необязательный `stdin`. Он возвращает `code` (код завершения), `stdout`, `stderr` и `events` — [JSON-вывод](/cli/json), разобранный в список. Ненулевой код завершения — это результат, который вы проверяете, а не ошибка.
+
+```ts
+import { LizardCLI } from '@lizard-build/sdk';
+
+const cli = new LizardCLI({ cwd: './my-app' });
+const result = await cli.run(['status']);
+if (result.code !== 0) throw new Error(result.stderr);
+console.log(result.events);
+```
+
+```python
+from lizard import LizardCLI
+
+cli = LizardCLI(cwd="./my-app")
+result = cli.run(["status"])
+if result.code != 0:
+    raise RuntimeError(result.stderr)
+print(result.events)
+```
+
+<span id="see-also" />
+
+## См. также
+
+- [Справочник SDK](/sandboxes/sdk-reference): все вызовы для sandbox в Lizard SDK.
+- [Persistent Volumes](/sandboxes/volumes): файлы, которые сохраняются после sandbox.
+- [Managed Addons](/addons): Managed Postgres, Managed Redis и Managed Object Storage.
+- [Оплата](/platform/billing): тарифы, пробный период и ставки за использование.
+- [`lizard keys`](/cli/keys): создание и отзыв API-ключей из терминала.

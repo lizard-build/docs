@@ -11,8 +11,10 @@ export default {
   networking: "ネットワーキング",
   addons: "Managed Addons",
   sandboxes: "Sandboxes",
+  ci: "GitHub Actions ランナー",
   observability: "オブザーバビリティ",
   cli: "CLI リファレンス",
   dashboard: "アプリ ダッシュボード",
   agents: "コーディングエージェント",
+  mcp: "Lizard MCP",
 };

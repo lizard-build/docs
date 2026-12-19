@@ -1,0 +1,220 @@
+---
+title: "Lizard MCP: подключение ChatGPT, Claude Code и других MCP-клиентов"
+description: "Размещённый сервер Lizard MCP: его URL, вход через OAuth и по API-ключу, настройка для Claude Code, ChatGPT, Cursor и Cline, правило подтверждения и доступные инструменты."
+---
+
+# Lizard MCP
+
+Lizard MCP — это размещённый MCP-сервер Lizard. Он позволяет ChatGPT, Claude Code, Cursor, Cline и другим MCP-клиентам запускать код в Sandboxes, развёртывать приложения, добавлять базы данных и управлять секретами, логами, доменами и томами в ваших рабочих пространствах. Он работает по Streamable HTTP по двум URL:
+
+| URL | Инструменты |
+|---|---|
+| `https://lizard.build/mcp` | Все инструменты; см. [Инструменты](#tools) |
+| `https://lizard.build/mcp/sandboxes` | Только Sandboxes, плюс чтение аккаунта, проектов, регионов, лимитов и оплаты; см. [Только Sandboxes](#sandboxes-only) |
+
+Каждый вызов выполняется с токеном того, кто его делает, и достаёт только до тех рабочих пространств и проектов, к которым у этого токена есть доступ. Инструменты, которые создают ресурсы, используют платные ресурсы, как CLI и дашборд.
+
+Чтобы агент работал через Lizard CLI, см. [Агенты для кодирования](/agents). Чтобы разместить собственный MCP-сервер на Lizard, см. [руководство по удалённому MCP](/guides/deploy-mcp-server).
+
+<span id="sign-in" />
+
+## Вход
+
+Каждый запрос передаёт токен в заголовке `Authorization: Bearer`. Токены бывают двух видов:
+
+- **OAuth.** Клиент с поддержкой OAuth авторизует вас при первом использовании. Ничего вставлять не нужно.
+- **API-ключ.** Клиент, который умеет только передавать заголовки, использует API-ключ `liz_`. Создайте его в **Settings → Account → API Keys** или командой [`lizard keys create <name>`](/cli/keys). Ключ с ограниченной областью действия достаёт только до своих проектов или рабочих пространств.
+
+Запрос без действительного токена получает `401` и заголовок `WWW-Authenticate`, который указывает на метаданные OAuth. Клиент OAuth читает его, чтобы узнать, где выполнить вход.
+
+<span id="oauth-sign-in" />
+
+### Вход через OAuth
+
+1. Клиент открывает Lizard в вашем браузере. Если вы не вошли в Lizard в этом браузере, Lizard сначала отправляет вас на вход через GitHub. Если ваш аккаунт входит через Google, сначала войдите на lizard.build.
+2. Страница согласия называет клиент и предлагает выбрать **Approve** или **Deny**. Завершите вход в течение 5 минут, иначе запрос истечёт.
+3. После одобрения клиент получает токен доступа и токен обновления.
+
+Для авторов клиентов:
+
+| Параметр | Значение |
+|---|---|
+| Метаданные сервера авторизации | `https://lizard.build/.well-known/oauth-authorization-server` |
+| Метаданные ресурса | `https://lizard.build/.well-known/oauth-protected-resource/mcp` и `…/oauth-protected-resource/mcp/sandboxes` |
+| Client ID | HTTPS URL документа метаданных client ID. Без client secret и без динамической регистрации клиента. |
+| PKCE | Обязателен, только `S256` |
+| Scope | `mcp` |
+| Код авторизации | Работает один раз, в течение 1 минуты |
+| Токен доступа | Действует 1 час |
+| Токен обновления | Действует 90 дней. Каждое обновление возвращает новый токен и аннулирует старый. Повторное использование старого аннулирует всю цепочку, и вам нужно войти снова. |
+
+<span id="connect-a-client" />
+
+## Подключение клиента
+
+### Claude Code
+
+```bash
+claude mcp add --transport http lizard https://lizard.build/mcp
+```
+
+Claude Code выполняет вход через OAuth при первом использовании. Чтобы использовать API-ключ:
+
+```bash
+claude mcp add --transport http lizard https://lizard.build/mcp \
+  --header "Authorization: Bearer liz_your_key"
+```
+
+### ChatGPT
+
+ChatGPT подключается по URL и сам выполняет вход через OAuth. Включите режим разработчика в **Settings → Security and login → Developer mode**, затем добавьте подключение на странице [ChatGPT Plugins](https://chatgpt.com/plugins) с URL `https://lizard.build/mcp`.
+
+<span id="cursor-and-other-clients-configured-by-json" />
+
+### Cursor и другие клиенты, настраиваемые через JSON
+
+```json
+{
+  "mcpServers": {
+    "lizard": {
+      "url": "https://lizard.build/mcp",
+      "headers": { "Authorization": "Bearer liz_your_key" }
+    }
+  }
+}
+```
+
+### Cline
+
+Используйте транспорт Cline `streamableHttp`. Откройте файл настроек Cline через **Configure MCP Servers** и добавьте эту запись в `mcpServers`, сохранив уже существующие записи:
+
+```json
+{
+  "mcpServers": {
+    "lizard": {
+      "type": "streamableHttp",
+      "url": "https://lizard.build/mcp",
+      "headers": { "Authorization": "Bearer liz_your_key" },
+      "disabled": false,
+      "autoApprove": [],
+      "timeout": 180
+    }
+  }
+}
+```
+
+Оставьте `autoApprove` пустым, чтобы Cline спрашивал перед каждым вызовом инструмента. Перезапустите Cline, затем попросите его вызвать `whoami`, чтобы проверить подключение.
+
+<span id="a-local-process-stdio" />
+
+### Локальный процесс (stdio)
+
+Для клиента, который запускает сервер как локальный процесс, запускайте его через `npx` (нужен Node.js):
+
+```json
+{
+  "mcpServers": {
+    "lizard": {
+      "command": "npx",
+      "args": [
+        "-y",
+        "--package=https://github.com/lizard-build/lizard-mcp/releases/download/v0.2.20/lizard-build-mcp-0.2.20.tgz",
+        "lizard-mcp"
+      ],
+      "env": { "LIZARD_TOKEN": "liz_your_key" }
+    }
+  }
+}
+```
+
+Локальный процесс не может выполнить OAuth, поэтому берёт ключ из `LIZARD_TOKEN` (или `LIZARD_API_KEY`) и действует от имени этого ключа, пока не завершится. У него те же инструменты, что и у `/mcp`. Без ключа он всё равно выводит список инструментов, но каждый вызов завершается ошибкой с просьбой передать ключ.
+
+<span id="check-the-connection" />
+
+### Проверка подключения
+
+```bash
+curl -sS -X POST https://lizard.build/mcp \
+  -H "Authorization: Bearer liz_your_key" \
+  -H "Content-Type: application/json" \
+  -H "Accept: application/json, text/event-stream" \
+  -d '{"jsonrpc":"2.0","id":1,"method":"tools/list"}'
+```
+
+Без токена тот же вызов возвращает `401`.
+
+<span id="sandboxes-only" />
+
+## Только Sandboxes
+
+`https://lizard.build/mcp/sandboxes` предоставляет 26 инструментов: инструменты sandbox и снимков из списка ниже, кроме `sandbox_set_idle_timeout` и инструментов расписаний, плюс `whoami`, `workspace_list`, `project_list`, `region_list`, `workspace_limits_get`, `billing_status` и `billing_summary`. Используйте его, когда ассистент должен только запускать код.
+
+Он не может менять рабочие пространства и проекты, работать с приложениями, аддонами, секретами, доменами, расписаниями и обращениями в поддержку, а клиент не может вызвать по имени инструмент вне этого списка. `sandbox_create` может подключить существующий том по имени или ID, но этот эндпоинт не может выводить список томов и создавать их. У него свои метаданные ресурса OAuth. Подключите его, как описано выше, указав `/mcp/sandboxes` вместо `/mcp`:
+
+```bash
+claude mcp add --transport http lizard-sandboxes https://lizard.build/mcp/sandboxes
+```
+
+<span id="confirm-before-changes" />
+
+## Подтверждение перед изменениями
+
+В MCP нет собственного запроса подтверждения, поэтому эти инструменты принимают аргумент `confirm`, который должен быть `true`; вызов без него завершается ошибкой. Lizard MCP не показывает диалог: `confirm: true` фиксирует, что вы одобрили действие. Ваш ассистент должен сначала спросить вас, а затем передать его.
+
+| Вид | Инструменты |
+|---|---|
+| Удаление | `project_delete`, `workspace_delete`, `service_delete`, `secrets_delete`, `domain_delete`, `volume_delete`, `sandbox_delete`, `sandbox_snapshot_delete` и `domain_dns_update` с `remove` |
+| Запуск кода или массовое изменение проекта | `sandbox_create`, `sandbox_exec`, `sandbox_write_file`, `sandbox_fork`, `sandbox_schedule`, `sandbox_schedule_run`, `sandbox_schedule_delete`, `sandbox_schedule_update`, если он меняет `command`, `prompt` или `agent`, и `config_apply` |
+| Показ учётных данных | `service_reveal`, `secrets_reveal`, `sandbox_reveal` |
+
+Каждый инструмент, который что-то меняет, задаёт `destructiveHint: true`, а каждый инструмент чтения — `readOnlyHint: true`, поэтому клиент может спрашивать перед каждым изменением. Три инструмента reveal ничего не меняют, но не помечены как только для чтения, поэтому клиенты спрашивают и перед ними. Остальные инструменты маскируют учётные данные, значения переменных окружения и фрагменты логов сборки.
+
+Если вызов `sandbox_exec` отменён, выходит за свой тайм-аут (по умолчанию 60 секунд, не больше 120) или завершается с неясным результатом, Lizard MCP удаляет весь sandbox вместе с файлами, чтобы остановить команду. Команда, которая завершилась с ненулевым кодом, оставляет sandbox как есть. Запускайте команды в sandbox, созданном для этой задачи.
+
+<span id="tools" />
+
+## Инструменты
+
+`tools/list` возвращает актуальный список. Имена инструментов пишутся в `snake_case`.
+
+| Группа | Инструменты | Что делают |
+|---|---|---|
+| Аккаунт и проекты | `whoami`, `workspace_list`, `workspace_create`, `workspace_delete`, `workspace_pause`, `workspace_resume`, `project_list`, `project_create`, `project_delete`, `project_pause`, `project_resume`, `region_list` | Показывают, кто вы; выводят список, создают, [ставят на паузу, возобновляют](/cli/pause) и удаляют рабочие пространства и проекты; выводят список регионов. `project_delete` хранит сервисы и базы данных в корзине 3 дня, но сразу удаляет sandbox проекта, их тома и снимки. |
+| Лимиты рабочего пространства и цены перепродажи | `workspace_limits_get`, `workspace_limits_set`, `workspace_resale_pricing_get`, `workspace_resale_pricing_set` | Читают и задают [лимиты](/platform/limits#workspace-limits) рабочего пространства и [цены перепродажи](/cli/workspace#lizard-workspace-resale-pricing-name-or-id), которые видят его ключи с ограниченной областью. Участники могут читать лимиты. Задавать их и использовать инструменты перепродажи может только владелец, и не с ключом с ограниченной областью. |
+| Статус оплаты | `billing_status`, `billing_summary` | Читают тариф, пробный период и ссылку на страницу «Биллинг», а также использование и расходы рабочего пространства. |
+| Приложения | `service_list`, `service_show`, `service_reveal`, `service_create`, `service_set`, `service_rename`, `service_delete`, `service_pause`, `service_resume`, `service_scale`, `service_get_port`, `service_set_port`, `service_sleep_status`, `service_sleep_set` | Создают сервис, пустой или из репозитория GitHub, меняют его настройки сборки и запуска, переименовывают, [масштабируют](/deploy/scaling), ставят на паузу, возобновляют или удаляют его, задают его порт и позволяют ему [засыпать при простое](/cli/sleep). |
+| Аддоны | `addon_create` | Добавляют в проект [Managed Postgres, Managed Redis или Managed Object Storage](/addons). |
+| Деплои | `deploy_redeploy`, `deploy_restart`, `deploy_events` | Пересобирают и заново развёртывают, перезапускают без сборки, читают историю деплоев и статус реплик. |
+| Шаблоны | `template_list`, `template_show`, `template_deploy` | Находят шаблоны приложений, читают нужные им переменные и развёртывают шаблон как новый проект. |
+| Конфигурация | `config_apply` | Применяют сервисы, аддоны и секреты к проекту одним вызовом, как [`lizard config apply`](/cli/config). |
+| Логи и метрики | `logs_tail`, `metrics_get` | Читают недавние [логи](/observability/logs) рантайма или сборки (снимок, а не живой поток) и [метрики](/observability/metrics) CPU, памяти и сети. |
+| Секреты | `secrets_list`, `secrets_reveal`, `secrets_set`, `secrets_delete`, `secrets_refs` | Выводят список, показывают, задают и удаляют [переменные и секреты](/variables) сервиса или всего проекта, а также выводят список ссылок `${{name.KEY}}`, доступных проекту. |
+| Домены | `domain_attach`, `domain_verify`, `domain_delete` | Дают приложению сгенерированный или [пользовательский домен](/networking#attach-a-custom-domain), проверяют его DNS и удаляют его. |
+| Купленные домены и DNS | `domain_owned_list`, `domain_dns_list`, `domain_dns_update` | Выводят список доменов, купленных на Lizard, и читают или меняют их DNS-записи. См. [Купленные домены](#bought-domains). |
+| Тома | `volume_list`, `volume_create`, `volume_resize`, `volume_delete` | Выводят список, создают, увеличивают и удаляют [тома sandbox](/sandboxes/volumes), а также добавляют или удаляют том приложения. |
+| Sandboxes | `sandbox_list`, `sandbox_show`, `sandbox_reveal`, `sandbox_create`, `sandbox_exec`, `sandbox_read_file`, `sandbox_write_file`, `sandbox_list_files`, `sandbox_delete`, `sandbox_set_timeout`, `sandbox_set_idle_timeout`, `sandbox_pause`, `sandbox_resume`, `sandbox_fork`, `sandbox_expose_port`, `sandbox_unexpose_port` | Создают sandbox, запускают команды, читают и записывают текстовые файлы, меняют срок жизни и паузу при простое, ставят на паузу, возобновляют и делают форки, а также дают порту HTTPS URL. |
+| Снимки | `sandbox_snapshot`, `sandbox_snapshot_list`, `sandbox_snapshot_update`, `sandbox_snapshot_delete` | Сохраняют запущенный sandbox, чтобы запускать из него новые, в том же проекте или, с `accountWide: true`, в любом проекте того же владельца. Снимки на уровне аккаунта пока доступны не на всех аккаунтах: без доступа API отвечает 403 `ACCOUNT_SNAPSHOTS_NOT_ALLOWED`. |
+| Расписания | `sandbox_schedule`, `sandbox_schedule_list`, `sandbox_schedule_update`, `sandbox_schedule_run`, `sandbox_schedule_runs`, `sandbox_schedule_delete` | Будят sandbox по таймеру, чтобы выполнить команду или промпт агента; см. [Расписания](/sandboxes/schedules). |
+| Поддержка | `support`, `support_list`, `support_show`, `support_reply` | Открывают обращение к команде Lizard, выводят список обращений, читают их и отвечают. Непрочитанные ответы добавляются в конец следующих результатов инструментов. |
+
+`service_create`, `addon_create`, `volume_create` и `sandbox_create` используют `us-east-1`, если вы не передадите `region` из `region_list`. `sandbox_create` использует шаблон `interpreter`, размер `small` и срок жизни 5 минут, если вы не зададите другие.
+
+<span id="bought-domains" />
+
+### Купленные домены
+
+Lizard API не принимает токены OAuth для доменов, купленных на Lizard. Через Lizard MCP их читает только API-ключ без ограничения области: `domain_owned_list` и `domain_dns_list` работают, но `domain_dns_update` завершается ошибкой, а `domain_attach` не может сам задать DNS-записи купленного домена. Вносите эти изменения в дашборде или командой `lizard domain dns`.
+
+<span id="payments" />
+
+### Платежи
+
+Запуск пробного периода, оплата, смена тарифа и отмена выполняются на странице «Биллинг». Если аккаунту нужно оплатить тариф, прежде чем он сможет что-то создать, ошибка инструмента заканчивается ссылкой на страницу, которую нужно открыть, а `structuredContent.error` содержит `code: "PAYMENT_REQUIRED"`, `paymentStatus` и ссылки.
+
+<span id="what-lizard-mcp-doesnt-do" />
+
+### Чего Lizard MCP не делает
+
+- Не развёртывает файлы с вашего компьютера: удалённый сервер не может их прочитать. Развёртывайте из репозитория GitHub или используйте `lizard up`.
+- Не управляет API-ключами, платежами и [учётными данными агентов](/cli/agents). Используйте дашборд или Lizard CLI.
+- Не открывает shell в приложении, поток VNC или рабочего стола и живой поток логов. Используйте `sandbox_exec`, чтобы выполнять команды в sandbox.

@@ -1,0 +1,165 @@
+---
+title: "Python アプリをデプロイする"
+description: "lizardpack が Lizard で Python アプリをビルドする仕組み: 検出、Python のバージョン、pip、uv、Poetry、Pipenv によるインストール、起動コマンド、Procfile のルール、ポート 8000。"
+---
+
+<span id="deploy-a-python-app" />
+
+# Python アプリをデプロイする
+
+lizardpack は、ルートに `requirements.txt`、`pyproject.toml`、`Pipfile`、`setup.py`、`setup.cfg`、または `.py` ファイルがある Python アプリならどれでもビルドします。依存関係を pip、uv、Poetry、Pipenv のいずれかでインストールし、Procfile か、最初に見つかった既知のエントリーファイルからアプリをポート `8000` で起動します。このページではそのルールをまとめます。フレームワークを使う場合は、それぞれのガイドに従ってください: [FastAPI](/framework-guides/fastapi)、[Django](/framework-guides/django)、[Flask](/framework-guides/flask)、[Streamlit](/framework-guides/streamlit)。
+
+**テスト状況:** 以下のサンプルと FastAPI アプリを、pip、uv、Poetry、Pipenv のそれぞれで、Lizard のビルダーと同じ手順で lizardpack と Docker を使ってビルドし、2026-12-19 にリクエストしました。このガイドを使った Lizard へのデプロイは、まだ試していません。
+
+<span id="before-you-start" />
+
+## 始める前に
+
+- アプリのテストに使う、手元のコンピューターの Python 3。
+- `lizard login` でサインイン済みで、Pro または 7 日間の Pro トライアル（カードが必要）を利用している Lizard CLI。[料金](https://lizard.build/pricing)を参照してください。
+
+<span id="a-minimal-app" />
+
+## 最小構成のアプリ
+
+標準ライブラリだけを使うアプリなら、ファイルは 1 つで足ります。`main.py`:
+
+```python
+import os
+from http.server import BaseHTTPRequestHandler, HTTPServer
+
+
+class Handler(BaseHTTPRequestHandler):
+    def do_GET(self):
+        body = b"Hello from Python on Lizard\n"
+        self.send_response(200)
+        self.send_header("Content-Type", "text/plain")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+
+if __name__ == "__main__":
+    port = int(os.environ.get("PORT", "8000"))
+    print(f"listening on {port}")
+    HTTPServer(("0.0.0.0", port), Handler).serve_forever()
+```
+
+`python main.py` で実行し、`http://localhost:8000` を開きます。このアプリでは、lizardpack は何もインストールせず、`python main.py` を起動します。
+
+<span id="detection" />
+
+## 検出
+
+lizardpack は Python より先に Hugo、Go、Node.js を確認します。`go.mod`、`.go` ファイル、`package.json` のいずれかがあるフォルダーは、Python ファイルが含まれていても、その言語としてビルドされます。[ビルドパイプライン](/concepts/build-pipeline#lizardpack-auto-detect)を参照してください。
+
+<span id="python-version" />
+
+## Python のバージョン
+
+`.python-version`、次に `.tool-versions`、次に `pyproject.toml` の `requires-python` を使います。lizardpack はメジャーとマイナーのバージョンを使って `python:<x.y>-slim` 上でビルドし、何も設定されていない場合は `3.13` を使います。[ランタイムバージョン](/deploy/runtime-versions#change-the-python-version)を参照してください。
+
+<span id="package-managers" />
+
+## パッケージマネージャー
+
+lizardpack は最初に一致したものを選びます:
+
+| プロジェクトにあるもの | インストールステップ |
+|---|---|
+| `uv.lock`、または `pyproject.toml` の `[tool.uv]` | `pip install uv && uv sync --no-dev` |
+| `Pipfile` または `Pipfile.lock` | `pip install pipenv && pipenv install --deploy --system` |
+| `poetry.lock`、または `pyproject.toml` の `[tool.poetry]` | `pip install poetry && poetry install --only=main --no-interaction` |
+| `requirements.txt` | `pip install --no-cache-dir -r requirements.txt` |
+| `pyproject.toml`、`setup.py`、または `setup.cfg` | ソースのコピー後に `pip install --no-cache-dir -e .` |
+| `.py` ファイルだけ | 何もしません。標準ライブラリを使うか、パッケージをフォルダーにコピーしてください |
+
+それぞれのルール:
+
+- **uv と Poetry** は、ソースをコピーする前に、`pyproject.toml` と lock ファイルだけがある状態でインストールし、開発用の依存関係は除外します。パッケージは `/app/.venv` に入り、これは `PATH` に含まれています。プロジェクト自体をパッケージとしてインストールしてはいけません。uv では、`[build-system]` を書かないか、`[tool.uv]` の下に `package = false` を設定します。Poetry では、`[tool.poetry]` の下に `package-mode = false` を設定します。
+- **Pipenv** はシステムの Python にインストールします。`--deploy` は `Pipfile.lock` が `Pipfile` と一致しない場合にビルドを止めるため、最新の lock ファイルをコミットしてください。
+- **`pip install -e .`** には、setuptools がパッケージ化できるプロジェクトが必要です。ルートに `.py` ファイルが複数あり、パッケージフォルダーがない場合は、`Multiple top-level modules discovered in a flat-layout` で止まります。`pyproject.toml` にモジュールを列挙するか、`requirements.txt` を追加してください:
+
+```toml
+[tool.setuptools]
+py-modules = ["main", "helpers"]
+```
+
+<span id="start-command" />
+
+## 起動コマンド
+
+lizardpack は、当てはまる最初のものを使います:
+
+1. `Procfile` の `web:` 行。書かれたとおりに実行します。`worker:` などのほかのプロセスタイプは無視します。
+2. `manage.py` がある場合: Django の WSGI モジュールを使う Gunicorn。[Django をデプロイする](/framework-guides/django)を参照してください。
+3. `app.py`、`main.py`、`server.py`、`wsgi.py`、`asgi.py`、`run.py` のうち最初に見つかったもの:
+   - `wsgi.py`: `gunicorn --bind 0.0.0.0:8000 wsgi:application`
+   - `asgi.py`: `uvicorn asgi:app --host 0.0.0.0 --port 8000`
+   - FastAPI または `uvicorn` が出てくるファイル: `uvicorn <file>:app --host 0.0.0.0 --port 8000`
+   - Flask が出てくるファイル: `gunicorn --bind 0.0.0.0:8000 <file>:app`
+   - それ以外の場合、または `main.py`、`server.py`、`run.py` が `if __name__` と `.run(` で自分自身を実行する場合: `python <file>`
+4. `python main.py`。
+
+Gunicorn と Uvicorn のコマンドを使うには、それらのパッケージを依存関係に含める必要があります。uv と Poetry では、lizardpack はステップ 2 から 4 のコマンドの前に `uv run` または `poetry run` を付けます。`uv run` は、コンテナが起動するたびに開発用の依存関係グループをインストールします。これを避けるには、`uv run` を付けない Procfile の行を書いてください。`/app/.venv/bin` は `PATH` に含まれているため、`web: uvicorn main:app --host 0.0.0.0 --port 8000` は uv でも Poetry でも動作します。
+
+Procfile の行では、`'app:create_app()'` のようにシングルクォートを使ってください。lizardpack はこの行をイメージの起動コマンドにコピーするため、そこでダブルクォートを使うと壊れます。
+
+<span id="environment" />
+
+## 環境
+
+イメージは `PYTHONUNBUFFERED=1` を設定するため、`print` の出力はすぐにログに届きます。また `PYTHONDONTWRITEBYTECODE=1` を設定するため、Python は `.pyc` ファイルを書き込みません。Lizard はサービスポートを `PORT` で渡します。lizardpack が書くコマンドは `8000` で待ち受けるため、`--port 8000` でデプロイするか、サンプルのように `PORT` を読み取ってください。
+
+<span id="deploy" />
+
+## デプロイ
+
+アプリのフォルダーから実行します:
+
+```bash
+lizard init --name python-app
+lizard add --service web
+lizard up --service web --port 8000
+```
+
+`--port` を指定しないと、新しいサービスにはポート `3000` が割り当てられ、`8000` で待ち受けるアプリはいつまでも healthy になりません。`lizard up` はフォルダーをアップロードし、Lizard 上でビルドして URL を表示します。git の外では `.venv`、`__pycache__`、`.env` ファイルをスキップし、git リポジトリ内では `.gitignore` に書かれたものをスキップします。[ローカルコードからデプロイする](/deploy/upload#what-gets-uploaded)を参照してください。git push to deploy を使う場合は、[GitHub リポジトリを接続](/deploy/github) し、`lizard port 8000 --service web` でポートを設定してください。
+
+キューコンシューマーや bot のように HTTP を提供しないプロセスは、`--port 0` を付けて [バックグラウンドワーカー](/deploy/workers) として実行します。その場合も、Procfile の `web:` 行か、上記のエントリーファイルのいずれかが必要です。
+
+<span id="check-that-it-works" />
+
+## 動作を確認する
+
+```bash
+lizard logs --build --service web
+lizard logs --service web --tail 100
+lizard ps
+```
+
+ビルドログには、`python:3.13-slim` などのベースイメージと、インストールステップが表示されます。`lizard up` が表示した URL をリクエストしてください。
+
+<span id="common-problems" />
+
+## よくある問題
+
+| 症状 | 対処 |
+|---|---|
+| Poetry: `The current project could not be installed: No file/folder found for package` | `[tool.poetry]` の下に `package-mode = false` を設定します。 |
+| uv: `uv sync` 中にプロジェクトで `Failed to build` | `[build-system]` を削除するか、`[tool.uv]` の下に `package = false` を設定します。 |
+| `Multiple top-level modules discovered in a flat-layout` | `[tool.setuptools] py-modules` にモジュールを列挙するか、`requirements.txt` を追加します。 |
+| `.py` ファイルだけのプロジェクトで `ModuleNotFoundError` | requirements ファイルもプロジェクトファイルもない場合、lizardpack は何もインストールしません。`requirements.txt` を追加してください。 |
+| `Syntax error: "(" unexpected` のようなシェルエラーで起動に失敗する | Procfile の行にダブルクォートがあります。シングルクォートを使ってください。 |
+| デプロイがいつまでも healthy にならない | アプリが別のポート、または `127.0.0.1` で待ち受けています。`0.0.0.0` にバインドし、`lizard port --service web` と一致させてください。[サービスが healthy にならない](/deploy/troubleshooting/service-never-healthy)を参照してください。 |
+| プロセスがエラーなしですぐに終了する | `python <file>` がアプリを import しただけで、サーバーを起動していません。Gunicorn か Uvicorn を使う Procfile を追加してください。 |
+
+<span id="related" />
+
+## 関連項目
+
+- [FastAPI をデプロイする](/framework-guides/fastapi)
+- [Django をデプロイする](/framework-guides/django)
+- [Flask アプリをデプロイする](/framework-guides/flask)
+- [Streamlit アプリをデプロイする](/framework-guides/streamlit)
+- [ランタイムバージョン](/deploy/runtime-versions)
+- [ビルドパイプライン](/concepts/build-pipeline)

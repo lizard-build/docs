@@ -1,1 +1,1 @@
-export default { billing: "Facturación", limits: "Límites", 'storage-and-recovery': "Almacenamiento y recuperación", 'known-issues': "Problemas conocidos" };
+export default { billing: "Facturación", limits: "Límites", team: "Equipo y workspaces", 'storage-and-recovery': "Almacenamiento y recuperación", 'known-issues': "Problemas conocidos", support: "Soporte" };

@@ -5,14 +5,14 @@ description: "Private networking between services at <name>.lizard.internal, gen
 
 # Networking
 
-On Lizard, services in the same project and region reach each other over a private network at `<service>.lizard.internal`, on any port, with no public domain. Every web service also gets a generated `*.onlizard.com` domain with automatic TLS when it deploys. You can also attach your own hostname. Managed Postgres and Managed Redis join the same private network. Jump to [private networking](#private-networking), [custom domains](#attach-a-custom-domain) or [ports](#change-the-port-your-service-listens-on).
+On Lizard, services in the same project and region reach each other over a private network at `<service>.lizard.internal`, on any port, with no public domain. Every web service also gets a generated `*.onlizard.com` domain with automatic TLS when it deploys. You can also attach your own hostname. Managed Postgres and Managed Redis join the same private network. Jump to [private networking](#private-networking), [custom domains](#attach-a-custom-domain), [buying a domain](#buy-a-domain) or [ports](#change-the-port-your-service-listens-on).
 
 ## Generated domains
 
 Lizard creates a default domain for each service in the form `<name>-<suffix>.onlizard.com`. Older services keep `<words>.<region>.onlizard.com`. Show it:
 
 ```bash
-lizard domain                    # show the service's current domain
+lizard domain                    # show the service's domain, or generate one if it has none
 lizard domain generate           # claim a *.onlizard.com subdomain if the service has none
 ```
 
@@ -26,7 +26,9 @@ Pass the hostname as a positional argument. There is no `add` subcommand:
 lizard domain app.example.com --service web
 ```
 
-Lizard returns the DNS records to create (a `CNAME` for the hostname and a `TXT` record for verification). Add them at your DNS provider.
+Lizard returns the DNS records to create: a `CNAME` for the hostname and a `TXT` record at `_lizard-verify.<apex domain>` (for `app.example.com`, that is `_lizard-verify.example.com`). Add them at your DNS provider. Most providers don't allow a `CNAME` on an apex domain such as `example.com`; create an `ALIAS` or `ANAME` record with the same target, or use your provider's CNAME flattening.
+
+The `TXT` record covers the whole apex domain. For 30 days after you verify it, and after that for as long as the record stays published, other hostnames on it, such as `api.example.com`, attach at once with no new `TXT` record. If the hostname is already attached to another of your services, the command fails; add `--force` to move it here.
 
 ## Verify
 
@@ -36,7 +38,7 @@ Once DNS has propagated, activate the domain:
 lizard domain verify app.example.com --service web
 ```
 
-Lizard checks the `TXT` record, activates the domain and provisions TLS.
+Lizard checks the `TXT` record and activates the domain. It then requests a TLS certificate from Let's Encrypt, which succeeds only once the hostname's DNS points at Lizard, so HTTPS can take a few minutes to start.
 
 ## Remove a domain
 
@@ -44,6 +46,33 @@ Lizard checks the `TXT` record, activates the domain and provisions TLS.
 lizard domain delete app.example.com --service web
 lizard domain rm app.example.com --service web --yes   # alias, skip confirmation
 ```
+
+## Buy a domain
+
+Search for a name at [lizard.build/domains](https://lizard.build/domains) to see which endings are free, the first-year price and the renewal price, in US dollars. You pay once by card through Stripe; Enterprise accounts pay on their monthly invoice. Lizard registers the domain in your name with Namecheap for one year, with WHOIS privacy. Renewal is off, so the domain expires after that year. Namecheap emails you to confirm the owner's email address: confirm it within 15 days, or the domain stops working. If the registration fails, Lizard refunds the payment in full.
+
+### Point a bought domain at a service
+
+```bash
+lizard domain owned                            # list the domains you bought
+lizard domain example.com --service web        # point example.com and www.example.com at web
+lizard domain api.example.com --service api    # point one subdomain at another service
+```
+
+For a domain you bought on Lizard, `lizard domain` writes the DNS records itself and attaches the hostnames with no `TXT` check: an `ALIAS` record for the domain and a `CNAME` for `www`, or one `CNAME` for a subdomain. Your other records stay. If the command would replace an existing record, it asks first; `--force` replaces it without asking. HTTPS follows within a few minutes. You can also connect a domain to a service under **Your domains** on the domains page.
+
+### Edit DNS records
+
+```bash
+lizard domain dns example.com                                         # list the records
+lizard domain dns example.com set api CNAME myapp.onlizard.com        # replace api's CNAME
+lizard domain dns example.com add @ MX mail.example.com --priority 10
+lizard domain dns example.com add @ TXT "v=spf1 include:_spf.google.com ~all"
+lizard domain dns example.com set old redirect https://example.com    # 301 redirect
+lizard domain dns example.com rm api CNAME
+```
+
+`set` replaces every record with that name and type, and `add` keeps the ones already there, so use `add` for several `MX` or `TXT` records. The record types are `A`, `AAAA`, `CNAME`, `ALIAS`, `MX`, `TXT`, `redirect` (a 301 to a full URL) and `redirect302`. TTL defaults to 1800 seconds; set 60 to 86400 with `--ttl`. An API key without scopes can read a bought domain's records, but changing them or pointing the domain at a service needs `lizard login`. You can save DNS changes up to 30 times an hour. See [`lizard domain`](/cli/domain).
 
 ## Change the port your service listens on
 
@@ -56,13 +85,13 @@ lizard redeploy --service web
 
 ## Worker services
 
-A [worker-mode service](/deploy/workers) (`containerPort=0`) may still show a generated domain, but it serves nothing: there's no listener and no load-balancer route. Don't attach a custom domain to a worker.
+A [worker-mode service](/deploy/workers) (`containerPort=0`) may still show a generated domain, but it serves nothing: no process listens for requests. Don't attach a custom domain to a worker.
 
 ## Private networking
 
 Services in the same project reach each other at `<service>.lizard.internal`, on any port the service listens on, without a public domain. Reference the hostname as `${{api.LIZARD_PRIVATE_DOMAIN}}`. Managed Postgres and Managed Redis expose `DATABASE_PRIVATE_URL` and `REDIS_PRIVATE_URL` on the same network; see the [Postgres connection string](/addons/postgres#postgres-connection-string). These names resolve only inside the project, and services in other projects cannot reach these addresses. Traffic stays inside Lizard's network, so plain `http://` is fine between services.
 
-Private names work only between services and databases in the same region. Across regions, use the public URL. Lizard sets the name once, from the service name in lowercase with other characters turned into `-`, adding `-2`, `-3` on a clash. A rename does not change it, so reference `${{api.LIZARD_PRIVATE_DOMAIN}}` rather than typing the name.
+Private names work only between services and databases in the same region. Across regions, use the public URL. Lizard sets the name once, from the service name in lowercase with other characters turned into `-`. It adds `s-` in front of a name that doesn't start with a letter, cuts the name to 40 characters, and adds `-2`, `-3` when another service or database in the project already has it. Inside the project the bare name, such as `api`, also resolves. A rename does not change the name, so reference `${{api.LIZARD_PRIVATE_DOMAIN}}` rather than typing it.
 
 ```bash
 lizard secrets set API_URL='http://${{api.LIZARD_PRIVATE_DOMAIN}}:8080' --service web

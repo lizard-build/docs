@@ -1,0 +1,122 @@
+---
+title: "Harbor с Lizard Sandboxes"
+description: "Запускайте оценки (evals) Harbor, например Terminal-Bench, в Lizard Sandboxes: установите lizard-sdk[harbor], укажите Harbor LizardEnvironment и задайте размер и срок жизни."
+---
+
+<span id="harbor-run-agent-evals-in-lizard-sandboxes" />
+
+# Harbor: оценка агентов в Lizard Sandboxes
+
+[Harbor](https://github.com/harbor-framework/harbor) запускает оценки агентов (evals), например Terminal-Bench. Каждая оценка — это набор испытаний (trials), и каждому испытанию нужна машина для задачи. С `lizard-sdk[harbor]` такой машиной становится sandbox на Lizard: `LizardEnvironment` даёт каждому испытанию собственную microVM Firecracker с собственным ядром, создаёт её при старте испытания и удаляет при его остановке.
+
+Чтобы использовать Lizard Sandboxes как окружение Harbor, установите extra и укажите в пути импорта окружения Harbor `lizard.integrations.harbor:LizardEnvironment`:
+
+```sh
+pip install 'lizard-sdk[harbor]'
+```
+
+<span id="install-and-keys" />
+
+## Установка и ключи
+
+Для extra нужен Python 3.12 или новее; вместе с Lizard SDK он ставит `harbor` 0.27 или новее. На более старом Python Harbor не устанавливается, и импорт `lizard.integrations.harbor` выбрасывает `ImportError`. Задайте две переменные:
+
+```sh
+export LIZARD_API_KEY="<your-api-key>"
+export LIZARD_PROJECT="my-project"
+```
+
+- `LIZARD_API_KEY`: создайте ключ в **Settings → Account → API Keys** или командой [`lizard keys create <name>`](/cli/keys). Вместо переменной можно передать `--ek api_key=<key>`. В отличие от остального Lizard SDK, окружение не использует вход через [`lizard login`](/cli/login): без ключа оно останавливается до запуска Harbor.
+- `LIZARD_PROJECT`: ID, slug или имя проекта, которому принадлежат sandbox. Вместо переменной можно передать `--ek project=<id, slug or name>`.
+
+Нужен Lizard Pro или 7-дневный пробный период Pro (нужна карта); см. [оплату](/platform/billing).
+
+<span id="run-an-eval" />
+
+## Запуск оценки
+
+```sh
+harbor run -d terminal-bench@2.0 -a oracle -n 1 \
+  --env lizard.integrations.harbor:LizardEnvironment --ek size=small
+```
+
+`--env` принимает путь импорта класса окружения, а каждый `--ek key=value` передаёт ему один параметр. Каждое испытание выполняется в новом sandbox размера Small.
+
+Sandbox запускаются из шаблонов Lizard, а не из образов задач. Каждое испытание начинается с шаблона `base`, в котором есть Docker Engine и Compose, и выполняет задачу через `docker compose` внутри sandbox — так же, как окружение Docker в Harbor делает это на вашей машине. Так работают задачи с `environment/Dockerfile`, с готовым `docker_image` или с `environment/docker-compose.yaml`. Sandbox служит хостом Docker: Docker собирает в нём образы задачи, а Harbor выполняет команды задачи в её основном контейнере.
+
+<span id="options" />
+
+## Параметры
+
+Передавайте каждый параметр как `--ek key=value`.
+
+| Параметр | По умолчанию | Что задаёт |
+|---|---|---|
+| `size` | наименьший, который вмещает задачу | `"mini"`, `"small"`, `"medium"`, `"large"` или `"big"`. |
+| `timeout_sec` | `3600` | Срок жизни sandbox в секундах, не меньше `60`. |
+| `region` | `us-east-1` | Регион, в котором работает sandbox. |
+| `project` | `LIZARD_PROJECT` | Проект, которому принадлежат sandbox. |
+| `api_key` | `LIZARD_API_KEY` | API-ключ. |
+| `api_url` | `LIZARD_API_URL`, иначе `https://lizard.build` | Адрес API. |
+
+- Без `size` sandbox получает наименьший из размеров Mini, Small, Medium и Large, который вмещает `cpus`, `memory_mb` и `storage_mb` задачи. Big используется, только если вы его укажете, и работает только на платных тарифах в US East. Что вмещает каждый размер, см. в разделе [размеры и цены](/platform/limits#sandbox-sizes).
+- Лимиты CPU и памяти задачи также ограничивают её основной контейнер.
+- `timeout_sec` — срок для всего sandbox, команды его не продлевают. Он также ограничивает команду, которую Harbor отправляет без собственного таймаута. В пробном периоде Pro sandbox живёт не дольше 1 часа, поэтому `timeout_sec` больше `3600` отклоняется.
+- У каждого sandbox есть ключ метаданных `harbor_session` с ID сессии Harbor, поэтому видно, к какому испытанию он относится.
+
+<span id="lifecycle-and-cost" />
+
+## Жизненный цикл и стоимость
+
+`LizardEnvironment` создаёт sandbox при старте испытания и удаляет его:
+
+- когда испытание останавливается;
+- когда его старт не удался или Harbor отменил его, пока sandbox ещё создавался;
+- в любом случае, когда истекает `timeout_sec`, даже если Harbor его так и не остановил.
+
+Если Harbor останавливает испытание и просит сохранить его окружение, sandbox работает до конца своего срока жизни.
+
+Оплата посекундная, по размеру, от создания до удаления, включая сборку образов и простой. 20-минутное испытание на Small стоит около $0.0054 (1,200 с × $0.0162 / 3,600 с).
+
+Сколько испытаний выполняется одновременно, зависит от [лимитов аккаунта](/platform/limits#sandbox-account-limits) вашего тарифа: Pro одновременно запускает sandbox суммарно до 40 vCPU, например 20 испытаний на Small. В пробном периоде Pro одновременно работают 1 Small, 2 Mini и 2 Nano sandbox, только в регионах US, а Medium, Large и Big открываются после первого платежа. Поэтому в пробном периоде Pro запускайте одно испытание Harbor за раз на Small или два с `--ek size=mini` и держите `timeout_sec` не больше `3600`.
+
+<span id="limits" />
+
+## Ограничения
+
+- Команды в sandbox выполняются от имени root. Внутри контейнера задачи действуют настройки пользователя Harbor.
+- Каждая команда выполняется в sandbox как задание, поэтому может работать дольше 10 минут, которые допускает один вызов API. Команда, которая работает дольше своего таймаута, завершается вместе со всеми запущенными ею процессами и возвращает код выхода `124`.
+- Вывод команды может быть больше 512 KiB, которые возвращает платформа: окружение считывает больший вывод из файлов, поэтому ничего не обрезается.
+- В sandbox и из него передаются файлы любого размера; большие передаются частями.
+
+<span id="what-is-refused" />
+
+## Что отклоняется
+
+В этих случаях запуск останавливается с ошибкой, а не выполняется другим способом:
+
+| Случай | Ошибка |
+|---|---|
+| Нет ни `LIZARD_API_KEY`, ни `api_key` | Harbor завершается до старта: `Lizard requires LIZARD_API_KEY to be set.` |
+| Нет ни `LIZARD_PROJECT`, ни `project` | Harbor завершается до старта: `Lizard requires a project`. |
+| У задачи есть `docker-compose.yml` | `ValueError`: переименуйте его в `docker-compose.yaml`. |
+| У задачи нет ни `docker_image`, ни `Dockerfile`, ни `docker-compose.yaml` | `ValueError`. |
+| Ни один размер до Large не вмещает задачу, и `size` не задан | `ValueError`: передайте `--ek size=big` или уменьшите ресурсы задачи. |
+| `docker compose build` или `docker compose up` завершается ошибкой | `RuntimeError` с выводом команды. Sandbox удаляется. |
+
+Ошибки платформы, например размер или срок жизни, которые не разрешены в пробном периоде Pro, приходят из Lizard SDK; см. [справочник SDK](/sandboxes/sdk-reference).
+
+<span id="supported-versions" />
+
+## Поддерживаемые версии
+
+`lizard-sdk[harbor]` закрепляет `harbor>=0.27.0` на Python 3.12 или новее. Окружение опирается на код Docker Compose из Harbor, поэтому новая версия Harbor может его сломать. Окружение есть только для Python.
+
+<span id="see-also" />
+
+## См. также
+
+- [Sandbox для OpenAI Agents SDK](/sandboxes/openai-agents-sdk): запуск `SandboxAgent` в sandbox на Lizard.
+- [Справочник SDK](/sandboxes/sdk-reference): все вызовы sandbox в Lizard SDK.
+- [Лимиты](/platform/limits) и [оплата](/platform/billing): размеры, цены и лимиты тарифов.
+- [README пакета](https://github.com/lizard-build/lizard-sdk/blob/main/packages/python/README.md#run-harbor-evals-terminal-bench) и [исходный код](https://github.com/lizard-build/lizard-sdk/blob/main/packages/python/lizard/integrations/harbor.py).

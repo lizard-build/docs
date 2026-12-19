@@ -1,0 +1,149 @@
+---
+title: "Desktop and computer use"
+description: "Run a graphical desktop in a sandbox from the desktop template, watch it in a browser, and let an agent drive it with screenshots, clicks and keys."
+---
+
+# Desktop and computer use
+
+A sandbox from the `desktop` template has a graphical Linux desktop with Chromium, a terminal, a file manager and a text editor. Start the desktop, open its link in a browser to watch or take over, and let an agent drive it from code with screenshots, mouse clicks and keystrokes.
+
+## The desktop templates
+
+- **`desktop`**: a virtual screen with the Openbox window manager, a top bar, a dock and Chromium. It also has `xdotool`, `scrot`, `xclip`, Python 3 with Pillow, Node 22, Lizard CLI, Codex, `git`, `gh` and Docker. Programs you start with `exec` draw on the screen, since `DISPLAY` is set to `:1`.
+- **`desktop-camoufox`**: the `desktop` template plus Camoufox, a Firefox build for scraping that you drive with Playwright. It runs only in `us-east-1` for now.
+
+The desktop runs on the Small, Medium, Large and Big sizes, not on Nano or Mini. See [sizes and prices](/platform/limits#sandbox-sizes).
+
+## Start the desktop
+
+The desktop does not run until you start it, which takes a few seconds. Starting it again returns the same links.
+
+```bash
+lizard sandbox create -t desktop --timeout 3600000
+lizard sandbox desktop $SB --open
+```
+
+`lizard sandbox desktop` prints the full link and the view-only link; `--open` opens the full one in your browser. `--resolution 1920x1080` sets the screen size, `--status` shows the state and links without starting, and `--stop` stops the desktop. To use a VNC app instead of a browser, run [`lizard sandbox vnc`](/cli/sandbox#sandbox-vnc).
+
+From Lizard SDK:
+
+```ts
+import { Sandbox } from '@lizard-build/sdk';
+
+const sandbox = await Sandbox.create('desktop', { projectId: 'proj_123', timeoutMs: 3_600_000 });
+const { url, viewOnlyUrl } = await sandbox.desktop.start({ width: 1280, height: 800 });
+console.log(url); // full control; keep it private
+```
+
+```python
+from lizard import Sandbox
+
+sandbox = Sandbox.create("desktop", project_id="proj_123", timeout_ms=3_600_000)
+info = sandbox.desktop.start(width=1280, height=800)
+print(info.url)  # full control; keep it private
+```
+
+The screen is 1920x1080 unless you pass a size. Width goes from 640 to 3840 and height from 480 to 2160; pass both or neither. A running desktop keeps its size: stop it and start it again to change the size.
+
+## Full and view-only links
+
+| Field | What it gives |
+|---|---|
+| `url` (Python: `url`) | Full control: watch the screen and use its mouse and keyboard. It carries the sandbox's access token, which also opens every port you [expose](/sandboxes/preview-urls) on that sandbox. |
+| `viewOnlyUrl` (Python: `view_only_url`) | Watch only. The sandbox refuses input from it. Its token opens the desktop's port 6080 and no other port. |
+
+Both links carry secrets. Treat them like passwords, and share only the view-only one. The viewer streams the screen over WebRTC and falls back to noVNC on its own when WebRTC cannot connect. Stopping the desktop keeps the same links for the next start.
+
+## Drive the desktop from code
+
+`sandbox.desktop` sends mouse and keyboard input with `xdotool` and takes screenshots with `scrot`, inside the sandbox. Every argument goes to the sandbox as a separate word, never through a shell, so text from a model cannot run commands. Coordinates are pixels from the top left corner of the screen.
+
+```ts
+await sandbox.desktop.openUrl('https://example.com');
+await sandbox.desktop.click(640, 400);
+await sandbox.desktop.type('hello');
+await sandbox.desktop.press('Return');
+const png = await sandbox.desktop.screenshot(); // Uint8Array
+```
+
+```python
+sandbox.desktop.open_url("https://example.com")
+sandbox.desktop.click(640, 400)
+sandbox.desktop.type("hello")
+sandbox.desktop.press("Return")
+png = sandbox.desktop.screenshot()  # bytes
+```
+
+| TypeScript | Python | What it does |
+|---|---|---|
+| `start({ width, height })` | `start(width=..., height=...)` | Start the desktop, publish its port and return `running`, `width`, `height` and the two links. |
+| `info()` | `info()` | Return the state and links without starting the desktop. |
+| `stop()` | `stop()` | Stop the desktop and remove its link. |
+| `screenshot()` | `screenshot()` | Return a PNG of the whole screen. The desktop must be running. |
+| `click(x, y, { button, double })` | `click(x, y, button="left", double=False)` | Click at a point; `button` is `left`, `right` or `middle`. |
+| `moveMouse(x, y)` | `move_mouse(x, y)` | Move the pointer without clicking. |
+| `drag(fromX, fromY, toX, toY)` | `drag(from_x, from_y, to_x, to_y)` | Press the left button at one point, move to another and let go. |
+| `type(text)` | `type(text)` | Type text into the window that has focus. |
+| `press(keys)` | `press(keys)` | Press a key or a chord in `xdotool` key names, such as `Return`, `ctrl+l` or `alt+Tab`. An array (Python: a list) presses them in turn. |
+| `scroll(direction, amount)` | `scroll(direction, amount=3)` | Turn the mouse wheel `amount` clicks `up`, `down`, `left` or `right` where the pointer is. |
+| `cursorPosition()` | `cursor_position()` | Return where the pointer is: `{ x, y }` (Python: a tuple `(x, y)`). |
+| `openUrl(url)` | `open_url(url)` | Open an `http://` or `https://` URL in a new Chromium window. It returns once Chromium starts, not when the page has loaded. |
+
+On a template without a desktop, these calls fail with `code` set to `DESKTOP_NOT_SUPPORTED`.
+
+## Inside the sandbox
+
+An agent that runs in the sandbox can use the same tools as shell commands:
+
+```bash
+lizard-desktop screenshot --path      # writes a PNG to /tmp and prints its path
+lizard-desktop screenshot             # prints the PNG as base64
+xdotool mousemove 640 400 click 1
+xdotool type -- 'hello'
+xdotool key Return
+```
+
+The desktop must run first; `lizard-desktop screenshot` fails if it does not. Use `--path` for large screens: command output stops at 512 KiB, and a busy screen can be a PNG of several hundred KB.
+
+## HTTP API
+
+Send your API key as described in the [HTTP API reference](/sandboxes/sdk-reference#http-api).
+
+| Call | Request |
+|---|---|
+| Start | `POST /api/sandboxes/{id}/desktop`, with optional `width` and `height`; returns `running`, `width`, `height`, `url`, `viewOnlyUrl` and `transport` (`webrtc`, or `vnc` for a desktop started before the WebRTC viewer) |
+| State and links | `GET /api/sandboxes/{id}/desktop`; the same fields, without starting the desktop |
+| Stop | `DELETE /api/sandboxes/{id}/desktop`; returns `{"running": false}` |
+
+```bash
+curl -X POST https://lizard.build/api/sandboxes/$SB/desktop \
+  -H "Authorization: Bearer $LIZARD_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{"width": 1280, "height": 800}'
+```
+
+## Dashboard
+
+Open the sandbox in the [Sandboxes dashboard](/sandboxes/dashboard). A sandbox from `desktop` or `desktop-camoufox`, or restored from a snapshot of one, has a **Desktop** tab. Opening the tab starts the desktop and shows it in the page. **Copy view-only link** copies the link to share, and **Open in new tab** opens the full link. A paused sandbox shows no desktop until you resume it.
+
+## Pause and resume
+
+A pause ends the desktop with every other process. After a resume, start the desktop again: the windows, Chromium tabs and terminal folders that were open come back on the first start. A desktop you stopped on purpose starts empty.
+
+## Errors
+
+| Status | Code or message | Fix |
+|---|---|---|
+| 400 | `DESKTOP_NOT_SUPPORTED` | The template has no desktop. Create the sandbox with `-t desktop`. |
+| 400 | `width must be 640-3840 and height 480-2160` | Pass a size within those bounds. |
+| 403 | `NO_INTERNET_SANDBOX` | The sandbox has no internet, so its ports cannot be public. See [network access](/sandboxes/network). |
+| 409 | `Sandbox is paused; resume it first` | Resume the sandbox, then start the desktop. |
+| 502 | `Desktop failed to start: …` | Read the logs in `/tmp/.lizard-desktop/log` and start it again. |
+
+## Related
+
+- [`lizard sandbox`](/cli/sandbox): the `desktop` and `vnc` commands
+- [Preview URLs](/sandboxes/preview-urls)
+- [SDK reference](/sandboxes/sdk-reference)
+- [Network access](/sandboxes/network)
+- [Sandboxes overview](/sandboxes)
