@@ -1,0 +1,113 @@
+---
+description: "Monta un disco en varios sandboxes en ejecución a la vez. Comandos, SDK, API HTTP, límites, precio, velocidad y qué guardar en otro lugar."
+---
+
+<span id="shared-volumes" />
+
+# Shared Volumes
+
+Un Shared Volume es un disco que **varios sandboxes en ejecución** de un proyecto usan a la vez. Cada sandbox lo monta en la ruta que elijas, en lectura y escritura o en solo lectura.
+
+Los Shared Volumes funcionan solo en **`us-east-1`**. El volumen y los sandboxes deben estar en la misma región.
+
+<span id="shared-or-persistent" />
+
+## ¿Shared o Persistent?
+
+|  | [Persistent Volume](/sandboxes/volumes) | Shared Volume |
+|---|---|---|
+| Sandboxes a la vez | Uno | Varios |
+| Cuándo se conecta | Al crear el sandbox | En cualquier momento mientras el sandbox se ejecuta |
+| Ruta | `/workspace` | La que elijas, por ejemplo `/mnt/team` |
+| Velocidad | Como un disco local | A través de la red |
+| Pagas por | El espacio usado | Todo el tamaño, lo uses o no |
+
+Usa un Shared Volume para archivos grandes que leen varios sandboxes o para pasar resultados entre ellos. Deja `node_modules`, los repositorios git y las compilaciones en el disco propio del sandbox: trabajar con muchos archivos pequeños es muchas veces más lento en un Shared Volume.
+
+<span id="create-and-mount" />
+
+## Crear y montar
+
+```bash
+lizard shared-volume create team --size 20
+lizard shared-volume attach team <sandbox-id> --path /mnt/team
+lizard shared-volume attach team <other-sandbox-id> --path /mnt/team --read-only
+```
+
+`lizard shared-volume list` muestra todos los volúmenes y los sandboxes que los montan.
+
+Un sandbox en pausa suelta el volumen. Al reanudarlo, el volumen se vuelve a montar solo, normalmente en unos segundos. Hasta entonces la ruta es una carpeta normal en el disco propio del sandbox, así que espera a que `mountpoint -q /mnt/team` termine con éxito antes de escribir ahí.
+
+<span id="typescript-and-python" />
+
+## TypeScript, Python
+
+```ts
+import { Lizard } from '@lizard-build/sdk';
+
+const lizard = new Lizard({ project: 'my-project' });
+const volume = await lizard.sharedVolumes.create('team', { sizeGb: 20 });
+const sandbox = await lizard.create('base');
+await lizard.sharedVolumes.attach(volume.id, sandbox.sandboxId, { path: '/mnt/team' });
+```
+
+```python
+from lizard import Lizard
+
+lizard = Lizard(project="my-project")
+volume = lizard.shared_volumes.create("team", size_gb=20)
+sandbox = lizard.create("base")
+lizard.shared_volumes.attach(volume.id, sandbox.sandbox_id, path="/mnt/team")
+```
+
+<span id="unmount-and-delete" />
+
+## Desmontar y eliminar
+
+```bash
+lizard shared-volume detach team <sandbox-id>
+lizard shared-volume rm team
+```
+
+Al desconectar, primero se guardan las escrituras pendientes y los archivos se conservan. Solo puedes eliminar un volumen después de desconectarlo de todos los sandboxes. **Eliminarlo borra todos sus archivos y no se pueden recuperar.** Eliminar el proyecto también elimina sus Shared Volumes.
+
+<span id="http-api" />
+
+## HTTP API
+
+```bash
+curl -X POST https://lizard.build/api/shared-volumes \
+  -H "Authorization: Bearer $LIZARD_API_KEY" -H "Content-Type: application/json" \
+  -d '{"projectId": "proj_123", "name": "team", "sizeGb": 20, "region": "us-east-1"}'
+
+curl -X POST https://lizard.build/api/sandboxes/<sandbox-id>/shared-volumes \
+  -H "Authorization: Bearer $LIZARD_API_KEY" -H "Content-Type: application/json" \
+  -d '{"volumeId": "<volume-id>", "path": "/mnt/team", "readOnly": false}'
+```
+
+| Solicitud | Uso |
+|---|---|
+| `GET /api/shared-volumes?projectId=<id>` | Lista los volúmenes del proyecto y dónde están montados |
+| `GET /api/shared-volumes/<volume-id>` | Muestra un volumen |
+| `DELETE /api/sandboxes/<sandbox-id>/shared-volumes/<volume-id>` | Lo desmonta de un sandbox |
+| `DELETE /api/shared-volumes/<volume-id>` | Elimina el volumen y sus archivos |
+
+Envía `region` cada vez que crees un volumen. `us-east-1` es la única región con Shared Volumes.
+
+<span id="limits-and-price" />
+
+## Límites y precio
+
+- Un volumen tiene de **1 a 100 GB**. Eliges el tamaño al crearlo y no puedes cambiarlo después.
+- Una cuenta puede tener hasta **20 volúmenes y 200 GB** en total. Antes de tu primer pago: 2 volúmenes y 10 GB.
+- El almacenamiento cuesta **$0.14 por GB al mes por todo el tamaño**, desde que creas el volumen hasta que lo eliminas.
+
+<span id="before-you-rely-on-it" />
+
+## Antes de depender de él
+
+- **Hay una sola copia de tus archivos y ningún respaldo.** Guarda en otro lugar una copia de lo que no puedas volver a generar.
+- **Un snapshot de un sandbox no incluye los archivos de un Shared Volume.** Conecta el volumen al sandbox restaurado para usarlos.
+- **Los cambios aparecen en otro sandbox cuando vuelve a abrir el archivo**, no mientras sigue abierto. Si varios sandboxes escriben en los mismos archivos, usa `flock`; los bloqueos funcionan entre sandboxes. Abre el archivo de bloqueo para escritura: `( flock 9; your-command ) 9>>/mnt/team/.lock`.
+- **Cuando el volumen está lleno, el error puede llegar tarde.** `No space left on device` puede aparecer solo cuando un programa guarda o cierra el archivo. Comprueba el espacio libre con `df -h /mnt/team`.
+- Si el volumen deja de responder durante alrededor de un minuto, las operaciones de archivos fallan con `Input/output error` en lugar de esperar para siempre. El volumen vuelve a funcionar solo cuando se recupera.

@@ -7,6 +7,7 @@ export default {
   'preview-urls': "URL предпросмотра",
   guides: "Руководства",
   volumes: "Persistent Volumes",
+  'shared-volumes': "Shared Volumes",
   environments: "Окружения",
   schedules: "Расписания",
   dashboard: "Панель управления",

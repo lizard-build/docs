@@ -1,0 +1,113 @@
+---
+description: "Binde eine Festplatte gleichzeitig in mehrere laufende Sandboxes ein. Befehle, SDK, HTTP-API, Grenzen, Preis, Geschwindigkeit und was woanders liegen sollte."
+---
+
+<span id="shared-volumes" />
+
+# Shared Volumes
+
+Ein Shared Volume ist eine Festplatte, die **mehrere laufende Sandboxes** eines Projekts gleichzeitig nutzen. Jede Sandbox bindet sie unter einem Pfad deiner Wahl ein, mit Schreibzugriff oder schreibgeschützt.
+
+Shared Volumes gibt es nur in **`us-east-1`**. Das Volume und die Sandboxes müssen in derselben Region liegen.
+
+<span id="shared-or-persistent" />
+
+## Shared oder Persistent?
+
+|  | [Persistent Volume](/sandboxes/volumes) | Shared Volume |
+|---|---|---|
+| Sandboxes gleichzeitig | Eine | Viele |
+| Wann es verbunden wird | Beim Erstellen der Sandbox | Jederzeit, solange die Sandbox läuft |
+| Pfad | `/workspace` | Beliebig, zum Beispiel `/mnt/team` |
+| Geschwindigkeit | Wie eine lokale Festplatte | Über das Netzwerk |
+| Du zahlst für | Belegten Speicher | Die gesamte Größe, belegt oder nicht |
+
+Nutze ein Shared Volume für große Dateien, die mehrere Sandboxes lesen, oder um Ergebnisse zwischen Sandboxes weiterzugeben. Lass `node_modules`, Git-Checkouts und Builds auf der eigenen Festplatte der Sandbox: Mit vielen kleinen Dateien ist ein Shared Volume um ein Vielfaches langsamer.
+
+<span id="create-and-mount" />
+
+## Erstellen und einbinden
+
+```bash
+lizard shared-volume create team --size 20
+lizard shared-volume attach team <sandbox-id> --path /mnt/team
+lizard shared-volume attach team <other-sandbox-id> --path /mnt/team --read-only
+```
+
+`lizard shared-volume list` zeigt alle Volumes und die Sandboxes, die sie einbinden.
+
+Eine pausierte Sandbox gibt das Volume frei. Nach dem Fortsetzen wird es von selbst wieder eingebunden, meist innerhalb von Sekunden. Bis dahin ist der Pfad ein normaler Ordner auf der eigenen Festplatte der Sandbox. Warte also, bis `mountpoint -q /mnt/team` erfolgreich ist, bevor du dort schreibst.
+
+<span id="typescript-and-python" />
+
+## TypeScript, Python
+
+```ts
+import { Lizard } from '@lizard-build/sdk';
+
+const lizard = new Lizard({ project: 'my-project' });
+const volume = await lizard.sharedVolumes.create('team', { sizeGb: 20 });
+const sandbox = await lizard.create('base');
+await lizard.sharedVolumes.attach(volume.id, sandbox.sandboxId, { path: '/mnt/team' });
+```
+
+```python
+from lizard import Lizard
+
+lizard = Lizard(project="my-project")
+volume = lizard.shared_volumes.create("team", size_gb=20)
+sandbox = lizard.create("base")
+lizard.shared_volumes.attach(volume.id, sandbox.sandbox_id, path="/mnt/team")
+```
+
+<span id="unmount-and-delete" />
+
+## Trennen und löschen
+
+```bash
+lizard shared-volume detach team <sandbox-id>
+lizard shared-volume rm team
+```
+
+Beim Trennen werden ausstehende Schreibvorgänge zuerst gespeichert, die Dateien bleiben erhalten. Löschen kannst du ein Volume erst, wenn es von allen Sandboxes getrennt ist. **Das Löschen entfernt alle Dateien, sie lassen sich nicht wiederherstellen.** Wenn du das Projekt löschst, werden auch seine Shared Volumes gelöscht.
+
+<span id="http-api" />
+
+## HTTP API
+
+```bash
+curl -X POST https://lizard.build/api/shared-volumes \
+  -H "Authorization: Bearer $LIZARD_API_KEY" -H "Content-Type: application/json" \
+  -d '{"projectId": "proj_123", "name": "team", "sizeGb": 20, "region": "us-east-1"}'
+
+curl -X POST https://lizard.build/api/sandboxes/<sandbox-id>/shared-volumes \
+  -H "Authorization: Bearer $LIZARD_API_KEY" -H "Content-Type: application/json" \
+  -d '{"volumeId": "<volume-id>", "path": "/mnt/team", "readOnly": false}'
+```
+
+| Anfrage | Zweck |
+|---|---|
+| `GET /api/shared-volumes?projectId=<id>` | Listet die Volumes des Projekts und wo sie eingebunden sind |
+| `GET /api/shared-volumes/<volume-id>` | Zeigt ein Volume |
+| `DELETE /api/sandboxes/<sandbox-id>/shared-volumes/<volume-id>` | Trennt es von einer Sandbox |
+| `DELETE /api/shared-volumes/<volume-id>` | Löscht das Volume und seine Dateien |
+
+Gib beim Erstellen immer `region` an. `us-east-1` ist die einzige Region mit Shared Volumes.
+
+<span id="limits-and-price" />
+
+## Grenzen und Preis
+
+- Ein Volume hat **1 bis 100 GB**. Du legst die Größe beim Erstellen fest und kannst sie später nicht ändern.
+- Ein Konto kann insgesamt bis zu **20 Volumes und 200 GB** haben. Vor deiner ersten Zahlung: 2 Volumes und 10 GB.
+- Speicher kostet **$0.14 pro GB und Monat für die gesamte Größe**, vom Erstellen bis zum Löschen des Volumes.
+
+<span id="before-you-rely-on-it" />
+
+## Bevor du dich darauf verlässt
+
+- **Es gibt nur eine Kopie deiner Dateien und kein Backup.** Bewahre von allem, was du nicht neu erzeugen kannst, eine Kopie an einem anderen Ort auf.
+- **Ein Sandbox-Snapshot enthält die Dateien eines Shared Volumes nicht.** Verbinde das Volume mit der wiederhergestellten Sandbox, um sie zu nutzen.
+- **Änderungen erscheinen in einer anderen Sandbox, wenn sie die Datei erneut öffnet**, nicht solange die Datei offen bleibt. Wenn mehrere Sandboxes in dieselben Dateien schreiben, nutze `flock`; Sperren gelten über Sandboxes hinweg. Öffne die Sperrdatei zum Schreiben: `( flock 9; your-command ) 9>>/mnt/team/.lock`.
+- **Wenn das Volume voll ist, kann der Fehler spät kommen.** `No space left on device` erscheint eventuell erst, wenn ein Programm die Datei speichert oder schließt. Den freien Platz zeigt `df -h /mnt/team`.
+- Antwortet das Volume etwa eine Minute lang nicht, schlagen Dateioperationen mit `Input/output error` fehl, statt endlos zu warten. Sobald das Volume wieder da ist, funktioniert es von selbst.
