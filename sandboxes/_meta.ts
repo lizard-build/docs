@@ -7,6 +7,7 @@ export default {
   'preview-urls': 'Preview URLs',
   guides: 'Guides',
   volumes: 'Persistent Volumes',
+  'shared-volumes': 'Shared Volumes',
   environments: 'Environments',
   schedules: 'Schedules',
   dashboard: 'Dashboard',
