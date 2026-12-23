@@ -3,6 +3,7 @@ export default {
   quickstart: "क्विकस्टार्ट",
   'sdk-reference': "SDK संदर्भ",
   'openai-agents-sdk': "OpenAI Agents SDK",
+  'claude-managed-agents': "Claude Managed Agents",
   'code-interpreter': "Python चलाएं",
   'preview-urls': "पूर्वावलोकन URL",
   guides: "गाइड्स",

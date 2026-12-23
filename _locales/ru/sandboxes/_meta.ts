@@ -3,6 +3,7 @@ export default {
   quickstart: "Быстрый старт",
   'sdk-reference': "Справочник SDK",
   'openai-agents-sdk': "OpenAI Agents SDK",
+  'claude-managed-agents': "Claude Managed Agents",
   'code-interpreter': "Запуск Python",
   'preview-urls': "URL предпросмотра",
   guides: "Руководства",
