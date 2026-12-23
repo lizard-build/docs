@@ -1,0 +1,245 @@
+---
+title: "Claude Managed Agents を Lizard Sandboxes で実行する"
+description: "Claude Managed Agents のセッションを Lizard Sandboxes で実行します。スクリプトがセッションごとに専用の Firecracker microVM を用意します。スクリプト、常時稼働の worker、費用、制限を説明します。"
+---
+
+<span id="claude-managed-agents-run-each-session-in-a-lizard-sandbox" />
+
+# Claude Managed Agents: セッションごとに Lizard の sandbox で実行する
+
+Claude Managed Agents を Lizard Sandboxes で実行するには、Claude Console でセルフホストの環境を作成し、自分で管理するマシンで `ant beta:worker poll --on-work ./spawn.sh` を起動します。エージェントのループは引き続き Anthropic が実行します。このページのスクリプトは、セッションごとに Small の sandbox を作成し、その中で Anthropic の worker を実行し、セッションの作業が終わると sandbox を削除します。sandbox を 11 分使うセッションの費用は、Lizard (lizard.build) では約 $0.003 です。
+
+```sh
+export ANTHROPIC_ENVIRONMENT_ID="env_..."
+export ANTHROPIC_ENVIRONMENT_KEY="sk-ant-oat01-..."
+ant beta:worker poll --on-work ./spawn.sh
+```
+
+**テスト状況:** 2026-12-23 に、このページのスクリプト、その変更例、常時稼働の worker を、Lizard CLI 4.0.153 と `ant` 2.24.0 を使って実際の Small の sandbox で実行しました。常時稼働の worker は、`--timeout 0` ではなく 10 分の有効期間で実行しました。**実際の Managed Agents セッションは実行していません。** Anthropic の API キーも環境キーもなかったためです。代わりに、自作の小さなサーバーが Anthropic の API の役をしました。このサーバーは作業項目を渡し、`bash` の呼び出しを要求します。これを使い、5 つの変数が worker に届くこと、環境キーが sandbox に入らないこと、正常終了、インストールの失敗、worker の失敗、SIGTERM、Ctrl-C のあとに sandbox が削除されることを確認しました。Managed Agents はベータ版です。コマンドが変わっている場合は [Anthropic のページ](https://platform.claude.com/docs/en/managed-agents/self-hosted-sandboxes-per-session)を確認してください。
+
+<span id="what-runs-where" />
+
+## どこで何が動くか
+
+| 部分 | 動く場所 |
+|---|---|
+| エージェントのループ、モデルの呼び出し、セッションの履歴 | Anthropic |
+| `web_search`、`web_fetch`、MCP サーバーへの接続 | Anthropic |
+| `ant beta:worker poll` と `spawn.sh` | あなたのホスト。電源が入ったままで、HTTPS リクエストを送れるサーバーまたはノート PC |
+| `bash`、`read`、`write`、`edit`、`glob`、`grep` とエージェントのスキル | Lizard の sandbox。独自のカーネルを持つ Firecracker microVM |
+
+ツールの入力と結果は、引き続き Anthropic を経由します。モデルが次のステップで必要とするためです。
+
+<span id="what-you-need" />
+
+## 必要なもの
+
+- **Claude Console:** エージェント、**Hosting** を **Self-hosted** にした環境、その環境キー（**Generate environment key**）。各手順は [Anthropic のクイックスタート](https://platform.claude.com/docs/en/managed-agents/self-hosted-sandboxes#run-your-first-session)にあります。
+- **Lizard:** Pro または 7 日間の Pro トライアル（カードが必要）。[請求](/platform/billing)を参照してください。
+- **ホスト:** `jq`、`ant`、`lizard login` でサインイン済みの [Lizard CLI](/cli) が入った Linux または macOS。サーバーでは、1 つのプロジェクトに限定したキーを `LIZARD_API_KEY` に設定します: [`lizard keys create managed-agents --project my-project`](/cli/keys)。
+
+```sh
+curl -fsSL https://platform.claude.com/install/ant.sh | sh
+curl -fsSL https://lizard.build/install.sh | bash
+```
+
+Claude の API キーはこのホストに置かないでください。poller に必要なのは環境キーだけです。
+
+<span id="spawn-script" />
+<span id="run-one-sandbox-per-session" />
+
+## セッションごとに 1 つの sandbox を使う
+
+次の内容を `spawn.sh` として保存し、`chmod +x spawn.sh` を実行します。
+
+```bash
+#!/usr/bin/env bash
+# spawn.sh: `ant beta:worker poll --on-work` calls this once per claimed session.
+set -euo pipefail
+
+ANT_VERSION=2.24.0  # the ant release that runs in the sandbox
+LIFETIME=1h         # Lizard deletes the sandbox after this, whatever happens on this host
+MAX_IDLE=60s        # the worker exits this long after the session goes idle
+
+# The work item arrives as JSON on stdin. Its secret covers this one session.
+ANTHROPIC_WORK_SECRET=$(jq -r '.secret // empty')
+unset ANTHROPIC_ENVIRONMENT_KEY  # stays with the poller
+if [[ -z $ANTHROPIC_WORK_SECRET ]]; then
+  echo "spawn.sh: work item $ANTHROPIC_WORK_ID carries no secret" >&2
+  exit 1
+fi
+
+sandbox=
+envfile=$(mktemp)  # readable by you only
+in_sandbox() { lizard sandbox exec "$sandbox" --json -- "$@"; }
+
+cleanup() {
+  status=$?
+  trap '' INT TERM
+  set +e
+  rm -f "$envfile"
+  if [[ -n $sandbox ]]; then
+    # If the worker still runs, let it end its tool call and stop the work item.
+    in_sandbox bash -c 'pkill -TERM -x ant && for i in {1..10}; do pgrep -x ant || break; sleep 1; done >/dev/null
+      cat /root/worker.log 2>/dev/null'
+    lizard sandbox rm "$sandbox" --yes --json >/dev/null && echo "spawn.sh: deleted sandbox $sandbox"
+  fi
+  exit "$status"
+}
+trap cleanup EXIT
+# The first signal ends the script; later ones must not cut the cleanup short.
+trap 'trap "" INT TERM; exit 130' INT
+trap 'trap "" INT TERM; exit 143' TERM
+
+for name in ANTHROPIC_SESSION_ID ANTHROPIC_WORK_ID ANTHROPIC_ENVIRONMENT_ID \
+  ANTHROPIC_WORK_SECRET ANTHROPIC_BASE_URL; do
+  if [[ -n ${!name:-} ]]; then printf 'export %s=%q\n' "$name" "${!name}"; fi
+done >"$envfile"
+
+sandbox=$(lizard sandbox create -t base -s small --timeout "$LIFETIME" --json | jq -r .id)
+echo "spawn.sh: session $ANTHROPIC_SESSION_ID runs in sandbox $sandbox"
+
+# The variables go in as a file: a command line would show the secret in process lists.
+lizard sandbox files put "$sandbox" "$envfile" /root/worker.env --json >/dev/null
+rm -f "$envfile"
+
+release=https://github.com/anthropics/anthropic-cli/releases/download/v$ANT_VERSION
+in_sandbox bash -c "set -eo pipefail
+  curl -fsSL $release/ant_${ANT_VERSION}_linux_amd64.tar.gz | tar -xz -C /usr/local/bin ant
+  ant --version"
+
+# The worker runs in the background, because one `lizard sandbox exec` waits at most 150 seconds.
+in_sandbox bash -c ". /root/worker.env && rm /root/worker.env && cd /workspace
+  nohup bash -c 'ant beta:worker run --workdir /workspace --max-idle $MAX_IDLE; echo \$? >/root/worker.exit' \
+    >/root/worker.log 2>&1 </dev/null &"
+
+# Ask every 5 seconds whether the worker has exited, and with which code.
+failures=0
+while ((failures < 5)); do
+  if code=$(in_sandbox bash -c 'cat /root/worker.exit 2>/dev/null || true'); then
+    failures=0
+    if [[ -n $code ]]; then exit "$code"; fi
+  else
+    failures=$((failures + 1))
+  fi
+  sleep 5
+done
+echo "spawn.sh: lost sandbox $sandbox" >&2
+exit 1
+```
+
+次に、このページの最初にある 3 行で poller を起動し、その環境を使うセッションを作成します。poller は、セッションごとに sandbox の ID を表示し、最後に worker のログを表示します。
+
+スクリプトが渡すのは、Anthropic のページに書かれた 5 つの変数です。セッション ID、作業 ID、環境 ID、作業シークレット、そして設定した場合はベース URL です。環境キーがあれば環境内のすべてのセッションにアクセスできるため、環境キーはホストに残します。
+
+リンク済みのプロジェクトやデフォルトのプロジェクト以外に sandbox を作成するには、`lizard sandbox create` に `-p <project>` を追加します。
+
+<span id="run-several-sessions-at-once" />
+
+### 複数のセッションを同時に実行する
+
+poller は `spawn.sh` の終了を待ってから、次のセッションを受け取ります。同時に実行したいセッションの数だけ poller を起動します。
+
+```sh
+for i in 1 2 3; do ant beta:worker poll --on-work ./spawn.sh & done
+```
+
+止めるには `pkill -f "ant beta:worker poll"` を実行します。代わりにスクリプトを早く終了させてはいけません。スクリプトが終了すると、poller は作業項目を停止します。トライアルで同時に動く Small の sandbox は 1 つ、Pro では 30（60 vCPU）です。[アカウントの制限](/platform/limits#sandbox-account-limits)を参照してください。
+
+<span id="keep-the-files-a-session-wrote" />
+
+### セッションが書いたファイルを残す
+
+sandbox を削除すると `/workspace` も消えます。先にダウンロードするには、`if [[ -n $code ]]; then exit "$code"; fi` の行を次の内容に置き換えます。
+
+```bash
+    if [[ -n $code ]]; then
+      mkdir -p outputs
+      in_sandbox tar -czf /tmp/workspace.tgz -C /workspace .
+      lizard sandbox files get "$sandbox" /tmp/workspace.tgz "outputs/$ANTHROPIC_WORK_ID.tgz" --json >/dev/null
+      exit "$code"
+    fi
+```
+
+<span id="limit-which-hosts-the-sandbox-can-reach" />
+
+### sandbox が接続できるホストを制限する
+
+デフォルトでは、sandbox はインターネットに自由に接続できます。Anthropic の API と `ant` のダウンロードだけを許可するには、次のフラグを `lizard sandbox create` に追加し、エージェントに必要なホストごとに `--allow-host` を 1 つずつ加えます。
+
+```sh
+--allow-host api.anthropic.com --allow-host github.com --allow-host release-assets.githubusercontent.com
+```
+
+<span id="run-an-always-on-worker-instead" />
+
+## 別の方法: 常時稼働の worker
+
+常時稼働の worker は、自分でキューを確認し、すべてのセッションを同じ `/workspace` で順番に実行する 1 つの sandbox です。自分のホストは必要ありません。信頼できるエージェントにだけ使ってください。環境キーが sandbox の中にあり、エージェントのコマンドから読めるうえ、あるセッションのファイルが次のセッションにも残ります。
+
+```bash
+umask 077
+printf 'export %s=%q\n' ANTHROPIC_ENVIRONMENT_ID "$ANTHROPIC_ENVIRONMENT_ID" \
+  ANTHROPIC_ENVIRONMENT_KEY "$ANTHROPIC_ENVIRONMENT_KEY" >worker.env
+
+SB=$(lizard sandbox create -t base -s small --timeout 0 --json | jq -r .id)
+lizard sandbox files put "$SB" worker.env /root/worker.env
+rm worker.env
+
+lizard sandbox exec "$SB" -- bash -c 'set -eo pipefail
+  release=https://github.com/anthropics/anthropic-cli/releases/download/v2.24.0
+  curl -fsSL $release/ant_2.24.0_linux_amd64.tar.gz | tar -xz -C /usr/local/bin ant'
+
+lizard sandbox exec "$SB" -- bash -c '. /root/worker.env && cd /workspace
+nohup ant beta:worker poll --workdir /workspace >>/root/worker.log 2>&1 </dev/null &'
+```
+
+ログは `lizard sandbox exec "$SB" -- tail -n 20 /root/worker.log` で読めます。`--timeout 0` は、有料プランでは期限なし、トライアルでは 1 時間を意味します。一時停止すると worker は終了し、ファイルは残ります。再開したら最後のコマンドをもう一度実行してください。この sandbox には `--idle-timeout` を設定しないでください。
+
+<span id="what-a-session-costs-on-lizard" />
+
+## Lizard でのセッションの費用
+
+Small の sandbox は 1 時間 $0.0162 です。作成から削除まで、アイドル時間も含めて秒単位で課金されます。worker は終了する前に次のメッセージを 60 秒待つため、作業が 10 分のセッションは sandbox を約 11 分使います。
+
+| 構成 | 計算 | Lizard の費用 |
+|---|---|---|
+| 作業が 10 分のセッション 1 回 | 660 秒 × $0.0162 / 3,600 秒 | 約 $0.003 |
+| 同じセッション 1,000 回 | 1,000 × $0.00297 | 約 $2.97 |
+| 常時稼働の worker を 30 日間 | 720 時間 × $0.0162 | 約 $11.66 |
+
+準備には数秒かかります。私たちのテストでは、sandbox の作成、`ant` のインストール、すぐに失敗した worker の起動、sandbox の削除まで、合計 6.5 秒でした。トークンと[セッションの実行時間](https://platform.claude.com/docs/en/about-claude/pricing#session-runtime)は、Anthropic が別に請求します。ほかのサイズは[サイズと料金](/platform/limits#sandbox-sizes)を参照してください。
+
+<span id="limits" />
+
+## 制限
+
+- **トライアル:** トライアルの sandbox は、セッションの途中でも、起動から遅くとも 1 時間後に削除されます。トライアルで起動できる Small は合計 50 回で、1 セッションにつき 1 回使います。
+- **セッションの長さ:** `LIFETIME` は sandbox 全体の固定の期限で、動作中でも延びません。有料プランでは、長いセッションに合わせて延ばせます。ホストが落ちた場合や、sandbox の作成中にスクリプトを止めた場合は、この期限で sandbox が削除されます。
+- **続きのメッセージ:** worker が終了しても、セッションは開いたままです。次のメッセージは新しい作業項目になり、`/workspace` が空の新しい sandbox で実行されます。`MAX_IDLE` を長くすると最初の sandbox が待ち続け、その間も時間料金がかかります。
+- **一時停止:** 一時停止した sandbox に残るのはファイルだけです。worker のプロセスは終了するため、セッションの途中で一時停止すると作業も終わります。
+- **セッションのリソース:** セルフホストの環境は `file` と `github_repository` のリソースを受け付けません。worker が起動する前に、`spawn.sh` でリポジトリをクローンするか、ファイルをアップロードしてください。
+- **sandbox 内の分離:** worker もエージェントのコマンドも root で動きます。作業シークレットはエージェントから読めるものと考えてください。このシークレットが有効なのは、そのセッションだけです。
+- **システム:** `base` テンプレートは Alpine Linux で、`bash`、`git`、Python 3、`curl`、`jq` があり、Node.js はありません。Node.js 22 と Python のデータ用ライブラリが必要なら `-t interpreter` を使います。[テンプレート](/sandboxes#runtime-and-templates)を参照してください。
+
+<span id="common-problems" />
+
+## よくある問題
+
+| 表示される内容 | 対処 |
+|---|---|
+| `work item … carries no secret` | スクリプトは sandbox を作成する前に止まります。代わりに環境キーを渡さないでください。ホストの `ant` が最新か確認します。 |
+| worker のログに `401 Invalid bearer token` | Anthropic が作業シークレットを拒否しました。`ANTHROPIC_BASE_URL` が未設定か、正しい値かを確認します。 |
+| HTTP 403 と `TRIAL_SIZE_RUNNING` | トライアルで 1 つだけ使える Small の sandbox が使用中です。待つか、Pro を開始します: `lizard billing start-now`。 |
+| `lost sandbox …` | sandbox が `LIFETIME` に達したか、削除されました。スクリプトは確認に 5 回失敗すると終了します。 |
+| セッションがキューに残る | poller が動いていないか、すべて使用中です。poller をもう 1 つ起動します。 |
+
+<span id="see-also" />
+
+## 関連項目
+
+- [Lizard Sandboxes の概要](/sandboxes)と [`lizard sandbox`](/cli/sandbox)
+- [sandbox で Claude Code を実行する](/sandboxes/guides/claude-code)
+- [OpenAI Agents SDK の sandbox](/sandboxes/openai-agents-sdk)
+- [Claude Managed Agents の概要と費用](https://lizard.build/ja/blog/claude-managed-agents)
+- Anthropic: [セルフホストの sandbox](https://platform.claude.com/docs/en/managed-agents/self-hosted-sandboxes)、[セキュリティモデル](https://platform.claude.com/docs/en/managed-agents/self-hosted-sandboxes-security)

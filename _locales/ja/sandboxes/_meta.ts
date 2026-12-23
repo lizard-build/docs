@@ -3,6 +3,7 @@ export default {
   quickstart: "クイックスタート",
   'sdk-reference': "SDK リファレンス",
   'openai-agents-sdk': "OpenAI Agents SDK",
+  'claude-managed-agents': "Claude Managed Agents",
   'code-interpreter': "Python の実行",
   'preview-urls': "プレビュー URL",
   guides: "ガイド",
