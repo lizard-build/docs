@@ -11,6 +11,7 @@ export default {
   networking: "Сеть",
   addons: "Управляемые аддоны",
   sandboxes: "Sandboxes",
+  browsers: "Browsers",
   observability: "Наблюдаемость",
   cli: "Справочник CLI",
   dashboard: "Панель приложения",

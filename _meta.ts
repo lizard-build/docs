@@ -11,6 +11,7 @@ export default {
   networking: 'Networking',
   addons: 'Managed Addons',
   sandboxes: 'Sandboxes',
+  browsers: 'Browsers',
   observability: 'Observability',
   cli: 'CLI Reference',
   dashboard: 'App dashboard',

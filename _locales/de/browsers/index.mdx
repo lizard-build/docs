@@ -1,0 +1,149 @@
+---
+title: "Lizard Browsers: Chrome in der Cloud für Agenten"
+description: "Starte Chrome in der Cloud und steuere ihn mit Playwright, Puppeteer oder einem anderen CDP-Client. Schnellstart, Optionen, Preis, Limits, HTTP API und Fehler."
+---
+
+# Lizard Browsers
+
+Lizard Browsers sind Chrome-Browser in der Cloud, die dein Code über das Chrome DevTools Protocol (CDP) steuert, mit Playwright, Puppeteer oder jedem anderen CDP-Client. Ein Browser kann über einen [Residential-Proxy](/browsers/proxies) in einem Land deiner Wahl ins Internet gehen, Anmeldungen in einem [gespeicherten Profil](/browsers/profiles) behalten und CAPTCHAs selbst lösen. Du kannst ihm live zusehen.
+
+<span id="quickstart" />
+
+## Schnellstart
+
+Erstelle mit [`lizard keys`](/cli/keys) einen API-Schlüssel und setze ihn als `LIZARD_API_KEY`. Installiere dann Lizard SDK und Playwright:
+
+```bash
+npm i @lizard-build/sdk playwright-core
+pip install lizard-sdk playwright
+```
+
+`create()` antwortet, sobald Chrome läuft, meist nach 10 bis 20 Sekunden. Verbinde dich mit der CDP-URL und stoppe den Browser, wenn du fertig bist.
+
+```ts
+import { Lizard } from '@lizard-build/sdk';
+import { chromium } from 'playwright-core';
+
+const lizard = new Lizard({ project: 'my-project' });
+const browser = await lizard.browsers.create({ country: 'us', profile: 'new' });
+try {
+  const chrome = await chromium.connectOverCDP(browser.cdpUrl!);
+  const page = chrome.contexts()[0].pages()[0];
+  await page.goto('https://example.com');
+  console.log(await page.title());
+  await chrome.close(); // disconnects, so the script can exit
+} finally {
+  await browser.stop(); // saves the profile
+}
+```
+
+```python
+from lizard import Lizard
+from playwright.sync_api import sync_playwright
+
+lizard = Lizard(project="my-project")
+
+with lizard.browsers.create(country="us", profile="new") as browser, sync_playwright() as p:
+    chrome = p.chromium.connect_over_cdp(browser.cdp_url)
+    page = chrome.contexts[0].pages[0]
+    page.goto("https://example.com")
+    print(page.title())
+# the browser is stopped here
+```
+
+Im Terminal gibt [`lizard browser launch`](/cli/browser) dieselbe CDP-URL aus.
+
+`cdpUrl`, `liveUrl` und `desktopUrl` enthalten Zugriffstoken: Wer eine davon hat, kann den Browser steuern oder ihm zusehen. Halte sie aus Logs und Fehlerberichten heraus. `liveUrl` ist eine Seite, die den Browser live zeigt, `desktopUrl` zeigt den ganzen Desktop, auf dem er läuft.
+
+<span id="playwright-and-puppeteer" />
+
+## Playwright und Puppeteer
+
+- Puppeteer verbindet sich mit `puppeteer.connect({ browserWSEndpoint: browser.cdpUrl })`. Beende die Verbindung mit `chrome.disconnect()`.
+- Die Anmeldungen eines Profils liegen im ersten Kontext, `chrome.contexts()[0]`. Ein Kontext aus `newContext()` beginnt leer und wird nicht gespeichert.
+- `chrome.close()` trennt nur deinen Code. Der Browser läuft und wird berechnet, bis du ihn stoppst oder sein Zeitlimit endet.
+- Konsolenmeldungen kommen als Text an: `msg.text()` funktioniert, `msg.args()` enthält aber diesen Text und nicht die Objekte der Seite.
+- `pageerror`-Ereignisse kommen nie an. Um Fehler einer Seite zu sehen, höre in der Seite selbst auf `error`.
+
+<span id="options" />
+
+## Optionen
+
+In Python stehen die Optionen in snake_case, zum Beispiel `timeout_minutes`.
+
+| Option | Bedeutung |
+|---|---|
+| `country`, `city` | Über einen [Residential-Proxy](/browsers/proxies) an diesem Ort ins Internet gehen |
+| `proxy` | Dein eigener Proxy, zum Beispiel `http://user:pass@host:port` |
+| `profile` | Name oder ID eines [Profils](/browsers/profiles) oder `new` für ein neues |
+| `size` | `small`, `medium` (Standard) oder `large` |
+| `timeoutMinutes` | Den Browser nach so vielen Minuten stoppen, höchstens 7 Tage. Standard 60; `0` heißt ohne Limit |
+| `solveCaptchas` | CAPTCHAs automatisch lösen. Standardmäßig an |
+| `viewport` | `{ width, height }` in Pixeln. Standard 1920 × 1080 |
+| `fixedViewport` | Seiten werden immer in der Viewport-Größe gerendert, egal welche Größe dein Code verlangt. Standardmäßig an |
+| `allowResizing` | Dein Code darf die Fenstergröße über CDP ändern. Standardmäßig aus, weil Websites das bemerken können |
+| `metadata` | Bis zu 10 Labels, um den Browser später zu finden |
+| `idempotencyKey` | Ein Start lässt sich gefahrlos wiederholen: Derselbe Schlüssel gibt 24 Stunden lang den ersten Browser zurück |
+
+<span id="find-and-stop-browsers" />
+
+## Browser finden und stoppen
+
+```ts
+const running = await lizard.browsers.list({ status: 'running', metadata: { job: 'crawl-42' } });
+for (const browser of running) await browser.stop();
+```
+
+`list()` gibt bis zu 100 Browser pro Seite zurück, laufende zuerst. `iterate()` geht alle Seiten durch, `get(id)` gibt einen Browser zurück. Jeder meldet, wie lange er läuft (`durationSeconds`) und was das gekostet hat (`browserCost`).
+
+<span id="price" />
+
+## Preis
+
+Ein Browser kostet so viel wie eine Sandbox derselben Größe und wird pro Sekunde berechnet, solange er läuft:
+
+| Größe | vCPU | RAM | Disk | Preis pro Stunde |
+|---|---|---|---|---|
+| Small | 2 | 4 GB | 20 GB | $0.0162 |
+| Medium | 4 | 8 GB | 40 GB | $0.0324 |
+| Large | 8 | 16 GB | 80 GB | $0.0648 |
+
+Datenverkehr über den Residential-Proxy kostet zusätzlich [$3 pro GB](/browsers/proxies#traffic-and-price). Dein eigener Proxy und der Betrieb ohne Proxy kosten nichts extra. CAPTCHAs und die Live-Ansicht haben keinen eigenen Preis.
+
+## Limits
+
+Browser sind Sandboxes und zählen daher zu deinen [Kontolimits](/platform/limits#sandbox-account-limits). `limits()` gibt zurück, wie viele gerade laufen und wie viele du starten darfst. In der Pro-Testphase läuft immer nur eine Small-Sandbox, übergib dort also `size: 'small'`.
+
+## HTTP API
+
+```bash
+curl -X POST https://lizard.build/api/browsers \
+  -H "Authorization: Bearer $LIZARD_API_KEY" -H "Content-Type: application/json" \
+  -d '{"projectId": "proj_123", "country": "us", "profile": "new"}'
+```
+
+| Anfrage | Zweck |
+|---|---|
+| `POST /api/browsers` | Einen Browser starten |
+| `GET /api/browsers?projectId=<id>` | Browser auflisten |
+| `GET /api/browsers/<id>` | Einen Browser anzeigen |
+| `DELETE /api/browsers/<id>` | Ihn stoppen |
+| `GET /api/browsers/<id>/proxy`, `PATCH /api/browsers/<id>/proxy` | Seinen Proxy anzeigen oder ändern |
+| `GET /api/browsers/countries`, `GET /api/browsers/cities?country=de` | Verfügbare Orte |
+| `GET /api/browsers/limits` | Gerade laufende Browser und das Kontolimit |
+| `GET /api/browser-profiles`, `POST /api/browser-profiles` | Profile auflisten oder erstellen |
+
+<span id="errors" />
+
+## Fehler
+
+| Code | HTTP | Wann |
+|---|---|---|
+| `PROFILE_IN_USE` | 409 | Ein anderer laufender Browser nutzt das Profil. Stoppe ihn zuerst |
+| `PROFILE_NOT_FOUND` | 404 | Kein Profil mit diesem Namen oder dieser ID |
+| `BROWSER_START_FAILED` | 502 | Chrome ist nicht gestartet. Versuche es noch einmal |
+| `PROXY_NOT_CONFIGURED` | 503 | Residential-Proxys sind gerade nicht verfügbar |
+| `CITY_NOT_FOUND` | 400 | Keine Residential-Proxys in einer Stadt mit diesem Namen |
+| `CITY_BUSY` | 503 | In dieser Stadt ist gerade keine Adresse frei. Versuche es noch einmal oder übergib nur das Land |
+| `CITIES_NOT_AVAILABLE` | 503 | Städte sind gerade nicht verfügbar. Übergib nur das Land |
+| `BROWSER_NOT_RUNNING` | 409 | Proxy-Wechsel, Download oder Upload bei einem gestoppten Browser |

@@ -11,6 +11,7 @@ export default {
   networking: "Redes",
   addons: "Addons gestionados",
   sandboxes: "Sandboxes",
+  browsers: "Browsers",
   observability: "Observabilidad",
   cli: "Referencia de CLI",
   dashboard: "Panel de la app",

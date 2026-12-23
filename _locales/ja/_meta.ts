@@ -11,6 +11,7 @@ export default {
   networking: "ネットワーキング",
   addons: "Managed Addons",
   sandboxes: "Sandboxes",
+  browsers: "Browsers",
   observability: "オブザーバビリティ",
   cli: "CLI リファレンス",
   dashboard: "アプリ ダッシュボード",
