@@ -1,0 +1,113 @@
+---
+description: "1つのディスクを、実行中の複数の sandbox に同時にマウントします。コマンド、SDK、HTTP API、制限、料金、速度、別の場所に保存すべきデータを説明します。"
+---
+
+<span id="shared-volumes" />
+
+# Shared Volumes
+
+Shared Volume は、プロジェクト内の**実行中の複数の sandbox** が同時に使う1つのディスクです。各 sandbox は、選んだパスに読み書き可能または読み取り専用でマウントします。
+
+Shared Volumes は **`us-east-1`** でのみ使えます。ボリュームと sandbox は同じリージョンにある必要があります。
+
+<span id="shared-or-persistent" />
+
+## Shared と Persistent の違い
+
+|  | [Persistent Volume](/sandboxes/volumes) | Shared Volume |
+|---|---|---|
+| 同時に使える sandbox | 1つ | 複数 |
+| 接続するタイミング | sandbox の作成時 | sandbox の実行中ならいつでも |
+| パス | `/workspace` | 任意のパス（例: `/mnt/team`） |
+| 速度 | ローカルディスクと同程度 | ネットワーク経由 |
+| 課金対象 | 使用中の容量 | 使用量にかかわらず全容量 |
+
+Shared Volume は、複数の sandbox が読む大きなファイルや、sandbox 間での結果の受け渡しに使います。`node_modules`、git のチェックアウト、ビルドは sandbox 自身のディスクに置いてください。小さなファイルを多数扱う処理は、Shared Volume では何倍も遅くなります。
+
+<span id="create-and-mount" />
+
+## 作成とマウント
+
+```bash
+lizard shared-volume create team --size 20
+lizard shared-volume attach team <sandbox-id> --path /mnt/team
+lizard shared-volume attach team <other-sandbox-id> --path /mnt/team --read-only
+```
+
+すべてのボリュームと、それをマウントしている sandbox は `lizard shared-volume list` で確認できます。
+
+一時停止した sandbox はボリュームを切り離します。再開すると、通常は数秒以内に自動で再びマウントされます。それまでこのパスは sandbox 自身のディスク上の通常のフォルダーなので、`mountpoint -q /mnt/team` が成功するのを待ってから書き込んでください。
+
+<span id="typescript-and-python" />
+
+## TypeScript, Python
+
+```ts
+import { Lizard } from '@lizard-build/sdk';
+
+const lizard = new Lizard({ project: 'my-project' });
+const volume = await lizard.sharedVolumes.create('team', { sizeGb: 20 });
+const sandbox = await lizard.create('base');
+await lizard.sharedVolumes.attach(volume.id, sandbox.sandboxId, { path: '/mnt/team' });
+```
+
+```python
+from lizard import Lizard
+
+lizard = Lizard(project="my-project")
+volume = lizard.shared_volumes.create("team", size_gb=20)
+sandbox = lizard.create("base")
+lizard.shared_volumes.attach(volume.id, sandbox.sandbox_id, path="/mnt/team")
+```
+
+<span id="unmount-and-delete" />
+
+## 切断と削除
+
+```bash
+lizard shared-volume detach team <sandbox-id>
+lizard shared-volume rm team
+```
+
+切断すると、保留中の書き込みが先に保存され、ファイルは残ります。ボリュームを削除できるのは、すべての sandbox から切断した後だけです。**削除するとすべてのファイルが消え、復元できません。** プロジェクトを削除すると、その Shared Volumes も削除されます。
+
+<span id="http-api" />
+
+## HTTP API
+
+```bash
+curl -X POST https://lizard.build/api/shared-volumes \
+  -H "Authorization: Bearer $LIZARD_API_KEY" -H "Content-Type: application/json" \
+  -d '{"projectId": "proj_123", "name": "team", "sizeGb": 20, "region": "us-east-1"}'
+
+curl -X POST https://lizard.build/api/sandboxes/<sandbox-id>/shared-volumes \
+  -H "Authorization: Bearer $LIZARD_API_KEY" -H "Content-Type: application/json" \
+  -d '{"volumeId": "<volume-id>", "path": "/mnt/team", "readOnly": false}'
+```
+
+| リクエスト | 用途 |
+|---|---|
+| `GET /api/shared-volumes?projectId=<id>` | プロジェクトのボリュームとマウント先を一覧表示 |
+| `GET /api/shared-volumes/<volume-id>` | 1つのボリュームを表示 |
+| `DELETE /api/sandboxes/<sandbox-id>/shared-volumes/<volume-id>` | sandbox から切断 |
+| `DELETE /api/shared-volumes/<volume-id>` | ボリュームとそのファイルを削除 |
+
+作成時には必ず `region` を指定してください。Shared Volumes を使えるリージョンは `us-east-1` だけです。
+
+<span id="limits-and-price" />
+
+## 制限と料金
+
+- ボリュームの容量は **1〜100 GB** です。作成時に決め、後から変更できません。
+- 1つのアカウントで合計 **20 ボリューム、200 GB** まで使えます。最初の支払いの前は 2 ボリューム、10 GB までです。
+- 保存料金は、作成から削除まで**全容量に対して 1 GB あたり月額 $0.14** です。
+
+<span id="before-you-rely-on-it" />
+
+## 利用前の注意
+
+- **ファイルのコピーは1つだけで、バックアップはありません。** 作り直せないものは、別の場所にもコピーを保存してください。
+- **sandbox のスナップショットには Shared Volume のファイルは含まれません。** 使うには、復元した sandbox にボリュームを接続してください。
+- **変更は、別の sandbox がファイルを開き直したときに反映されます。** 開いたままでは反映されません。複数の sandbox が同じファイルに書き込む場合は `flock` を使ってください。ロックは sandbox 間でも有効です。ロックファイルは書き込み用に開きます: `( flock 9; your-command ) 9>>/mnt/team/.lock`。
+- **ボリュームがいっぱいのとき、エラーが遅れて出ることがあります。** `No space left on device` は、プログラムがファイルを保存するか閉じるときに初めて出る場合があります。空き容量は `df -h /mnt/team` で確認してください。
+- ボリュームが約1分間応答しないと、ファイル操作は待ち続けずに `Input/output error` で失敗します。ボリュームが復旧すると、自動的に再び使えるようになります。

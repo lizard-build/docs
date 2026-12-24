@@ -1,0 +1,97 @@
+---
+description: "Mount one disk in several running sandboxes at the same time. Commands, SDK, HTTP API, limits, price, speed, and what to keep elsewhere."
+---
+
+# Shared Volumes
+
+A Shared Volume is one disk that **several running sandboxes** of a project use at the same time. Each sandbox mounts it at a path you choose, read/write or read-only.
+
+Shared Volumes work in **`us-east-1`** only. The volume and the sandboxes must be in the same region.
+
+## Shared or Persistent?
+
+|  | [Persistent Volume](/sandboxes/volumes) | Shared Volume |
+|---|---|---|
+| Sandboxes at once | One | Many |
+| When you attach it | When you create the sandbox | Any time while the sandbox runs |
+| Path | `/workspace` | Any path you choose, such as `/mnt/team` |
+| Speed | Like a local disk | Over the network |
+| You pay for | Used space | The whole size, used or not |
+
+Use a Shared Volume for large files that several sandboxes read, or to pass results between sandboxes. Keep `node_modules`, git checkouts and builds on the sandbox's own disk: work with many small files is many times slower on a Shared Volume.
+
+## Create and mount
+
+```bash
+lizard shared-volume create team --size 20
+lizard shared-volume attach team <sandbox-id> --path /mnt/team
+lizard shared-volume attach team <other-sandbox-id> --path /mnt/team --read-only
+```
+
+See every volume and the sandboxes that mount it with `lizard shared-volume list`.
+
+A paused sandbox lets go of the volume. When you resume it, the volume is mounted again by itself, usually within seconds. Until then the path is an ordinary folder on the sandbox's own disk, so wait for `mountpoint -q /mnt/team` to succeed before you write there.
+
+## TypeScript and Python
+
+```ts
+import { Lizard } from '@lizard-build/sdk';
+
+const lizard = new Lizard({ project: 'my-project' });
+const volume = await lizard.sharedVolumes.create('team', { sizeGb: 20 });
+const sandbox = await lizard.create('base');
+await lizard.sharedVolumes.attach(volume.id, sandbox.sandboxId, { path: '/mnt/team' });
+```
+
+```python
+from lizard import Lizard
+
+lizard = Lizard(project="my-project")
+volume = lizard.shared_volumes.create("team", size_gb=20)
+sandbox = lizard.create("base")
+lizard.shared_volumes.attach(volume.id, sandbox.sandbox_id, path="/mnt/team")
+```
+
+## Unmount and delete
+
+```bash
+lizard shared-volume detach team <sandbox-id>
+lizard shared-volume rm team
+```
+
+Detaching saves pending writes first and keeps the files. You can delete a volume only after you detach it from every sandbox. **Deleting it removes all its files, and they cannot be restored.** Deleting the project deletes its Shared Volumes too.
+
+## HTTP API
+
+```bash
+curl -X POST https://lizard.build/api/shared-volumes \
+  -H "Authorization: Bearer $LIZARD_API_KEY" -H "Content-Type: application/json" \
+  -d '{"projectId": "proj_123", "name": "team", "sizeGb": 20, "region": "us-east-1"}'
+
+curl -X POST https://lizard.build/api/sandboxes/<sandbox-id>/shared-volumes \
+  -H "Authorization: Bearer $LIZARD_API_KEY" -H "Content-Type: application/json" \
+  -d '{"volumeId": "<volume-id>", "path": "/mnt/team", "readOnly": false}'
+```
+
+| Request | Purpose |
+|---|---|
+| `GET /api/shared-volumes?projectId=<id>` | List the project's volumes and where they are mounted |
+| `GET /api/shared-volumes/<volume-id>` | Show one volume |
+| `DELETE /api/sandboxes/<sandbox-id>/shared-volumes/<volume-id>` | Unmount it from a sandbox |
+| `DELETE /api/shared-volumes/<volume-id>` | Delete the volume and its files |
+
+Send `region` with every create. `us-east-1` is the only region with Shared Volumes.
+
+## Limits and price
+
+- A volume is **1 to 100 GB**. You choose the size when you create it and cannot change it later.
+- An account can have up to **20 volumes and 200 GB** in total. Before your first payment: 2 volumes and 10 GB.
+- Storage costs **$0.14 per GB-month for the whole size**, from the moment you create the volume until you delete it.
+
+## Before you rely on it
+
+- **There is one copy of your files and no backup.** Keep a copy elsewhere of anything you cannot make again.
+- **A sandbox snapshot does not include the files on a Shared Volume.** Attach the volume to the restored sandbox to use them.
+- **Changes appear in another sandbox when it opens the file again**, not while the file stays open. If several sandboxes write to the same files, use `flock`; locks work across sandboxes. Open the lock file for writing: `( flock 9; your-command ) 9>>/mnt/team/.lock`.
+- **When the volume is full, the error can come late.** `No space left on device` may appear only when a program saves or closes the file. Check free space with `df -h /mnt/team`.
+- If the volume stops answering for about a minute, file operations fail with `Input/output error` instead of waiting forever. The volume works again on its own once it is back.

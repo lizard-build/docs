@@ -1,0 +1,113 @@
+---
+description: "Подключите один диск к нескольким запущенным Sandbox одновременно. Команды, SDK, HTTP API, ограничения, цена, скорость и что хранить отдельно."
+---
+
+<span id="shared-volumes" />
+
+# Shared Volumes
+
+Shared Volume — это один диск, с которым одновременно работают **несколько запущенных Sandbox** одного проекта. Каждая Sandbox подключает его по выбранному вами пути: для чтения и записи или только для чтения.
+
+Shared Volumes работают только в регионе **`us-east-1`**. Том и Sandbox должны быть в одном регионе.
+
+<span id="shared-or-persistent" />
+
+## Shared или Persistent?
+
+|  | [Persistent Volume](/sandboxes/volumes) | Shared Volume |
+|---|---|---|
+| Сколько Sandbox одновременно | Одна | Много |
+| Когда подключается | При создании Sandbox | В любой момент, пока Sandbox работает |
+| Путь | `/workspace` | Любой, например `/mnt/team` |
+| Скорость | Как у локального диска | По сети |
+| За что вы платите | За занятое место | За весь размер, даже если он не занят |
+
+Shared Volume подходит для больших файлов, которые читают несколько Sandbox, и для передачи результатов между ними. `node_modules`, git-репозитории и сборки держите на собственном диске Sandbox: с множеством мелких файлов Shared Volume работает во много раз медленнее.
+
+<span id="create-and-mount" />
+
+## Создание и подключение
+
+```bash
+lizard shared-volume create team --size 20
+lizard shared-volume attach team <sandbox-id> --path /mnt/team
+lizard shared-volume attach team <other-sandbox-id> --path /mnt/team --read-only
+```
+
+Все тома и Sandbox, к которым они подключены, показывает `lizard shared-volume list`.
+
+Sandbox на паузе отпускает том. После возобновления том подключается сам, обычно за несколько секунд. До этого путь — обычная папка на собственном диске Sandbox, поэтому перед записью дождитесь, пока `mountpoint -q /mnt/team` завершится успешно.
+
+<span id="typescript-and-python" />
+
+## TypeScript, Python
+
+```ts
+import { Lizard } from '@lizard-build/sdk';
+
+const lizard = new Lizard({ project: 'my-project' });
+const volume = await lizard.sharedVolumes.create('team', { sizeGb: 20 });
+const sandbox = await lizard.create('base');
+await lizard.sharedVolumes.attach(volume.id, sandbox.sandboxId, { path: '/mnt/team' });
+```
+
+```python
+from lizard import Lizard
+
+lizard = Lizard(project="my-project")
+volume = lizard.shared_volumes.create("team", size_gb=20)
+sandbox = lizard.create("base")
+lizard.shared_volumes.attach(volume.id, sandbox.sandbox_id, path="/mnt/team")
+```
+
+<span id="unmount-and-delete" />
+
+## Отключение и удаление
+
+```bash
+lizard shared-volume detach team <sandbox-id>
+lizard shared-volume rm team
+```
+
+При отключении сначала сохраняются незаписанные данные, файлы остаются на томе. Удалить том можно только после отключения от всех Sandbox. **Удаление стирает все файлы тома, восстановить их нельзя.** При удалении проекта удаляются и его Shared Volumes.
+
+<span id="http-api" />
+
+## HTTP API
+
+```bash
+curl -X POST https://lizard.build/api/shared-volumes \
+  -H "Authorization: Bearer $LIZARD_API_KEY" -H "Content-Type: application/json" \
+  -d '{"projectId": "proj_123", "name": "team", "sizeGb": 20, "region": "us-east-1"}'
+
+curl -X POST https://lizard.build/api/sandboxes/<sandbox-id>/shared-volumes \
+  -H "Authorization: Bearer $LIZARD_API_KEY" -H "Content-Type: application/json" \
+  -d '{"volumeId": "<volume-id>", "path": "/mnt/team", "readOnly": false}'
+```
+
+| Запрос | Назначение |
+|---|---|
+| `GET /api/shared-volumes?projectId=<id>` | Список томов проекта и где они подключены |
+| `GET /api/shared-volumes/<volume-id>` | Показать один том |
+| `DELETE /api/sandboxes/<sandbox-id>/shared-volumes/<volume-id>` | Отключить том от Sandbox |
+| `DELETE /api/shared-volumes/<volume-id>` | Удалить том и его файлы |
+
+Указывайте `region` при каждом создании. `us-east-1` — единственный регион с Shared Volumes.
+
+<span id="limits-and-price" />
+
+## Ограничения и цена
+
+- Размер тома — **от 1 до 100 GB**. Он задаётся при создании и потом не меняется.
+- У одного аккаунта может быть до **20 томов и 200 GB** в сумме. До первого платежа: 2 тома и 10 GB.
+- Хранение стоит **$0.14 за GB в месяц за весь размер** с момента создания тома до его удаления.
+
+<span id="before-you-rely-on-it" />
+
+## Что важно учесть
+
+- **Файлы хранятся в одном экземпляре, резервной копии нет.** Держите в другом месте копию всего, что нельзя получить заново.
+- **Снимок Sandbox не содержит файлы Shared Volume.** Чтобы работать с ними, подключите том к восстановленной Sandbox.
+- **Изменения видны в другой Sandbox, когда она снова открывает файл**, а не пока он открыт. Если несколько Sandbox пишут в одни файлы, используйте `flock`: блокировки действуют между Sandbox. Открывайте файл блокировки на запись: `( flock 9; your-command ) 9>>/mnt/team/.lock`.
+- **Когда том заполнен, ошибка может прийти с опозданием.** `No space left on device` может появиться только при сохранении или закрытии файла. Свободное место показывает `df -h /mnt/team`.
+- Если том не отвечает около минуты, операции с файлами завершаются ошибкой `Input/output error`, а не ждут бесконечно. Когда том снова доступен, он начинает работать сам.
