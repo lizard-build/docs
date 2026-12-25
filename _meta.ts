@@ -13,6 +13,7 @@ export default {
   sandboxes: 'Sandboxes',
   observability: 'Observability',
   cli: 'CLI Reference',
+  'rest-api': 'REST API',
   dashboard: 'App dashboard',
   agents: 'Coding agents',
 };

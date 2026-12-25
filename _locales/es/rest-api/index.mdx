@@ -1,0 +1,216 @@
+---
+title: "Descripción general de la REST API"
+description: "Llama directamente a la REST API de Lizard: URL base, claves de API y claves con ámbito, convenciones de solicitudes y respuestas, formatos de error, códigos de estado, paginación, streaming y regiones."
+---
+
+# Descripción general de la REST API
+
+La CLI de Lizard, Lizard SDK y el panel usan una misma API HTTP. Todo lo que hacen lo puedes hacer con `curl` o `fetch`. Esta página cubre lo que tienen en común todas las llamadas. Los endpoints se enumeran en [Apps y plataforma](/rest-api/platform) y [Sandboxes](/rest-api/sandboxes).
+
+<span id="base-url" />
+
+## URL base
+
+```
+https://lizard.build
+```
+
+Todas las rutas empiezan por `/api`. Un solo host sirve todas las regiones: un servicio en `us-east-1` y otro en `eu-west-lim-a` se gestionan ambos a través de `https://lizard.build`. La región en la que se ejecuta un recurso es un campo de ese recurso, no parte de la URL. La CLI y el SDK leen `LIZARD_API_URL` cuando necesitas apuntarlos a otra URL base.
+
+<span id="authentication" />
+
+## Autenticación
+
+<span id="create-an-api-key" />
+
+### Crear una clave de API
+
+- Panel: **Settings → API keys**.
+- CLI: `lizard keys create <name>`. Añade `--project <id>` o `--workspace <id>` (ambos repetibles) para crear una clave con ámbito.
+- API: [`POST /api/account/api-keys`](/rest-api/platform#create-an-api-key). Necesita una sesión o una clave sin ámbitos.
+
+Una clave tiene la forma `liz_` seguida de 32 caracteres. La clave completa se devuelve una sola vez, al crearla. Lizard solo guarda un hash, y la lista de claves muestra una vista previa como `liz_3f9a1c2b…`.
+
+<span id="send-the-key" />
+
+### Enviar la clave
+
+Envía la clave en cualquiera de estas cabeceras:
+
+```bash
+curl https://lizard.build/api/auth/me -H "X-API-Key: $LIZARD_API_KEY"
+curl https://lizard.build/api/auth/me -H "Authorization: Bearer $LIZARD_API_KEY"
+```
+
+Envía una sola credencial por solicitud. Una solicitud con dos credenciales distintas (dos claves, o una clave y una cookie o un token de sesión) se rechaza con `400` y `{"error": "CONFLICTING_CREDENTIALS", ...}`.
+
+Una clave eliminada deja de funcionar al instante en la región que atendió la eliminación. Las demás regiones reciben el aviso de inmediato y, si ese mensaje se pierde, su copia en caché de la clave caduca en 60 segundos como máximo.
+
+<span id="scoped-keys" />
+
+### Claves con ámbito
+
+Una clave sin ámbitos actúa como toda tu cuenta. Una clave con ámbito enumera los workspaces y proyectos a los que puede llegar:
+
+```json
+{ "name": "ci", "scopes": [{ "type": "project", "id": "Vq3kT9xP2mLw8RbN4cYzA" }] }
+```
+
+Para limitar una clave a un workspace debes ser miembro de ese workspace. Para limitarla a un proyecto debes ser miembro de ese proyecto; la cuenta que creó un proyecto lo es.
+
+Una clave con ámbito solo funciona dentro de sus ámbitos. Un ámbito de workspace cubre todos los proyectos de ese workspace. Un recurso fuera del ámbito responde como si no existiera, normalmente con `404` y a veces con `403`. Una clave con ámbito tampoco puede:
+
+- listar, crear ni eliminar claves de API (`403`, `ACCOUNT_SCOPE_REQUIRED`). Una clave con ámbito no puede crear claves aquí. (`withSessionKey` al crear un sandbox sigue escribiendo en ese sandbox una clave limitada a su proyecto; se elimina junto con el sandbox.)
+- crear un workspace, ni renombrar o eliminar uno (`403`, `ACCOUNT_SCOPE_REQUIRED`);
+- leer ni cambiar los precios de reventa de un workspace, ni cambiar sus límites (`403`, `ACCOUNT_SCOPE_REQUIRED`);
+- listar, invitar ni quitar miembros de workspaces o proyectos (`403`);
+- leer la facturación de la cuenta: saldo, transacciones, métodos de pago, la suscripción, `/api/billing/account` (`403`, `ACCOUNT_SCOPE_REQUIRED`);
+- crear un proyecto fuera de un workspace que cubra. Una clave con solo ámbitos de proyecto no puede crear proyectos en absoluto (`403`, `PROJECT_OUT_OF_SCOPE`).
+
+Una clave con ámbito nunca ve personas. `GET /api/auth/me` devuelve solo `{"scoped": true, "scopes": [...]}`, las listas de miembros llegan vacías y se omiten los campos que nombran a una persona (como quién lanzó un despliegue). Si el propietario del workspace fijó precios de reventa, una clave con ámbito ve los precios y los costes multiplicados por ellos.
+
+<span id="oauth-app-tokens" />
+
+### Tokens de apps OAuth
+
+Un token que una app OAuth obtuvo mediante el inicio de sesión de Lizard no puede gestionar claves de API, leer ni cambiar la facturación, ni invitar miembros. Esas llamadas responden `403` con `{"error": "SESSION_REQUIRED", ...}`.
+
+<span id="requests-and-responses" />
+
+## Solicitudes y respuestas
+
+- Envía los cuerpos de las solicitudes como JSON con `Content-Type: application/json`. Un cuerpo que no es JSON válido se rechaza con `400` y `"code": "INVALID_JSON"`.
+- La subida de un tarball son bytes sin procesar con `Content-Type: application/octet-stream`.
+- El cuerpo de una solicitud puede ocupar hasta 150 MB. Uno mayor recibe `413`.
+- Las respuestas son JSON, salvo los endpoints de streaming (consulta [Streaming](#streaming)) y las respuestas `204 No Content`.
+- Los ID son cadenas opacas, por ejemplo `Vq3kT9xP2mLw8RbN4cYzA`. No los analices.
+- Las horas son milisegundos Unix (`1766700000000`), salvo que un campo indique otra cosa. Las series temporales de métricas usan segundos Unix.
+- Dos rutas contienen dos puntos literales: `POST /api/projects/:id/config:apply` y `GET /api/projects/:id/variables:refs`. Envíalos tal cual.
+
+<span id="errors" />
+
+### Errores
+
+La mayoría de los errores tienen un solo campo:
+
+```json
+{ "error": "App not found" }
+```
+
+Algunos llevan un código legible por máquina en `error` y el texto en `message`:
+
+```json
+{
+  "error": "ACCOUNT_SCOPE_REQUIRED",
+  "message": "API keys: a scoped API key cannot create keys. Use a key with no scopes, or the dashboard."
+}
+```
+
+Otros ponen el texto en `error` y el código en `code`:
+
+```json
+{ "error": "No project to use: this workspace has none. Create one with `lizard init`.", "code": "NO_DEFAULT_PROJECT" }
+```
+
+Para mostrar un error, usa `message` cuando `error` sea un código en mayúsculas y, si no, usa `error`. Para decidir según el error, lee `code`, o `error` cuando sea un código en mayúsculas. La CLI hace lo mismo.
+
+Una solicitud que no pasa la validación recibe `400`. `error` es un único mensaje (`"replicas must be an integer between 1 and 10"`) o el resultado del validador como cadena JSON (`"{\"formErrors\":[],\"fieldErrors\":{\"name\":[\"Required\"]}}"`).
+
+Los errores que surgen fuera de una ruta (una ruta desconocida, un cuerpo demasiado grande o que no es JSON) usan el formato del framework del servidor:
+
+```json
+{ "statusCode": 404, "error": "Not Found", "message": "Route GET:/api/nope not found" }
+```
+
+<span id="payment-required" />
+
+### Pago requerido
+
+Crear o iniciar algo en un workspace que no puede pagar responde `402`:
+
+```json
+{
+  "error": "INSUFFICIENT_CREDITS",
+  "code": "PAYMENT_REQUIRED",
+  "status": "subscription_required",
+  "balanceCents": 0,
+  "availableCents": 0,
+  "topupUrl": "https://lizard.build/…",
+  "subscribeUrl": "https://lizard.build/…",
+  "billingUrl": "https://lizard.build/…",
+  "message": "Start Pro ($19/month) to deploy."
+}
+```
+
+Usa `code: "PAYMENT_REQUIRED"` para detectarlo y abre el enlace que corresponda a `status`. Una clave con ámbito recibe `balanceCents` y `availableCents` como `null`. Las cuentas de prueba que alcanzan su número de servicios o bases de datos reciben `402` con `code` `TRIAL_APP_LIMIT` o `TRIAL_ADDON_LIMIT` y un objeto `limits`.
+
+<span id="status-codes" />
+
+### Códigos de estado
+
+| Código | Significado |
+|---|---|
+| `200` | Hecho. El cuerpo es el resultado. |
+| `201` | Creado. |
+| `204` | Hecho, sin cuerpo. |
+| `400` | La solicitud no es válida (campo incorrecto, región desconocida, nada que redesplegar). |
+| `401` | No hay una credencial válida (`"Unauthorized"`), o la cuenta se eliminó. |
+| `402` | El workspace no puede pagar esto: consulta [Pago requerido](#payment-required). |
+| `403` | No permitido: no eres miembro, no eres el propietario, fuera del ámbito de la clave, cuenta suspendida (`"Account suspended"`). |
+| `404` | No encontrado, o no visible para esta credencial. |
+| `409` | Conflicto: el nombre está ocupado, la revisión de la configuración ha cambiado, la app está pausada o el proyecto está en la papelera (`"Project is being deleted"`). |
+| `410` | El endpoint se retiró. El cuerpo indica cuál usar. |
+| `413` | El cuerpo ocupa más de 150 MB. |
+| `429` | Se alcanzó un límite del workspace (`"code": "WORKSPACE_USAGE_LIMIT"`). |
+| `500` | Error del servidor. `error` contiene el mensaje. |
+| `502` | Falló un paso posterior al guardado. En `config:apply`, tu cambio está guardado; vuelve a intentar la llamada. |
+| `503` | Una dependencia no está disponible en este momento (por ejemplo `"Logs not available"`). |
+
+<span id="rate-limits" />
+
+### Límites de solicitudes
+
+Las solicitudes están limitadas por lo que inician y consumen: los inicios de sandboxes por minuto, hora y día dependen de tu plan (consulta [Límites](/platform/limits)), los topes de CPU, memoria y disco del propietario de un workspace responden `429` con `WORKSPACE_USAGE_LIMIT`, y tu plan limita réplicas, servicios y bases de datos. No consultes en bucles cerrados: los logs de build y de ejecución están disponibles como streams.
+
+<span id="pagination" />
+
+### Paginación
+
+La mayoría de las listas lo devuelven todo en un solo array. Las excepciones:
+
+- `GET /api/billing/transactions`: `?limit=` (1–100, por defecto 20) y `?cursor=`. Devuelve el `nextCursor` de la página anterior; `null` significa que no hay más páginas.
+- `GET /api/apps/:id/logs/history`: `?limit=` (hasta 2000) y `?before=<entry id>`. Devuelve `oldest` para retroceder más.
+- `GET /api/builds/:id/log-chunk`: `?before=<offset>` y `?size=`. Devuelve `start` para retroceder más.
+
+<span id="streaming" />
+
+### Streaming
+
+Los logs de compilación y de ejecución son Server-Sent Events (`Content-Type: text/event-stream`). Lee el cuerpo de la respuesta línea a línea: las líneas `data:` contienen la carga útil, `event:` nombra un evento, `id:` da un ID de evento y las líneas que empiezan por `:` son keep-alives que debes omitir.
+
+```bash
+curl -N https://lizard.build/api/builds/$BUILD_ID/logs -H "X-API-Key: $LIZARD_API_KEY"
+```
+
+`curl -N` desactiva el búfer para que veas las líneas a medida que llegan. Cada endpoint de streaming describe sus eventos; consulta [logs de compilación](/rest-api/platform#stream-build-logs) y [logs de ejecución](/rest-api/platform#runtime-logs).
+
+<span id="regions" />
+
+## Regiones
+
+[`GET /api/regions`](/rest-api/platform#list-regions) lista las regiones en las que puedes desplegar, por ejemplo `us-east-1` (US East) y `eu-west-lim-a` (EU West). Pasa un ID de región como `region` cuando crees un servicio o un addon. Sin él, los servicios y addons nuevos van a `us-east-1`.
+
+<span id="trash" />
+
+## Papelera
+
+Eliminar un proyecto, un servicio subido o un addon lo mueve a la papelera durante 3 días. Puedes restaurarlo hasta entonces. Pasados 3 días se elimina definitivamente. Un servicio desplegado desde GitHub se elimina al instante.
+
+<span id="see-also" />
+
+## Véase también
+
+- [Endpoints de apps y plataforma](/rest-api/platform)
+- [Endpoints de sandboxes](/rest-api/sandboxes)
+- [Referencia de la CLI](/cli)
+- [`lizard keys`](/cli/keys)
