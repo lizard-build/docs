@@ -1,0 +1,150 @@
+---
+title: "Lizard Browsers: облачный Chrome для агентов"
+description: "Запустите Chrome в облаке и управляйте им через Playwright, Puppeteer или любой CDP-клиент. Быстрый старт, параметры, цена, лимиты, HTTP API и ошибки."
+---
+
+# Lizard Browsers
+
+Lizard Browsers — это браузеры Chrome в облаке, которыми ваш код управляет по протоколу Chrome DevTools Protocol (CDP) через Playwright, Puppeteer или любой другой CDP-клиент. Браузер может выходить в интернет через [резидентный прокси](/browsers/proxies) в выбранной стране, хранить входы на сайты в [сохранённом профиле](/browsers/profiles) и сам решать CAPTCHA. За его работой можно наблюдать вживую.
+
+<span id="quickstart" />
+
+## Быстрый старт
+
+Создайте API-ключ командой [`lizard keys`](/cli/keys) и задайте его в `LIZARD_API_KEY`. Затем установите Lizard SDK и Playwright:
+
+```bash
+npm i @lizard-build/sdk playwright-core
+pip install lizard-sdk playwright
+```
+
+`create()` отвечает, когда Chrome уже работает, обычно через 2–15 секунд. Подключитесь к его CDP URL и остановите браузер, когда закончите.
+
+```ts
+import { Lizard } from '@lizard-build/sdk';
+import { chromium } from 'playwright-core';
+
+const lizard = new Lizard({ project: 'my-project' });
+const browser = await lizard.browsers.create({ country: 'us', profile: 'new' });
+try {
+  const chrome = await chromium.connectOverCDP(browser.cdpUrl!);
+  const page = chrome.contexts()[0].pages()[0];
+  await page.goto('https://example.com');
+  console.log(await page.title());
+  await chrome.close(); // disconnects, so the script can exit
+} finally {
+  await browser.stop(); // saves the profile
+}
+```
+
+```python
+from lizard import Lizard
+from playwright.sync_api import sync_playwright
+
+lizard = Lizard(project="my-project")
+
+with lizard.browsers.create(country="us", profile="new") as browser, sync_playwright() as p:
+    chrome = p.chromium.connect_over_cdp(browser.cdp_url)
+    page = chrome.contexts[0].pages[0]
+    page.goto("https://example.com")
+    print(page.title())
+# the browser is stopped here
+```
+
+В терминале тот же CDP URL выводит [`lizard browser launch`](/cli/browser).
+
+`cdpUrl`, `liveUrl` и `desktopUrl` содержат токены доступа: любой, у кого есть такой адрес, может управлять браузером или смотреть за ним. Не пишите их в логи и отчёты об ошибках. `liveUrl` — страница, где браузер виден вживую, а `desktopUrl` показывает весь рабочий стол, на котором он запущен.
+
+<span id="playwright-and-puppeteer" />
+
+## Playwright и Puppeteer
+
+- Puppeteer подключается через `puppeteer.connect({ browserWSEndpoint: browser.cdpUrl })`. В конце вызовите `chrome.disconnect()`.
+- Входы профиля находятся в первом контексте, `chrome.contexts()[0]`. Контекст, созданный через `newContext()`, начинается пустым и не сохраняется.
+- `chrome.close()` только отключает ваш код. Браузер работает и оплачивается, пока вы его не остановите или не закончится его время.
+- Сообщения консоли приходят текстом: `msg.text()` работает, а `msg.args()` содержит этот же текст, а не объекты страницы.
+- События `pageerror` не приходят. Чтобы видеть ошибки страницы, слушайте `error` в самой странице.
+
+<span id="options" />
+
+## Параметры
+
+В Python параметры пишутся в snake_case, например `timeout_minutes`.
+
+| Параметр | Значение |
+|---|---|
+| `country` | Выходить через [резидентный прокси](/browsers/proxies) в этом месте |
+| `proxy` | Ваш прокси, например `http://user:pass@host:port` |
+| `profile` | Имя или ID [профиля](/browsers/profiles) либо `new` для нового |
+| `size` | `small`, `medium` (по умолчанию), `large` или `big` |
+| `timeoutMinutes` | Остановить браузер через столько минут, не больше 7 дней. По умолчанию 60; `0` — без ограничения |
+| `solveCaptchas` | Решать CAPTCHA автоматически. По умолчанию включено |
+| `viewport` | `{ width, height }` в пикселях. По умолчанию 1920 × 1080 |
+| `fixedViewport` | Страницы всегда рисуются в размере viewport, какой бы размер ни просил код. По умолчанию включено |
+| `allowResizing` | Код может менять размер окна через CDP. По умолчанию выключено: сайты могут заметить изменение размера |
+| `metadata` | До 10 меток, по которым браузер можно найти позже |
+| `idempotencyKey` | Запуск можно безопасно повторить: тот же ключ в течение 24 часов вернёт первый браузер |
+
+<span id="find-and-stop-browsers" />
+
+## Поиск и остановка браузеров
+
+```ts
+const running = await lizard.browsers.list({ status: 'running', metadata: { job: 'crawl-42' } });
+for (const browser of running) await browser.stop();
+```
+
+`list()` возвращает до 100 браузеров на странице, сначала работающие. `iterate()` проходит по всем страницам, а `get(id)` возвращает один браузер. Каждый сообщает, сколько он работает (`durationSeconds`) и сколько это стоило (`browserCost`).
+
+<span id="price" />
+
+## Цена
+
+Браузер стоит столько же, сколько Sandbox того же размера, и оплачивается посекундно, пока работает:
+
+| Размер | vCPU | ОЗУ | Диск | Цена в час |
+|---|---|---|---|---|
+| Small | 2 | 4 ГБ | 20 ГБ | $0.0162 |
+| Medium | 4 | 8 ГБ | 40 ГБ | $0.0324 |
+| Large | 8 | 16 ГБ | 80 ГБ | $0.0648 |
+| Big | 16 | 32 ГБ | 120 ГБ | $0.1296 |
+
+Трафик резидентного прокси стоит ещё [$3 за ГБ](/browsers/proxies#traffic-and-price). За свой прокси и за работу без прокси доплаты нет. CAPTCHA и просмотр вживую отдельно не оплачиваются.
+
+<span id="limits" />
+
+## Лимиты
+
+Браузеры — это Sandboxes, поэтому они входят в [лимиты аккаунта](/platform/limits#sandbox-account-limits). `limits()` возвращает, сколько браузеров работает сейчас и сколько можно запустить. В пробном периоде Pro одновременно работают один браузер Small и один Medium, каждый не дольше часа.
+
+## HTTP API
+
+```bash
+curl -X POST https://lizard.build/api/browsers \
+  -H "Authorization: Bearer $LIZARD_API_KEY" -H "Content-Type: application/json" \
+  -d '{"projectId": "proj_123", "country": "us", "profile": "new"}'
+```
+
+| Запрос | Назначение |
+|---|---|
+| `POST /api/browsers` | Запустить браузер |
+| `GET /api/browsers?projectId=<id>` | Список браузеров |
+| `GET /api/browsers/<id>` | Показать один браузер |
+| `DELETE /api/browsers/<id>` | Остановить его |
+| `GET /api/browsers/<id>/proxy`, `PATCH /api/browsers/<id>/proxy` | Показать или сменить его прокси |
+| `GET /api/browsers/countries` | Страны, откуда можно выходить |
+| `GET /api/browsers/limits` | Сколько браузеров работает и лимит аккаунта |
+| `GET /api/browser-profiles`, `POST /api/browser-profiles` | Список профилей или новый профиль |
+
+<span id="errors" />
+
+## Ошибки
+
+| Код | HTTP | Когда |
+|---|---|---|
+| `PROFILE_IN_USE` | 409 | Профиль занят другим работающим браузером. Сначала остановите его |
+| `PROFILE_NOT_FOUND` | 404 | Нет профиля с таким именем или ID |
+| `BROWSER_START_FAILED` | 502 | Chrome не запустился. Попробуйте ещё раз |
+| `TRIAL_PROXY_USED` | 403 | 100 МБ трафика резидентного прокси в пробном периоде закончились. Запускайте без прокси или со своим, либо начните Pro |
+| `PROXY_NOT_CONFIGURED` | 503 | Резидентные прокси сейчас недоступны |
+| `BROWSER_NOT_RUNNING` | 409 | Смена прокси, скачивание или загрузка в остановленном браузере |

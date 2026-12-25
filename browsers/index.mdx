@@ -1,0 +1,136 @@
+---
+title: "Lizard Browsers: cloud Chrome for agents"
+description: "Start Chrome in the cloud and drive it with Playwright, Puppeteer or any CDP client. Quickstart, options, price, limits, HTTP API and errors."
+---
+
+# Lizard Browsers
+
+Lizard Browsers are Chrome browsers in the cloud that your code drives over the Chrome DevTools Protocol (CDP), with Playwright, Puppeteer or any other CDP client. A browser can go out through a [residential proxy](/browsers/proxies) in a country you choose, keep logins in a [saved profile](/browsers/profiles), and solve CAPTCHAs on its own. You can watch it live while it works.
+
+## Quickstart
+
+Create an API key with [`lizard keys`](/cli/keys) and set it as `LIZARD_API_KEY`. Then install Lizard SDK and Playwright:
+
+```bash
+npm i @lizard-build/sdk playwright-core
+pip install lizard-sdk playwright
+```
+
+`create()` answers once Chrome is running, usually in 2 to 15 seconds. Connect to its CDP URL, and stop the browser when you are done.
+
+```ts
+import { Lizard } from '@lizard-build/sdk';
+import { chromium } from 'playwright-core';
+
+const lizard = new Lizard({ project: 'my-project' });
+const browser = await lizard.browsers.create({ country: 'us', profile: 'new' });
+try {
+  const chrome = await chromium.connectOverCDP(browser.cdpUrl!);
+  const page = chrome.contexts()[0].pages()[0];
+  await page.goto('https://example.com');
+  console.log(await page.title());
+  await chrome.close(); // disconnects, so the script can exit
+} finally {
+  await browser.stop(); // saves the profile
+}
+```
+
+```python
+from lizard import Lizard
+from playwright.sync_api import sync_playwright
+
+lizard = Lizard(project="my-project")
+
+with lizard.browsers.create(country="us", profile="new") as browser, sync_playwright() as p:
+    chrome = p.chromium.connect_over_cdp(browser.cdp_url)
+    page = chrome.contexts[0].pages[0]
+    page.goto("https://example.com")
+    print(page.title())
+# the browser is stopped here
+```
+
+From a terminal, [`lizard browser launch`](/cli/browser) prints the same CDP URL.
+
+`cdpUrl`, `liveUrl` and `desktopUrl` carry access tokens: anyone with one can control or watch the browser. Keep them out of logs and error reports. `liveUrl` is a page that shows the browser live, and `desktopUrl` shows the whole desktop it runs on.
+
+## Playwright and Puppeteer
+
+- Puppeteer connects with `puppeteer.connect({ browserWSEndpoint: browser.cdpUrl })`. End with `chrome.disconnect()`.
+- A profile's logins are in the first context, `chrome.contexts()[0]`. A context you make with `newContext()` starts empty and is not saved.
+- `chrome.close()` only disconnects your code. The browser runs, and is billed, until you stop it or its time limit ends.
+- Console messages arrive as text: `msg.text()` works, but `msg.args()` holds that text and not the page's objects.
+- `pageerror` events never arrive. To see a page's errors, listen for `error` in the page itself.
+
+## Options
+
+Python spells the options in snake_case, such as `timeout_minutes`.
+
+| Option | Meaning |
+|---|---|
+| `country` | Go out through a [residential proxy](/browsers/proxies) there |
+| `proxy` | Your own proxy, such as `http://user:pass@host:port` |
+| `profile` | The name or ID of a [profile](/browsers/profiles), or `new` for a new one |
+| `size` | `small`, `medium` (default), `large` or `big` |
+| `timeoutMinutes` | Stop the browser after this many minutes, at most 7 days. Default 60; `0` means no limit |
+| `solveCaptchas` | Solve CAPTCHAs automatically. Default on |
+| `viewport` | `{ width, height }` in pixels. Default 1920 × 1080 |
+| `fixedViewport` | Pages always render at the viewport size, whatever size your code asks for. Default on |
+| `allowResizing` | Your code may resize the window over CDP. Default off, because sites can notice a resized window |
+| `metadata` | Up to 10 labels to find the browser by later |
+| `idempotencyKey` | Makes a launch safe to repeat: the same key within 24 hours returns the first browser |
+
+## Find and stop browsers
+
+```ts
+const running = await lizard.browsers.list({ status: 'running', metadata: { job: 'crawl-42' } });
+for (const browser of running) await browser.stop();
+```
+
+`list()` returns up to 100 browsers a page, running ones first. `iterate()` follows every page, and `get(id)` returns one browser. Each reports how long it has run (`durationSeconds`) and what that has cost (`browserCost`).
+
+## Price
+
+A browser costs the same as a sandbox of its size, billed per second while it runs:
+
+| Size | vCPU | RAM | Disk | Price per hour |
+|---|---|---|---|---|
+| Small | 2 | 4 GB | 20 GB | $0.0162 |
+| Medium | 4 | 8 GB | 40 GB | $0.0324 |
+| Large | 8 | 16 GB | 80 GB | $0.0648 |
+| Big | 16 | 32 GB | 120 GB | $0.1296 |
+
+Residential proxy traffic costs [$3 per GB](/browsers/proxies#traffic-and-price) on top. Your own proxy and no proxy cost nothing extra. CAPTCHAs and the live view have no separate price.
+
+## Limits
+
+Browsers are sandboxes, so they count toward your [account limits](/platform/limits#sandbox-account-limits). `limits()` returns how many run now and how many you may run. The Pro trial runs one Small and one Medium browser at a time, each for up to an hour.
+
+## HTTP API
+
+```bash
+curl -X POST https://lizard.build/api/browsers \
+  -H "Authorization: Bearer $LIZARD_API_KEY" -H "Content-Type: application/json" \
+  -d '{"projectId": "proj_123", "country": "us", "profile": "new"}'
+```
+
+| Request | Purpose |
+|---|---|
+| `POST /api/browsers` | Start a browser |
+| `GET /api/browsers?projectId=<id>` | List browsers |
+| `GET /api/browsers/<id>` | Show one browser |
+| `DELETE /api/browsers/<id>` | Stop it |
+| `GET /api/browsers/<id>/proxy`, `PATCH /api/browsers/<id>/proxy` | Show or change its proxy |
+| `GET /api/browsers/countries` | Countries you can go out from |
+| `GET /api/browsers/limits` | Browsers running now and the account limit |
+| `GET /api/browser-profiles`, `POST /api/browser-profiles` | List or create profiles |
+
+## Errors
+
+| Code | HTTP | When |
+|---|---|---|
+| `PROFILE_IN_USE` | 409 | Another running browser uses the profile. Stop it first |
+| `PROFILE_NOT_FOUND` | 404 | No profile with that name or ID |
+| `BROWSER_START_FAILED` | 502 | Chrome did not start. Try again |
+| `TRIAL_PROXY_USED` | 403 | The trial's 100 MB of residential proxy traffic is used. Use no proxy or your own, or start Pro |
+| `PROXY_NOT_CONFIGURED` | 503 | Residential proxies are not available right now |
+| `BROWSER_NOT_RUNNING` | 409 | A proxy change, download or upload on a browser that has stopped |

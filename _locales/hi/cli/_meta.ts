@@ -44,6 +44,7 @@ export default {
   '-- sandboxes': { type: 'separator', title: "Sandboxes" },
   sandbox: 'sandbox',
   volume: 'volume',
+  browser: 'browser',
   agents: 'agents',
   '-- github': { type: 'separator', title: "GitHub" },
   git: 'git',

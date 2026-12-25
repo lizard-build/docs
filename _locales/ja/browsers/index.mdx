@@ -1,0 +1,150 @@
+---
+title: "Lizard Browsers: エージェントのためのクラウド Chrome"
+description: "クラウドで Chrome を起動し、Playwright、Puppeteer、または任意の CDP クライアントで操作します。クイックスタート、オプション、料金、制限、HTTP API、エラーを説明します。"
+---
+
+# Lizard Browsers
+
+Lizard Browsers は、クラウドで動く Chrome ブラウザーです。Playwright、Puppeteer、またはその他の CDP クライアントを使い、Chrome DevTools Protocol（CDP）でコードから操作します。選んだ国の[住宅用プロキシ](/browsers/proxies)から接続し、ログイン状態を[保存済みプロファイル](/browsers/profiles)に残し、CAPTCHA を自動で解くことができます。動作中の様子はライブで見られます。
+
+<span id="quickstart" />
+
+## クイックスタート
+
+[`lizard keys`](/cli/keys) で API キーを作成し、`LIZARD_API_KEY` に設定します。次に Lizard SDK と Playwright をインストールします。
+
+```bash
+npm i @lizard-build/sdk playwright-core
+pip install lizard-sdk playwright
+```
+
+`create()` は Chrome が起動すると応答します。通常は2〜15秒です。CDP URL に接続し、終わったらブラウザーを停止してください。
+
+```ts
+import { Lizard } from '@lizard-build/sdk';
+import { chromium } from 'playwright-core';
+
+const lizard = new Lizard({ project: 'my-project' });
+const browser = await lizard.browsers.create({ country: 'us', profile: 'new' });
+try {
+  const chrome = await chromium.connectOverCDP(browser.cdpUrl!);
+  const page = chrome.contexts()[0].pages()[0];
+  await page.goto('https://example.com');
+  console.log(await page.title());
+  await chrome.close(); // disconnects, so the script can exit
+} finally {
+  await browser.stop(); // saves the profile
+}
+```
+
+```python
+from lizard import Lizard
+from playwright.sync_api import sync_playwright
+
+lizard = Lizard(project="my-project")
+
+with lizard.browsers.create(country="us", profile="new") as browser, sync_playwright() as p:
+    chrome = p.chromium.connect_over_cdp(browser.cdp_url)
+    page = chrome.contexts[0].pages[0]
+    page.goto("https://example.com")
+    print(page.title())
+# the browser is stopped here
+```
+
+ターミナルでは、[`lizard browser launch`](/cli/browser) が同じ CDP URL を表示します。
+
+`cdpUrl`、`liveUrl`、`desktopUrl` にはアクセストークンが含まれます。URL を持つ人は誰でもブラウザーを操作したり見たりできます。ログやエラーレポートに残さないでください。`liveUrl` はブラウザーをライブで表示するページで、`desktopUrl` はブラウザーが動くデスクトップ全体を表示します。
+
+<span id="playwright-and-puppeteer" />
+
+## Playwright と Puppeteer
+
+- Puppeteer は `puppeteer.connect({ browserWSEndpoint: browser.cdpUrl })` で接続します。最後に `chrome.disconnect()` を呼び出します。
+- プロファイルのログイン状態は最初のコンテキスト `chrome.contexts()[0]` にあります。`newContext()` で作ったコンテキストは空の状態で始まり、保存されません。
+- `chrome.close()` はコードを切断するだけです。ブラウザーは、停止するか制限時間が終わるまで動き続け、課金されます。
+- コンソールメッセージはテキストで届きます。`msg.text()` は使えますが、`msg.args()` に入るのはそのテキストで、ページのオブジェクトではありません。
+- `pageerror` イベントは届きません。ページのエラーを見るには、ページ内で `error` を監視してください。
+
+<span id="options" />
+
+## オプション
+
+Python ではオプション名を `timeout_minutes` のように snake_case で書きます。
+
+| オプション | 意味 |
+|---|---|
+| `country` | その場所の[住宅用プロキシ](/browsers/proxies)から接続する |
+| `proxy` | 自分のプロキシ（例: `http://user:pass@host:port`） |
+| `profile` | [プロファイル](/browsers/profiles)の名前または ID。`new` なら新規作成 |
+| `size` | `small`、`medium`（デフォルト）、`large`、`big` |
+| `timeoutMinutes` | この分数が過ぎたらブラウザーを停止する。最大7日。デフォルトは60、`0` は無制限 |
+| `solveCaptchas` | CAPTCHA を自動で解く。デフォルトはオン |
+| `viewport` | ピクセル単位の `{ width, height }`。デフォルトは 1920 × 1080 |
+| `fixedViewport` | コードが求めるサイズにかかわらず、ページを常に viewport のサイズで描画する。デフォルトはオン |
+| `allowResizing` | コードが CDP でウィンドウサイズを変更できる。サイトに気づかれることがあるため、デフォルトはオフ |
+| `metadata` | 後でブラウザーを探すためのラベル。最大10個 |
+| `idempotencyKey` | 起動を安全に再試行できる。24時間以内に同じキーを送ると、最初のブラウザーが返る |
+
+<span id="find-and-stop-browsers" />
+
+## ブラウザーの検索と停止
+
+```ts
+const running = await lizard.browsers.list({ status: 'running', metadata: { job: 'crawl-42' } });
+for (const browser of running) await browser.stop();
+```
+
+`list()` は1ページに最大100個のブラウザーを、実行中のものから順に返します。`iterate()` はすべてのページをたどり、`get(id)` は1つのブラウザーを返します。各ブラウザーは実行時間（`durationSeconds`）とその料金（`browserCost`）を返します。
+
+<span id="price" />
+
+## 料金
+
+ブラウザーの料金は同じサイズの sandbox と同じで、実行中は秒単位で課金されます。
+
+| サイズ | vCPU | RAM | ディスク | 1時間あたりの料金 |
+|---|---|---|---|---|
+| Small | 2 | 4 GB | 20 GB | $0.0162 |
+| Medium | 4 | 8 GB | 40 GB | $0.0324 |
+| Large | 8 | 16 GB | 80 GB | $0.0648 |
+| Big | 16 | 32 GB | 120 GB | $0.1296 |
+
+住宅用プロキシの通信量には、別途 [1 GB あたり $3](/browsers/proxies#traffic-and-price) がかかります。自分のプロキシを使う場合とプロキシなしの場合、追加料金はありません。CAPTCHA とライブ表示に個別の料金はありません。
+
+<span id="limits" />
+
+## 制限
+
+ブラウザーは sandbox なので、[アカウントの制限](/platform/limits#sandbox-account-limits)に含まれます。`limits()` は、現在の実行数と上限を返します。Pro のトライアルでは、Small と Medium のブラウザーを同時に1つずつ、それぞれ最長1時間動かせます。
+
+## HTTP API
+
+```bash
+curl -X POST https://lizard.build/api/browsers \
+  -H "Authorization: Bearer $LIZARD_API_KEY" -H "Content-Type: application/json" \
+  -d '{"projectId": "proj_123", "country": "us", "profile": "new"}'
+```
+
+| リクエスト | 用途 |
+|---|---|
+| `POST /api/browsers` | ブラウザーを起動する |
+| `GET /api/browsers?projectId=<id>` | ブラウザーを一覧表示する |
+| `GET /api/browsers/<id>` | 1つのブラウザーを表示する |
+| `DELETE /api/browsers/<id>` | 停止する |
+| `GET /api/browsers/<id>/proxy`、`PATCH /api/browsers/<id>/proxy` | プロキシを表示または変更する |
+| `GET /api/browsers/countries` | 接続元に選べる国 |
+| `GET /api/browsers/limits` | 実行中のブラウザー数とアカウントの上限 |
+| `GET /api/browser-profiles`、`POST /api/browser-profiles` | プロファイルの一覧表示または作成 |
+
+<span id="errors" />
+
+## エラー
+
+| コード | HTTP | 発生する場合 |
+|---|---|---|
+| `PROFILE_IN_USE` | 409 | 別の実行中のブラウザーがプロファイルを使っている。先に停止する |
+| `PROFILE_NOT_FOUND` | 404 | その名前または ID のプロファイルがない |
+| `BROWSER_START_FAILED` | 502 | Chrome が起動しなかった。もう一度試す |
+| `TRIAL_PROXY_USED` | 403 | トライアルに含まれる住宅用プロキシの通信量 100 MB を使い切りました。プロキシなしか自分のプロキシを使うか、Pro を開始してください |
+| `PROXY_NOT_CONFIGURED` | 503 | 住宅用プロキシが現在使えない |
+| `BROWSER_NOT_RUNNING` | 409 | 停止したブラウザーでプロキシの変更、ダウンロード、アップロードをした |

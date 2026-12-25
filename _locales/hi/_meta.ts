@@ -11,6 +11,7 @@ export default {
   networking: "नेटवर्किंग",
   addons: "मैनेज्ड ऐडऑन",
   sandboxes: "Sandboxes",
+  browsers: "Browsers",
   observability: "ऑब्जर्वेबिलिटी",
   cli: "CLI रेफ़रेंस",
   'rest-api': "REST API",
