@@ -1,0 +1,1939 @@
+---
+title: "Sandbox REST API リファレンス"
+description: "Lizard Sandboxes を支えるすべての HTTP エンドポイント: 作成、一覧表示、一時停止、再開、fork、コマンド、ファイル、ポート、スナップショット、ボリューム、共有ボリューム、スケジュール、エージェントへのプロンプト、環境、プロキシを curl の例付きで解説します。"
+---
+
+<span id="sandbox-rest-api-reference" />
+
+# Sandbox REST API リファレンス
+
+このページでは、Lizard SDK と CLI が Sandboxes のために呼び出す HTTP エンドポイントを一覧にします。`curl`、`fetch`、または任意の HTTP クライアントで直接使えます。
+
+- **ベース URL:** `https://lizard.build`
+- **認証:** API キーを `X-API-Key` ヘッダーで送ります。キーは Settings → API keys で、または `lizard keys create` で作成します。[API キー](/rest-api) を参照してください。`Authorization: Bearer <key>` も使えます。ターミナルの WebSocket が読むのはこの形式だけです。
+- **ボディ:** `Content-Type: application/json` の JSON。作成エンドポイントでは、`null` とフィールドの省略は同じ意味です。
+- **エラー:** `error`（メッセージ）と、多くの場合 `code`（分岐に使える安定した文字列）を持つ JSON オブジェクトです。検証の失敗は `400` で、`error: "Invalid request"` と `details`（問題の一覧）が付きます。
+- **リージョン:** sandbox は 1 つのリージョン（`us-east-1`、`eu-west-lim-a`）で動きます。どのリクエストも `lizard.build` に送れます。プラットフォームが sandbox 自身のリージョンに転送します。
+
+すべての例は次を前提としています:
+
+```sh
+export LIZARD_API_KEY="liz_..."
+```
+
+<span id="sandboxes" />
+
+## Sandboxes
+
+<span id="create-a-sandbox" />
+
+### sandbox を作成する
+
+`POST /api/sandboxes`
+
+テンプレート、または自分のスナップショットから新しい sandbox を起動し、実行中になったら応答します。
+
+| 名前 | 型 | 必須 | 意味 |
+|---|---|---|---|
+| `projectId` | string | はい | sandbox が属し、課金されるプロジェクト。指定しないと応答は `400` `PROJECT_REQUIRED` です。`snapshotId` がある場合は、デフォルトでスナップショットのプロジェクトになります。 |
+| `template` | string | いいえ | テンプレート名。例: `base`、`claude`、`codex`、`interpreter`、`desktop`。デフォルトは `base`。[テンプレートを一覧表示する](#list-templates) を参照。 |
+| `size` | string | いいえ | `nano`、`mini`、`small`、`medium`、`large`、`big` のいずれか。デフォルトは `medium`。下のサイズ表を参照。 |
+| `snapshotId` | string | いいえ | テンプレートの代わりにスナップショット（`snap-` + 16 進 24 文字）から起動します。 |
+| `timeoutMs` | integer | いいえ | 有効期間（ミリ秒）。`0`（デフォルト）は期限なし。 |
+| `onTimeout` | string | いいえ | 有効期間の終了時の動作: `delete`（デフォルト）または `pause`（ファイルを保持し、コンピュートの課金は止まる）。 |
+| `idleTimeoutMs` | integer | いいえ | この時間アイドルが続いたら sandbox を一時停止します（ファイルのみ）: `60000`（1 分）〜`604800000`（7 日）。`0` または省略: 一時停止しない。 |
+| `region` | string | いいえ | 実行するリージョン。ボリュームやスナップショットを使う場合は省略します: sandbox はそのリージョンに作成されます。 |
+| `volumeId` | string | いいえ | [Persistent Volume](#persistent-volumes) を ID で接続し、`/workspace` にマウントします。 |
+| `volumeName` | string | いいえ | Persistent Volume を名前（`projectId` 内）で接続します。 |
+| `envs` | object | いいえ | すべてのプロセスに渡す環境変数、`{"NAME": "value"}`。最大 256 個。名前は `^[A-Za-z_][A-Za-z0-9_]*$` に一致し、値は最大 32,768 文字。 |
+| `metadata` | object | いいえ | 独自の文字列ラベル、最大 64 キー。取得と一覧で返されます。 |
+| `internetAccess` | boolean | いいえ | `false`: sandbox の生存期間全体（再開と fork を含む）でインターネットなし、公開ポートなし。デフォルトは `true`。 |
+| `allowedHosts` | string[] | いいえ | インターネットなしの場合に到達できるもの: ポート 80 と 443 のホスト名（`pypi.org`、`*.pythonhosted.org`）、またはすべてのポートの IPv4 アドレスと範囲。`internetAccess: false` を含意します。最大 50 個。 |
+| `proxy` | string | いいえ | すべての外向き TCP 接続をこのプロキシ経由にします: `http://user:pass@host:port`、`https://...`、`socks5://...`。[プロキシ](#proxy) を参照。 |
+| `environment` | string | いいえ | プロジェクトの [sandbox 環境](#sandbox-environments) を名前または ID で指定: sandbox はデフォルトの変数の代わりに、その環境の変数で起動します。`none`: プロジェクトの Environment タブから何も取りません。省略または `default`: デフォルトの環境。 |
+| `repo` | string | いいえ | 自分の GitHub サインインで Lizard GitHub App を通じてアクセスできる GitHub リポジトリ（`owner/name`）。`/workspace/<name>` にクローンされ、sandbox にはそこへ push するためのトークンが渡されます。スコープ付きキーでは使えません。 |
+| `repoWorkflows` | boolean | いいえ | `repo` と一緒に指定: トークンで `.github/workflows` も変更できるようにします。 |
+| `withSessionKey` | boolean | いいえ | sandbox 自身の新しい API キーを、sandbox 内の `~/.lizard/config.json` に書き込み、そこで `lizard` CLI が使えるようにします。キーは sandbox のプロジェクトに限定され、sandbox とともに削除されます。 |
+| `sessionKeyScope` | string | いいえ | `withSessionKey` と一緒に指定: `project`（デフォルト）または `workspace`。 |
+
+サイズ（CPU と RAM は定額の時間単価に含まれ、実行中は秒単位で課金されます）:
+
+| `size` | vCPU | RAM | ディスク |
+|---|---|---|---|
+| `nano` | 1（半コアに制限） | 1 GB | 5 GB |
+| `mini` | 1 | 2 GB | 10 GB |
+| `small` | 2 | 4 GB | 20 GB |
+| `medium` | 4 | 8 GB | 40 GB |
+| `large` | 8 | 16 GB | 80 GB |
+| `big` | 16 | 32 GB | 120 GB |
+
+`nano`、`mini`、`big` は一部のテンプレートでのみ使え、ボリュームは付けられません。それ以外の場合、応答は `400` `SANDBOX_SIZE_NOT_ALLOWED` です。
+
+```sh
+curl -X POST https://lizard.build/api/sandboxes \
+  -H "X-API-Key: $LIZARD_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "projectId": "proj_123",
+    "template": "base",
+    "size": "small",
+    "timeoutMs": 3600000,
+    "envs": { "NODE_ENV": "test" },
+    "metadata": { "task": "build-42" }
+  }'
+```
+
+```json
+{
+  "sandboxId": "brave-otter-k3f9",
+  "id": "brave-otter-k3f9",
+  "projectId": "proj_123",
+  "status": "running",
+  "runtime": "firecracker",
+  "template": "base",
+  "region": "us-east-1",
+  "size": "small",
+  "cpus": 2,
+  "memoryMb": 4096,
+  "onTimeout": "delete",
+  "idleTimeoutMs": null,
+  "internetAccess": true,
+  "allowedHosts": [],
+  "proxy": null,
+  "pricePerHour": 0.0162,
+  "startedAt": "2026-12-25T10:00:00.000Z",
+  "endAt": "2026-12-25T11:00:00.000Z",
+  "expiresAt": "2026-12-25T11:00:00.000Z"
+}
+```
+
+応答は `201` です。名前付きの環境を使った場合は `environment`（`{"id", "name"}`）、`repo` を指定した場合は `repo`（`{"fullName", "path", "status"}`、status は `cloned`、`cloning`、`failed` のいずれか）、`repos`（作成時にクローンされたプロジェクトのリポジトリ）、`withSessionKey` を指定した場合は `sessionKey` も含まれます。
+
+主なエラー:
+
+| ステータス | `code` | 発生する場合 |
+|---|---|---|
+| 400 | `PROJECT_REQUIRED` | `projectId` がない。 |
+| 400 | `SANDBOX_SIZE_NOT_ALLOWED` | サイズがテンプレート、ボリューム、プランに合わない。 |
+| 400 | `INVALID_ALLOWED_HOSTS` | `allowedHosts` を読み取れない、または `internetAccess: true` と一緒に指定された。 |
+| 400 | `INVALID_PROXY` | プロキシの URL が使えない。 |
+| 400 | `ON_TIMEOUT_PAUSE_UNSUPPORTED`、`IDLE_PAUSE_UNSUPPORTED`、`INTERNET_ACCESS_UNSUPPORTED`、`PROXY_UNSUPPORTED` | このオプションはこの sandbox では使えない（たとえばコンテナのボリュームの場合）。 |
+| 400 | `SANDBOX_ENVIRONMENT_NOT_FOUND` | その名前の環境がない。応答に名前の一覧が含まれる。 |
+| 403 | `SNAPSHOT_SCOPE` | `snapshotId` がスナップショット自身のプロジェクトの外で使われた（アカウント全体のスナップショットの場合は、所有者のワークスペースの外）。 |
+| 403 | `TRIAL_SANDBOX_SIZE`、`TRIAL_SIZE_RUNNING`、`TRIAL_SANDBOX_REGION`、`TRIAL_SANDBOX_LIFETIME`、`TRIAL_ON_TIMEOUT_PAUSE`、`TRIAL_STARTS_USED` | Pro トライアルの制限。 |
+| 403 | `GITHUB_REPO_SCOPED_KEY` | スコープ付き API キーで `repo` を指定した。 |
+| 409 | `SNAPSHOT_RESUMING` | 請求による保留の後、スナップショットを有効に戻している最中。1 分後に再試行してください。 |
+| 409 | `volume_attached` | ボリュームが別の sandbox に接続されている。 |
+| 429 | `SANDBOX_LIMIT_REACHED` | アカウントまたはワークスペースで、実行できる上限の数の sandbox が動いている。 |
+| 429 | `SANDBOX_RATE_LIMITED` | 直近 1 分間の作成が多すぎる。 |
+| 429 | `WORKSPACE_USAGE_LIMIT` | 所有者が設定したワークスペースの上限に達した。 |
+| 503 | `region_unavailable` | そのリージョンは現在、新しい sandbox を受け付けていない。応答に `availableRegions` が含まれる。 |
+
+<span id="list-sandboxes" />
+
+### sandbox を一覧表示する
+
+`GET /api/sandboxes`
+
+所属するすべてのワークスペースの sandbox（スコープ付きキーではそのスコープの sandbox）を、新しい順に一覧表示します。
+
+```sh
+curl https://lizard.build/api/sandboxes -H "X-API-Key: $LIZARD_API_KEY"
+```
+
+```json
+[
+  {
+    "sandboxId": "brave-otter-k3f9",
+    "id": "brave-otter-k3f9",
+    "template": "base",
+    "status": "running",
+    "region": "us-east-1",
+    "cpus": 2,
+    "memoryMb": 4096,
+    "size": "small",
+    "startedAt": "2026-12-25T10:00:00.000Z",
+    "endAt": "2026-12-25T11:00:00.000Z",
+    "expiresAt": "2026-12-25T11:00:00.000Z",
+    "onTimeout": "delete",
+    "idleTimeoutMs": null
+  }
+]
+```
+
+<span id="list-a-projects-sandboxes" />
+
+### プロジェクトの sandbox を一覧表示する
+
+`GET /api/projects/:projectId/sandboxes`
+
+プロジェクトの sandbox のうち `running`、`pausing`、`paused`、`resuming`、`crashed` のものを、アカウント全体の一覧より多くのフィールド付きで一覧表示します。
+
+| 名前 | 型 | 必須 | 意味 |
+|---|---|---|---|
+| `projectId` | path | はい | プロジェクトの ID。 |
+
+```sh
+curl https://lizard.build/api/projects/proj_123/sandboxes -H "X-API-Key: $LIZARD_API_KEY"
+```
+
+```json
+[
+  {
+    "sandboxId": "brave-otter-k3f9",
+    "id": "brave-otter-k3f9",
+    "template": "base",
+    "status": "paused",
+    "region": "us-east-1",
+    "size": "small",
+    "timeoutMs": 0,
+    "onTimeout": "delete",
+    "idleTimeoutMs": 900000,
+    "projectId": "proj_123",
+    "workspaceId": "ws_123",
+    "pauseError": null,
+    "exposedPorts": [3000],
+    "pausedWithMemory": false,
+    "internetAccess": true,
+    "allowedHosts": [],
+    "crashReason": null,
+    "createdAt": "2026-12-25T10:00:00.000Z"
+  }
+]
+```
+
+アクセスできないプロジェクトは `403` になります。
+
+<span id="get-a-sandbox" />
+
+### sandbox を取得する
+
+`GET /api/sandboxes/:id`
+
+1 つの sandbox を返します。ステータス、サイズ、価格と、公開ポートを開く `accessToken` を含みます。一時停止や再開の進行を追うには、このエンドポイントをポーリングします。
+
+| 名前 | 型 | 必須 | 意味 |
+|---|---|---|---|
+| `id` | path | はい | sandbox の ID。 |
+
+```sh
+curl https://lizard.build/api/sandboxes/brave-otter-k3f9 -H "X-API-Key: $LIZARD_API_KEY"
+```
+
+```json
+{
+  "sandboxId": "brave-otter-k3f9",
+  "id": "brave-otter-k3f9",
+  "template": "base",
+  "status": "running",
+  "pauseError": null,
+  "pausedWithMemory": null,
+  "crashReason": null,
+  "crashedAt": null,
+  "region": "us-east-1",
+  "cpus": 2,
+  "memoryMb": 4096,
+  "size": "small",
+  "internetAccess": true,
+  "allowedHosts": [],
+  "proxy": null,
+  "runtime": "firecracker",
+  "pricePerHour": 0.0162,
+  "metadata": { "task": "build-42" },
+  "timeoutMs": 3600000,
+  "onTimeout": "delete",
+  "idleTimeoutMs": null,
+  "startedAt": "2026-12-25T10:00:00.000Z",
+  "endAt": "2026-12-25T11:00:00.000Z",
+  "expiresAt": "2026-12-25T11:00:00.000Z",
+  "exposedPorts": [],
+  "accessToken": "…"
+}
+```
+
+`status` は `running`、`pausing`、`paused`、`resuming`、`crashed`、`stopped` のいずれかです。sandbox が存在しない場合は `404`、自分のものでない場合は `403` です。
+
+<span id="delete-a-sandbox" />
+
+### sandbox を削除する
+
+`DELETE /api/sandboxes/:id`
+
+sandbox とそのファイルを削除します。接続されている Persistent Volume は保持されます。
+
+```sh
+curl -X DELETE https://lizard.build/api/sandboxes/brave-otter-k3f9 -H "X-API-Key: $LIZARD_API_KEY"
+```
+
+```json
+{ "status": "deleted" }
+```
+
+2 回目の削除は、`code` が `ALREADY_DELETED` の `404` です。
+
+<span id="pause-a-sandbox" />
+
+### sandbox を一時停止する
+
+`POST /api/sandboxes/:id/pause`
+
+sandbox のファイルを保存して停止します: コンピュートの課金は止まり、実行中のプロセスは終了し、ID はそのまま残ります。再開すると、ファイルを保ったまま新しく起動します。ボディは不要です。
+
+```sh
+curl -X POST https://lizard.build/api/sandboxes/brave-otter-k3f9/pause -H "X-API-Key: $LIZARD_API_KEY"
+```
+
+```json
+{ "id": "brave-otter-k3f9", "status": "pausing", "snapshotId": null, "pausedWithMemory": false }
+```
+
+一時停止の処理中は `202`（`status: "pausing"`）です。`status` が `paused` になるまで [sandbox を取得する](#get-a-sandbox) をポーリングしてください。すでに一時停止中だった場合は `200`。sandbox が実行中でない場合は `409`、この方法で一時停止できない sandbox では `409` `PAUSE_FILES_ONLY_UNAVAILABLE` です。ボディのフィールド `fast`、`full`、`memory` は古いクライアントからも受け付けますが、無視されます。
+
+<span id="resume-a-sandbox" />
+
+### sandbox を再開する
+
+`POST /api/sandboxes/:id/resume`
+
+一時停止中の sandbox を、保存したファイルで再び起動します。作成と同じく、実行中の sandbox の上限に数えられます。
+
+```sh
+curl -X POST https://lizard.build/api/sandboxes/brave-otter-k3f9/resume -H "X-API-Key: $LIZARD_API_KEY"
+```
+
+```json
+{ "id": "brave-otter-k3f9", "status": "running", "memoryRestored": false }
+```
+
+実行中になれば `200`、まだ起動中なら `status: "resuming"` 付きの `202` です。`memoryRestored: false` は新しく起動したことを意味します: プロセスを再び起動してください。進行中の一時停止に当たった再開は、その完了を待ちます（最大 30 秒）。エラー: 凍結されたワークスペースでは `403`、`429` `SANDBOX_LIMIT_REACHED`、[sandbox を作成する](#create-a-sandbox) のトライアルのコード、ボディでボリュームを指定した場合は `400` `volume_attach_at_create`（ボリュームは作成時にしか接続できません）。
+
+<span id="set-the-lifetime" />
+
+### 有効期間を設定する
+
+`POST /api/sandboxes/:id/timeout`
+
+今から数えた新しい期限を設定します。
+
+| 名前 | 型 | 必須 | 意味 |
+|---|---|---|---|
+| `timeoutMs` | integer | はい | 今からのミリ秒。`1000` 以上。 |
+| `onTimeout` | string | いいえ | `delete` または `pause`。省略: 変更なし。 |
+
+```sh
+curl -X POST https://lizard.build/api/sandboxes/brave-otter-k3f9/timeout \
+  -H "X-API-Key: $LIZARD_API_KEY" -H "Content-Type: application/json" \
+  -d '{"timeoutMs": 7200000, "onTimeout": "pause"}'
+```
+
+```json
+{
+  "id": "brave-otter-k3f9",
+  "status": "running",
+  "timeoutMs": 7200000,
+  "expiresAt": "2026-12-25T12:00:00.000Z",
+  "onTimeout": "pause",
+  "proxy": null
+}
+```
+
+応答は sandbox の保存済みレコードです（ここでは一部を省略）。エラー: `400` `ON_TIMEOUT_PAUSE_UNSUPPORTED`。トライアルでは `403` `TRIAL_SANDBOX_LIFETIME`（`latestExpiresAt` 付き）と `403` `TRIAL_ON_TIMEOUT_PAUSE`。
+
+<span id="set-the-idle-timeout" />
+
+### アイドルタイムアウトを設定する
+
+`POST /api/sandboxes/:id/idle-timeout`
+
+この時間アイドルが続いたら sandbox を一時停止します（ファイルのみ）。アイドルとは、その間ずっと次の状態であることです: CPU が 0.1 vCPU 未満、送信と受信がともに 2 KB/s 未満、sandbox への API 呼び出しがない（コマンド、ファイル、ターミナルでの入力、公開ポートへのリクエスト。情報の読み取りは数えません）。アイドル時間の計測は今から再び始まります。
+
+| 名前 | 型 | 必須 | 意味 |
+|---|---|---|---|
+| `idleTimeoutMs` | integer or null | はい | `60000`〜`604800000`、または無効にするには `0`/`null`。 |
+
+```sh
+curl -X POST https://lizard.build/api/sandboxes/brave-otter-k3f9/idle-timeout \
+  -H "X-API-Key: $LIZARD_API_KEY" -H "Content-Type: application/json" \
+  -d '{"idleTimeoutMs": 900000}'
+```
+
+```json
+{ "id": "brave-otter-k3f9", "status": "running", "idleTimeoutMs": 900000 }
+```
+
+エラー: `400` `IDLE_PAUSE_UNSUPPORTED`（Firecracker の sandbox でない）、`403` `IDLE_PAUSE_UNAVAILABLE`。
+
+<span id="fork-a-sandbox" />
+
+### sandbox を fork する
+
+`POST /api/sandboxes/:id/fork`
+
+実行中の sandbox のファイルを新しい sandbox にコピーします。各コピーは、元の sandbox のファイル、サイズ、環境変数、ネットワーク設定、プロキシで新しく起動します。メモリと実行中のプロセスはコピーされません。元の sandbox は動き続けます。
+
+| 名前 | 型 | 必須 | 意味 |
+|---|---|---|---|
+| `count` | integer | いいえ | コピーの数。1〜100。デフォルトは 1。 |
+| `timeoutMs` | integer | いいえ | 各コピーの有効期間。`0` または省略: 元の sandbox と同じ。 |
+
+```sh
+curl -X POST https://lizard.build/api/sandboxes/brave-otter-k3f9/fork \
+  -H "X-API-Key: $LIZARD_API_KEY" -H "Content-Type: application/json" \
+  -d '{"count": 2}'
+```
+
+```json
+[
+  {
+    "sandbox": {
+      "sandboxId": "quiet-heron-p2x7",
+      "id": "quiet-heron-p2x7",
+      "status": "running",
+      "runtime": "firecracker",
+      "template": "base",
+      "region": "us-east-1",
+      "size": "small",
+      "cpus": 2,
+      "memoryMb": 4096,
+      "internetAccess": true,
+      "allowedHosts": [],
+      "proxy": null,
+      "pricePerHour": 0.0162,
+      "forkedFrom": "brave-otter-k3f9",
+      "withMemory": false,
+      "startedAt": "2026-12-25T10:05:00.000Z",
+      "endAt": null,
+      "expiresAt": null,
+      "idleTimeoutMs": null
+    }
+  },
+  { "error": "Sandbox limit reached" }
+]
+```
+
+要求したコピーごとに 1 つのエントリを順番に含む `201` です: 起動したコピーには `sandbox`、起動しなかったコピーには `error` が入ります。各コピーは sandbox の起動 1 回として数えられます。エラー: 元の sandbox が実行中でないかボリュームが接続されている場合は `409`、ファイルを取得できない場合は `409` `FORK_UNAVAILABLE`（再試行可能）、`429` `SANDBOX_LIMIT_REACHED`、Firecracker の sandbox でない場合は `501`。
+
+<span id="list-regions" />
+
+### リージョンを一覧表示する
+
+`GET /api/sandboxes/regions`
+
+sandbox が動くリージョンと、それぞれが現在新しい sandbox を受け付けているかを一覧表示します。
+
+```sh
+curl https://lizard.build/api/sandboxes/regions -H "X-API-Key: $LIZARD_API_KEY"
+```
+
+```json
+[
+  { "id": "us-east-1", "name": "US East", "available": true },
+  { "id": "eu-west-lim-a", "name": "EU West", "available": false }
+]
+```
+
+`available: false`: そのリージョンは今のところ新しい sandbox を受け付けていません。別のリージョンで作成してください。
+
+<span id="get-your-sandbox-limits" />
+
+### sandbox の上限を取得する
+
+`GET /api/sandboxes/limits`
+
+アカウントの sandbox のティア、その上限、現在の使用量を返します。
+
+| 名前 | 型 | 必須 | 意味 |
+|---|---|---|---|
+| `projectId` | query | いいえ | このプロジェクトのワークスペースの上限を読みます。 |
+| `workspaceId` | query | いいえ | このワークスペースの上限を読みます。どちらもない場合: 作成時に使われるワークスペース。 |
+
+```sh
+curl "https://lizard.build/api/sandboxes/limits?projectId=proj_123" -H "X-API-Key: $LIZARD_API_KEY"
+```
+
+```json
+{
+  "tier": "pro",
+  "unit": "vcpu",
+  "limits": { "vcpu": 40, "maxSandboxCpus": 16, "nano": 100, "concurrent": null, "perMinute": null, "perHour": null, "perDay": null },
+  "sizeLimits": null,
+  "running": 3,
+  "runningVcpu": 8,
+  "paidCents": 1900,
+  "runningBySize": { "small": 2, "medium": 1 },
+  "next": null
+}
+```
+
+`unit` は `vcpu`（上限は実行中の sandbox の vCPU を数える）または `sandboxes`（上限は sandbox の数を数える、`limits.concurrent`）です。スコープ付きキーには `tier`、`unit`、`limits` だけが返ります。
+
+<span id="get-the-cpu-model" />
+
+### CPU のモデルを取得する
+
+`GET /api/sandboxes/:id/cpu`
+
+実行中の sandbox から見える CPU のモデルを返します。
+
+```sh
+curl https://lizard.build/api/sandboxes/brave-otter-k3f9/cpu -H "X-API-Key: $LIZARD_API_KEY"
+```
+
+```json
+{ "id": "brave-otter-k3f9", "model": "AMD EPYC 9454P 48-Core Processor", "source": "guest", "vcpus": 2 }
+```
+
+sandbox が実行中でない場合は `409` です。
+
+<span id="templates" />
+
+## テンプレート
+
+<span id="list-templates" />
+
+### テンプレートを一覧表示する
+
+`GET /api/sandbox-templates`
+
+あるリージョンで sandbox の起動に使えるテンプレート名を一覧表示します。同じ一覧は `/api/sandboxes/templates` でも返ります。
+
+| 名前 | 型 | 必須 | 意味 |
+|---|---|---|---|
+| `region` | query | はい | リージョン ID。例: `us-east-1`。 |
+
+```sh
+curl "https://lizard.build/api/sandbox-templates?region=us-east-1" -H "X-API-Key: $LIZARD_API_KEY"
+```
+
+```json
+["base", "claude", "codex", "interpreter", "desktop", "android"]
+```
+
+sandbox を受け付けないリージョンは `[]` を返します。`region` がない場合は `400` です。
+
+<span id="commands" />
+
+## コマンド
+
+<span id="run-a-command" />
+
+### コマンドを実行する
+
+`POST /api/sandboxes/:id/exec`
+
+sandbox でコマンドを実行し、その出力と終了コードを返します。文字列は `/bin/sh -c` で実行されます。配列はシェルを使わずにそのまま実行されます。信頼できないテキストを引数として渡すには、こちらが安全です。
+
+| 名前 | 型 | 必須 | 意味 |
+|---|---|---|---|
+| `cmd` | string or string[] | はい | コマンド。別名として `command` も使えます。 |
+| `envs` | object | いいえ | このコマンド用の追加の環境変数。 |
+| `workdir` | string | いいえ | 作業ディレクトリ（`cwd` も使えます）。 |
+| `user` | string | いいえ | 実行する Linux ユーザー。デフォルトは `root`。 |
+| `timeoutMs` | integer | いいえ | コマンドを実行できる時間: 1,000〜600,000。デフォルトは 150,000。 |
+| `background` | boolean | いいえ | 操作 ID 付きの `202` をすぐに返します。結果は後で [exec の結果を取得する](#get-an-exec-result) で読みます。 |
+| `pidEvent` | boolean | いいえ | ストリーミング時に、最初のイベントとしてプロセス ID を送ります。 |
+| `Accept` | header | いいえ | 出力をストリーミングするには `text/event-stream`（下記を参照）。 |
+| `Idempotency-Key` | header | いいえ | 任意のキー: 同じキーで再試行したリクエストは、コマンドを再び実行せず、最初の実行の結果を返します。 |
+
+```sh
+curl -X POST https://lizard.build/api/sandboxes/brave-otter-k3f9/exec \
+  -H "X-API-Key: $LIZARD_API_KEY" -H "Content-Type: application/json" \
+  -d '{"cmd": "npm test", "workdir": "/workspace/app", "envs": {"CI": "1"}}'
+```
+
+```json
+{ "stdout": "4 passing\n", "stderr": "", "exitCode": 0, "operationId": "3f0c9a52-7d1e-4f8b-9a63-2b6c1e0d4a77", "status": "completed" }
+```
+
+出力はストリームごとに 512 KiB が上限です。`truncated: true` は上限に達したことを示します。コマンドの実行中、レスポンスは空行で始まることがあります（接続を保つためのもので、JSON の空白として有効です）。`X-Lizard-Exec-Id` レスポンスヘッダーには `operationId` が入ります。
+
+**ストリーミング。** `Accept: text/event-stream` を指定すると、応答は同じ HTTP レスポンス上の Server-Sent Events のストリームになります。各 `data:` 行には 1 つの JSON イベントが入ります:
+
+```text
+: operation 3f0c9a52-7d1e-4f8b-9a63-2b6c1e0d4a77
+
+data: {"pid":412}
+
+data: {"stream":"stdout","line":"compiling..."}
+
+data: {"stream":"stderr","line":"warning: unused import"}
+
+: ping
+
+event: exit
+data: {"exitCode":0,"operationId":"3f0c9a52-7d1e-4f8b-9a63-2b6c1e0d4a77","status":"completed"}
+```
+
+ボディを 1 行ずつ読みます: `pidEvent` を指定した場合は最初に `{pid}` が来て、出力の各行ごとに `{stream, line}`、最後に `exitCode` を持つ `exit` という名前のイベントが来ます。`:` で始まる行は、接続を保つために 10 秒ごとに送られるコメントです。読み飛ばしてください。`exit` イベントなしで終わったストリームは、完了していません。
+
+```sh
+curl -N -X POST https://lizard.build/api/sandboxes/brave-otter-k3f9/exec \
+  -H "X-API-Key: $LIZARD_API_KEY" -H "Content-Type: application/json" \
+  -H "Accept: text/event-stream" \
+  -d '{"cmd": ["python3", "train.py"], "timeoutMs": 600000}'
+```
+
+エラー: `cmd` がない、または不正なオプションの場合は `400`、sandbox が実行中でない（`Sandbox is paused; resume it first`）かクラッシュしている場合は `409`、sandbox ですでに 32 個のコマンドが実行中の場合は `429` `EXEC_LIMIT_REACHED`。
+
+<span id="get-an-exec-result" />
+
+### exec の結果を取得する
+
+`GET /api/sandboxes/:id/exec-operations/:operationId`
+
+`background: true` または `Idempotency-Key` で開始したコマンドの結果を返します。結果は 24 時間保持されます。
+
+```sh
+curl https://lizard.build/api/sandboxes/brave-otter-k3f9/exec-operations/3f0c9a52-7d1e-4f8b-9a63-2b6c1e0d4a77 \
+  -H "X-API-Key: $LIZARD_API_KEY"
+```
+
+```json
+{
+  "operationId": "3f0c9a52-7d1e-4f8b-9a63-2b6c1e0d4a77",
+  "status": "completed",
+  "result": { "stdout": "done\n", "stderr": "", "exitCode": 0 }
+}
+```
+
+`status` は `running`、`completed`、`unknown`、`expired` のいずれかです。期限切れの結果は `410` です。結果を読めるのは、コマンドを実行したユーザーだけです。
+
+<span id="list-processes" />
+
+### プロセスを一覧表示する
+
+`GET /api/sandboxes/:id/processes`
+
+exec で開始され、まだ実行中のプロセスを一覧表示します。
+
+```sh
+curl https://lizard.build/api/sandboxes/brave-otter-k3f9/processes -H "X-API-Key: $LIZARD_API_KEY"
+```
+
+```json
+[
+  { "pid": 412, "cmd": ["/bin/sh", "-c", "npm run dev"], "command": "/bin/sh -c npm run dev", "cwd": "/workspace/app", "tag": null }
+]
+```
+
+<span id="signal-a-process" />
+
+### プロセスにシグナルを送る
+
+`POST /api/sandboxes/:id/processes/signal`
+
+プロセスとその子プロセスにシグナルを送ります。
+
+| 名前 | 型 | 必須 | 意味 |
+|---|---|---|---|
+| `pid` | integer | はい | [プロセスを一覧表示する](#list-processes) またはストリームの `pid` イベントから取得します。 |
+| `signal` | string | いいえ | `SIGTERM`（デフォルト）、`SIGKILL`、`SIGINT`、`SIGHUP`、`SIGQUIT`、`SIGUSR1`、`SIGUSR2`、`SIGSTOP`、`SIGCONT`。 |
+
+```sh
+curl -X POST https://lizard.build/api/sandboxes/brave-otter-k3f9/processes/signal \
+  -H "X-API-Key: $LIZARD_API_KEY" -H "Content-Type: application/json" \
+  -d '{"pid": 412, "signal": "SIGTERM"}'
+```
+
+```json
+{ "pid": 412, "signal": "SIGTERM", "signalled": true }
+```
+
+<span id="open-a-terminal" />
+
+### ターミナルを開く
+
+`GET /api/sandboxes/terminal?id=:id`（WebSocket）
+
+`wss://lizard.build/api/sandboxes/terminal?id=<sandbox id>` の WebSocket 上で使う、TTY 付きの対話型シェルです。`lizard sandbox ssh` が使っているのはこれで、SSH プロトコルではありません。
+
+- **認証:** アップグレードリクエストの `Authorization: Bearer liz_...` ヘッダー。ここでは `X-API-Key` は読まれません。
+- **バイナリフレーム:** ターミナルの生のバイト列を双方向に送ります（入力はキーストローク、出力はシェルの出力）。
+- **テキストフレーム:** `{"type":"resize","cols":120,"rows":40}` でリモートのターミナルのサイズを変更します。ソケットが開いたらすぐに 1 つ送ってください。
+- **クローズコード:** `4001` 認証なし、`4003` 禁止（またはキーのスコープに sandbox が含まれない）、`4004` sandbox が見つからない。
+
+```sh
+websocat -H "Authorization: Bearer $LIZARD_API_KEY" \
+  "wss://lizard.build/api/sandboxes/terminal?id=brave-otter-k3f9"
+```
+
+<span id="files" />
+
+## ファイル
+
+<span id="write-a-file" />
+
+### ファイルを書き込む
+
+`POST /api/sandboxes/:id/files`
+
+ファイルを書き込み、新しく作成するか置き換えます。バイナリの内容は base64 でエンコードします。ボディは最大 200 MB です。
+
+| 名前 | 型 | 必須 | 意味 |
+|---|---|---|---|
+| `path` | string | はい | sandbox 内の絶対パス。 |
+| `content` | string | はい | ファイルの内容。 |
+| `encoding` | string | いいえ | `utf8`（デフォルト）または `base64`。 |
+| `user` | string | いいえ | 書き込んだファイルの所有者。デフォルトは `root`。 |
+
+```sh
+curl -X POST https://lizard.build/api/sandboxes/brave-otter-k3f9/files \
+  -H "X-API-Key: $LIZARD_API_KEY" -H "Content-Type: application/json" \
+  -d '{"path": "/workspace/app/index.js", "content": "console.log(\"hello\")"}'
+
+# Upload a binary file
+curl -X POST https://lizard.build/api/sandboxes/brave-otter-k3f9/files \
+  -H "X-API-Key: $LIZARD_API_KEY" -H "Content-Type: application/json" \
+  -d "{\"path\": \"/workspace/logo.png\", \"encoding\": \"base64\", \"content\": \"$(base64 -w0 logo.png)\"}"
+```
+
+```json
+{ "status": "written", "path": "/workspace/app/index.js" }
+```
+
+成功すると `201`。ユーザーが書き込めないパスでは `403` です。
+
+<span id="read-a-file" />
+
+### ファイルを読む
+
+`GET /api/sandboxes/:id/files`
+
+ファイルの生のバイト列を返します（ダウンロード）。最大 15 MB のファイルまで。
+
+| 名前 | 型 | 必須 | 意味 |
+|---|---|---|---|
+| `path` | query | はい | sandbox 内の絶対パス。 |
+| `user` | query | いいえ | このユーザーとして読みます。 |
+
+```sh
+curl "https://lizard.build/api/sandboxes/brave-otter-k3f9/files?path=/workspace/out.bin" \
+  -H "X-API-Key: $LIZARD_API_KEY" -o out.bin
+```
+
+エラー: ファイルがない場合は `404`、権限がない場合は `403`、15 MB を超える場合は `413`。
+
+<span id="list-a-directory" />
+
+### ディレクトリを一覧表示する
+
+`GET /api/sandboxes/:id/files/list`
+
+| 名前 | 型 | 必須 | 意味 |
+|---|---|---|---|
+| `path` | query | いいえ | 一覧表示するディレクトリ。デフォルトは `/`。 |
+| `user` | query | いいえ | このユーザーとして一覧表示します。 |
+
+```sh
+curl "https://lizard.build/api/sandboxes/brave-otter-k3f9/files/list?path=/workspace" \
+  -H "X-API-Key: $LIZARD_API_KEY"
+```
+
+```json
+[
+  {
+    "type": "dir",
+    "name": "app",
+    "path": "/workspace/app",
+    "size": 4096,
+    "modTime": 1798178400000,
+    "modifiedAt": 1798178400000,
+    "mode": 493,
+    "permissions": "drwxr-xr-x",
+    "owner": "root",
+    "group": "root"
+  }
+]
+```
+
+`type` は `file` または `dir` です。シンボリックリンクには `symlinkTarget` も付きます。時刻はエポックミリ秒です。
+
+<span id="get-file-info" />
+
+### ファイルの情報を取得する
+
+`GET /api/sandboxes/:id/files/stat`
+
+ディレクトリの一覧と同じ形式で、1 つのエントリを返します。
+
+| 名前 | 型 | 必須 | 意味 |
+|---|---|---|---|
+| `path` | query | はい | 情報を取得するパス。 |
+
+```sh
+curl "https://lizard.build/api/sandboxes/brave-otter-k3f9/files/stat?path=/workspace/out.bin" \
+  -H "X-API-Key: $LIZARD_API_KEY"
+```
+
+```json
+{ "type": "file", "name": "out.bin", "path": "/workspace/out.bin", "size": 20480, "modTime": 1798178400000, "modifiedAt": 1798178400000, "mode": 420, "permissions": "-rw-r--r--", "owner": "root", "group": "root" }
+```
+
+パスが存在しない場合は `404` です。
+
+<span id="move-a-file" />
+
+### ファイルを移動する
+
+`POST /api/sandboxes/:id/files/move`
+
+パスを移動または名前変更し、移動先の親ディレクトリを作成します。
+
+| 名前 | 型 | 必須 | 意味 |
+|---|---|---|---|
+| `from` | string | はい | 現在のパス。 |
+| `to` | string | はい | 新しいパス。 |
+
+```sh
+curl -X POST https://lizard.build/api/sandboxes/brave-otter-k3f9/files/move \
+  -H "X-API-Key: $LIZARD_API_KEY" -H "Content-Type: application/json" \
+  -d '{"from": "/tmp/build.log", "to": "/workspace/logs/build.log"}'
+```
+
+```json
+{ "from": "/tmp/build.log", "to": "/workspace/logs/build.log", "moved": true }
+```
+
+<span id="delete-a-file" />
+
+### ファイルを削除する
+
+`DELETE /api/sandboxes/:id/files`
+
+ファイル、またはディレクトリをその中身ごと削除します。パスは JSON ボディで指定します。
+
+| 名前 | 型 | 必須 | 意味 |
+|---|---|---|---|
+| `path` | string | はい | 削除するパス。 |
+
+```sh
+curl -X DELETE https://lizard.build/api/sandboxes/brave-otter-k3f9/files \
+  -H "X-API-Key: $LIZARD_API_KEY" -H "Content-Type: application/json" \
+  -d '{"path": "/workspace/tmp"}'
+```
+
+成功すると `200`（ボディは `{}` または `{"status": "deleted", "path": ...}`）。
+
+ディレクトリを作成するには、[コマンドを実行する](#run-a-command) で `mkdir -p` を実行します（SDK の `makeDir` はこれを行います）。
+
+<span id="ports-and-preview-urls" />
+
+## ポートとプレビュー URL
+
+<span id="publish-a-port" />
+
+### ポートを公開する
+
+`POST /api/sandboxes/:id/expose/:port`
+
+sandbox のポートを公開 HTTPS ホスト名で公開します。ポートは非公開で、すべてのリクエストに sandbox のアクセストークンが必要です。`X-Lizard-Access-Token` ヘッダーで送るか、ブラウザでは一度だけ `?lizard_token=` として渡します（その後は cookie が使われます）。
+
+| 名前 | 型 | 必須 | 意味 |
+|---|---|---|---|
+| `port` | path | はい | 1〜65535。ポート 49983 は予約済み。 |
+
+```sh
+curl -X POST https://lizard.build/api/sandboxes/brave-otter-k3f9/expose/3000 -H "X-API-Key: $LIZARD_API_KEY"
+```
+
+```json
+{
+  "hostname": "brave-otter-k3f9-3000.sandbox.us-east-1.onlizard.com",
+  "url": "https://brave-otter-k3f9-3000.sandbox.us-east-1.onlizard.com/?lizard_token=…",
+  "port": 3000,
+  "accessToken": "…"
+}
+```
+
+呼び出し方:
+
+```sh
+curl https://brave-otter-k3f9-3000.sandbox.us-east-1.onlizard.com/ -H "X-Lizard-Access-Token: $TOKEN"
+```
+
+エラー: 無効または予約済みのポートでは `400`、インターネットなしで作成した sandbox では `403` `NO_INTERNET_SANDBOX`、クラッシュした sandbox では `409`。
+
+<span id="unpublish-a-port" />
+
+### ポートの公開をやめる
+
+`DELETE /api/sandboxes/:id/expose/:port`
+
+```sh
+curl -X DELETE https://lizard.build/api/sandboxes/brave-otter-k3f9/expose/3000 -H "X-API-Key: $LIZARD_API_KEY"
+```
+
+```json
+{ "status": "removed", "port": 3000 }
+```
+
+<span id="desktop" />
+
+## デスクトップ
+
+`desktop` テンプレート（および `android` などデスクトップを持つその他のテンプレート）の sandbox 向けです。マウスとキーボードは、[コマンドを実行する](#run-a-command) で sandbox 内のコマンド（`lizard-desktop`）を使って操作します。
+
+<span id="start-the-desktop" />
+
+### デスクトップを起動する
+
+`POST /api/sandboxes/:id/desktop`
+
+デスクトップを起動し、そのストリームを公開して、ビューアーの URL を返します。実行中のデスクトップに対して呼び出すと、同じ URL を返します。
+
+| 名前 | 型 | 必須 | 意味 |
+|---|---|---|---|
+| `width` | integer | いいえ | 640〜3840。 |
+| `height` | integer | いいえ | 480〜2160。 |
+
+```sh
+curl -X POST https://lizard.build/api/sandboxes/brave-otter-k3f9/desktop \
+  -H "X-API-Key: $LIZARD_API_KEY" -H "Content-Type: application/json" \
+  -d '{"width": 1280, "height": 800}'
+```
+
+```json
+{
+  "running": true,
+  "width": 1280,
+  "height": 800,
+  "url": "https://brave-otter-k3f9-6080.sandbox.us-east-1.onlizard.com/?token=…&password=…&resize=scale&lizard_token=…",
+  "viewOnlyUrl": "https://brave-otter-k3f9-6080.sandbox.us-east-1.onlizard.com/?token=…&password=…&resize=scale&view_only=true&lizard_token=…",
+  "transport": "webrtc"
+}
+```
+
+`url` ではビューアーからデスクトップを操作できます。`viewOnlyUrl` は見るためのもので、デスクトップのポートだけを開きます。インターネットなしの sandbox では `403` `NO_INTERNET_SANDBOX` です。
+
+<span id="get-the-desktop" />
+
+### デスクトップを取得する
+
+`GET /api/sandboxes/:id/desktop`
+
+起動せずに、同じフィールドを返します。
+
+```sh
+curl https://lizard.build/api/sandboxes/brave-otter-k3f9/desktop -H "X-API-Key: $LIZARD_API_KEY"
+```
+
+<span id="stop-the-desktop" />
+
+### デスクトップを停止する
+
+`DELETE /api/sandboxes/:id/desktop`
+
+デスクトップを停止し、そのストリームの公開をやめます。URL は次の起動時も同じです。
+
+```sh
+curl -X DELETE https://lizard.build/api/sandboxes/brave-otter-k3f9/desktop -H "X-API-Key: $LIZARD_API_KEY"
+```
+
+```json
+{ "running": false }
+```
+
+<span id="snapshots" />
+
+## スナップショット
+
+スナップショットは sandbox のファイルを保存します。そこから起動した sandbox は、それらのファイルを持って新しく起動します。スナップショットを復元できるのは、アカウント全体のスナップショットでない限り、そのスナップショット自身のプロジェクトとリージョンの中だけです。
+
+<span id="create-a-snapshot" />
+
+### スナップショットを作成する
+
+`POST /api/sandboxes/:id/snapshot`
+
+実行中の sandbox をスナップショットとして保存します。元の sandbox は動き続けます。
+
+| 名前 | 型 | 必須 | 意味 |
+|---|---|---|---|
+| `name` | string | はい | 1〜80 文字。 |
+| `accountWide` | boolean | いいえ | `true`: 同じ所有者のすべてのワークスペースのすべてのプロジェクトで、同じリージョン内なら復元できます。 |
+
+```sh
+curl -X POST https://lizard.build/api/sandboxes/brave-otter-k3f9/snapshot \
+  -H "X-API-Key: $LIZARD_API_KEY" -H "Content-Type: application/json" \
+  -d '{"name": "node-20 with deps"}'
+```
+
+```json
+{
+  "id": "snap-4be1a0c97d23f5e8a1b6c902",
+  "name": "node-20 with deps",
+  "region": "us-east-1",
+  "workspaceId": "ws_123",
+  "projectId": "proj_123",
+  "sourceSandboxId": "brave-otter-k3f9",
+  "status": "ready",
+  "poolSize": 5,
+  "purpose": "snapshot",
+  "error": null,
+  "createdAt": 1798178700000,
+  "createdBy": "usr_123",
+  "scope": "project",
+  "sourceVolume": false,
+  "accountWide": false,
+  "withMemory": false,
+  "readyCount": 1,
+  "cpus": 2,
+  "memoryMb": 4096
+}
+```
+
+成功すると `201`。エラー: 名前がない場合は `400`、sandbox が見つからない場合は `404`、元の sandbox が実行中でないか Firecracker の sandbox でない場合は `409`、取得が拒否された場合は `409` `SNAPSHOT_UNAVAILABLE`（応答には `snapshotId`、`sandboxId`、`region`、`retryable` が含まれます）、スコープ付きキーや、作成者またはワークスペース所有者以外が `accountWide` を指定した場合は `403` `ACCOUNT_SNAPSHOTS_NOT_ALLOWED`。`scope`、`poolSize`、`full`、`fast`、`memory` は古いクライアントからも受け付けますが、無視されます。
+
+<span id="list-a-projects-snapshots" />
+
+### プロジェクトのスナップショットを一覧表示する
+
+`GET /api/projects/:projectId/snapshots`
+
+```sh
+curl https://lizard.build/api/projects/proj_123/snapshots -H "X-API-Key: $LIZARD_API_KEY"
+```
+
+上記の形式のスナップショットの配列を返します。
+
+<span id="list-your-snapshots" />
+
+### 自分のスナップショットを一覧表示する
+
+`GET /api/sandbox-snapshots`
+
+ワークスペースとプロジェクトをまたいで、自分が作成したすべてのスナップショットです。
+
+```sh
+curl https://lizard.build/api/sandbox-snapshots -H "X-API-Key: $LIZARD_API_KEY"
+```
+
+<span id="get-a-snapshot" />
+
+### スナップショットを取得する
+
+`GET /api/sandbox-snapshots/:id`
+
+```sh
+curl https://lizard.build/api/sandbox-snapshots/snap-4be1a0c97d23f5e8a1b6c902 -H "X-API-Key: $LIZARD_API_KEY"
+```
+
+存在しないか、使う権限がない場合は `404` です。
+
+<span id="update-a-snapshot" />
+
+### スナップショットを更新する
+
+`PATCH /api/sandbox-snapshots/:id`
+
+実行中の sandbox から同じ ID で新しいバージョンを取得するか、アカウント全体の設定をオンまたはオフにします。その ID から sandbox を起動する呼び出し元には、新しいバージョンが使われます。以前のバージョンは保持されます。
+
+| 名前 | 型 | 必須 | 意味 |
+|---|---|---|---|
+| `sandboxId` | string | どちらか | 新しいバージョンとして取得する、スナップショットと同じワークスペースとリージョンの実行中の sandbox。 |
+| `accountWide` | boolean | どちらか | アカウント全体の設定をオンまたはオフにします。 |
+
+```sh
+curl -X PATCH https://lizard.build/api/sandbox-snapshots/snap-4be1a0c97d23f5e8a1b6c902 \
+  -H "X-API-Key: $LIZARD_API_KEY" -H "Content-Type: application/json" \
+  -d '{"sandboxId": "brave-otter-k3f9"}'
+```
+
+```json
+{ "id": "snap-4be1a0c97d23f5e8a1b6c902", "name": "node-20 with deps", "status": "ready", "sourceSandboxId": "brave-otter-k3f9", "withMemory": false, "accountWide": false, "scope": "project", "readyCount": 1 }
+```
+
+エラー: どのフィールドもないボディでは `400`、sandbox またはスナップショットが見つからない場合は `404`、sandbox が別のワークスペースやリージョンにある、実行中でない、Firecracker の sandbox でない場合は `409`、`403` `ACCOUNT_SNAPSHOTS_NOT_ALLOWED`、`poolSize` を指定した場合は `403`（ウォームコピーは Lizard が管理します）。
+
+<span id="delete-a-snapshot" />
+
+### スナップショットを削除する
+
+`DELETE /api/sandbox-snapshots/:id`
+
+```sh
+curl -X DELETE https://lizard.build/api/sandbox-snapshots/snap-4be1a0c97d23f5e8a1b6c902 -H "X-API-Key: $LIZARD_API_KEY"
+```
+
+```json
+{ "id": "snap-4be1a0c97d23f5e8a1b6c902", "status": "deleted" }
+```
+
+<span id="start-a-sandbox-from-a-snapshot" />
+
+### スナップショットから sandbox を起動する
+
+`snapshotId` を指定して `POST /api/sandboxes`
+
+復元は作成と同じです: `snapshotId`、スナップショットの `projectId`（アカウント全体のスナップショットでは同じ所有者の任意のプロジェクト）、その `region` を渡します。2026-11-11 以降に作成したスナップショットでは、`size` で別のサイズを指定できます。それより古いものは元のサイズのままで、その場合は応答に `sizeNotChanged` が含まれます。ボリュームのなかった sandbox のスナップショットでは、`volumeId` でスナップショットのプロジェクトとリージョンにあるボリュームをマウントできます。
+
+```sh
+curl -X POST https://lizard.build/api/sandboxes \
+  -H "X-API-Key: $LIZARD_API_KEY" -H "Content-Type: application/json" \
+  -d '{"snapshotId": "snap-4be1a0c97d23f5e8a1b6c902", "projectId": "proj_123", "region": "us-east-1", "size": "large"}'
+```
+
+エラーは [sandbox を作成する](#create-a-sandbox) と同じで、特に `403` `SNAPSHOT_SCOPE`、`409` "Snapshot is not ready"（`status` 付き）、`409` `SNAPSHOT_RESUMING` があります。
+
+<span id="persistent-volumes" />
+
+## Persistent Volumes
+
+Persistent Volume はプロジェクトのディスクで、一度に 1 つの sandbox の `/workspace` にマウントされます。sandbox がなくなっても残ります。ボリュームを接続できるのは sandbox の作成時だけです（[sandbox を作成する](#create-a-sandbox) の `volumeId` または `volumeName`）。既存の sandbox に接続しようとすると `400` `volume_attach_at_create` が返ります。
+
+<span id="create-a-volume" />
+
+### ボリュームを作成する
+
+`POST /api/projects/:projectId/volumes`
+
+| 名前 | 型 | 必須 | 意味 |
+|---|---|---|---|
+| `name` | string | はい | プロジェクト内で一意: 小文字の英字、数字、`-`。 |
+| `sizeGb` | integer | いいえ | サイズ（GB）。デフォルト: プラットフォームのデフォルト（`GET /api/projects/:projectId/volume-limits`）。 |
+| `region` | string | いいえ | ボリュームのリージョン。それを使う sandbox はそこで動きます。 |
+| `getOrCreate` | boolean | いいえ | `true`: `409` の代わりに、この名前の既存のボリュームを返します（`200`）。 |
+
+```sh
+curl -X POST https://lizard.build/api/projects/proj_123/volumes \
+  -H "X-API-Key: $LIZARD_API_KEY" -H "Content-Type: application/json" \
+  -d '{"name": "scratch", "sizeGb": 20, "region": "us-east-1"}'
+```
+
+```json
+{
+  "id": "fcv-Qm3kT8vXa1LpR2sZ",
+  "projectId": "proj_123",
+  "name": "scratch",
+  "region": "us-east-1",
+  "sizeGb": 20,
+  "status": "available",
+  "attachedSandboxId": null,
+  "attachedTo": null,
+  "createdAt": "2026-12-25T10:00:00.000Z",
+  "runtime": "firecracker",
+  "lastUsedBytes": null,
+  "lastMeasuredAt": null
+}
+```
+
+作成すると `201`。エラー: 名前が使われている場合（`getOrCreate` なし）は `409`、`400` `volume_too_large`、`403` `volume_quota_exceeded`、ボリュームのないリージョンでは `400` `firecracker_unavailable`。
+
+<span id="list-volumes" />
+
+### ボリュームを一覧表示する
+
+`GET /api/projects/:projectId/volumes`
+
+```sh
+curl https://lizard.build/api/projects/proj_123/volumes -H "X-API-Key: $LIZARD_API_KEY"
+```
+
+上記の形式のボリュームの配列を返します。
+
+<span id="get-a-volume" />
+
+### ボリュームを取得する
+
+`GET /api/projects/:projectId/volumes/:volumeId`
+
+`volumeId` には、ボリュームの ID または名前を使えます。
+
+```sh
+curl https://lizard.build/api/projects/proj_123/volumes/scratch -H "X-API-Key: $LIZARD_API_KEY"
+```
+
+<span id="resize-a-volume" />
+
+### ボリュームのサイズを変更する
+
+`PATCH /api/projects/:projectId/volumes/:volumeId`
+
+ボリュームをその場で拡張します。それを使う sandbox は動き続け、新しいサイズが見えるようになります。
+
+| 名前 | 型 | 必須 | 意味 |
+|---|---|---|---|
+| `sizeGb` | integer | はい | 新しいサイズ。現在より大きい値。 |
+
+```sh
+curl -X PATCH https://lizard.build/api/projects/proj_123/volumes/scratch \
+  -H "X-API-Key: $LIZARD_API_KEY" -H "Content-Type: application/json" \
+  -d '{"sizeGb": 50}'
+```
+
+更新したボリュームを返します。エラー: `400` `volume_shrink_unsupported`、`400` `volume_too_large`、`400` `volume_not_resizable`（アプリのボリューム）。古いボリュームでは、`volume_too_full_to_shrink`、`volume_resize_in_progress`、`volume_not_provisioned`、`volume_capacity_unavailable`、`volume_resize_timeout` が返ることもあります。
+
+<span id="delete-a-volume" />
+
+### ボリュームを削除する
+
+`DELETE /api/projects/:projectId/volumes/:volumeId`
+
+```sh
+curl -X DELETE https://lizard.build/api/projects/proj_123/volumes/scratch -H "X-API-Key: $LIZARD_API_KEY"
+```
+
+```json
+{ "status": "deleted" }
+```
+
+sandbox が使っている間は `409` `volume_attached` です: 先にその sandbox を削除または停止してください。
+
+<span id="get-volume-limits" />
+
+### ボリュームの上限を取得する
+
+`GET /api/projects/:projectId/volume-limits`
+
+このプロジェクトの新しいボリュームのデフォルトサイズと最大サイズ、ストレージの料金を返します。
+
+```sh
+curl https://lizard.build/api/projects/proj_123/volume-limits -H "X-API-Key: $LIZARD_API_KEY"
+```
+
+<span id="shared-volumes" />
+
+## 共有ボリューム
+
+共有ボリュームはプロジェクトのディスクで、複数の実行中の sandbox が、選んだパスに同時にマウントできます。Persistent Volume と違い、実行中の sandbox に接続したり外したりできます。
+
+<span id="create-a-shared-volume" />
+
+### 共有ボリュームを作成する
+
+`POST /api/shared-volumes`
+
+| 名前 | 型 | 必須 | 意味 |
+|---|---|---|---|
+| `projectId` | string | はい | プロジェクト。 |
+| `name` | string | はい | プロジェクト内で一意: 小文字の英字、数字、`-`、最大 63 文字。 |
+| `sizeGb` | integer | はい | 1〜100。 |
+| `region` | string | いいえ | リージョン。そのリージョンの sandbox がマウントできます。 |
+
+```sh
+curl -X POST https://lizard.build/api/shared-volumes \
+  -H "X-API-Key: $LIZARD_API_KEY" -H "Content-Type: application/json" \
+  -d '{"projectId": "proj_123", "name": "team", "sizeGb": 10, "region": "us-east-1"}'
+```
+
+```json
+{
+  "id": "svol8f2a1c9e0b7d6a53",
+  "name": "team",
+  "projectId": "proj_123",
+  "region": "us-east-1",
+  "sizeGb": 10,
+  "createdAt": "2026-12-25T10:00:00.000Z",
+  "attachments": []
+}
+```
+
+作成すると `201`。エラー: `400` `INVALID_SHARED_VOLUME`、`400` `SHARED_VOLUME_REGION`、`409` `SHARED_VOLUME_EXISTS`、`409` `SHARED_VOLUME_LIMIT`、`409` `PROJECT_DELETED`、`403` `SHARED_VOLUME_SANDBOX_KEY`（sandbox 自身のキーでは、作成、削除、接続、取り外しはできません）。
+
+<span id="list-shared-volumes" />
+
+### 共有ボリュームを一覧表示する
+
+`GET /api/shared-volumes?projectId=:projectId`
+
+```sh
+curl "https://lizard.build/api/shared-volumes?projectId=proj_123" -H "X-API-Key: $LIZARD_API_KEY"
+```
+
+```json
+{
+  "volumes": [
+    {
+      "id": "svol8f2a1c9e0b7d6a53",
+      "name": "team",
+      "projectId": "proj_123",
+      "region": "us-east-1",
+      "sizeGb": 10,
+      "createdAt": "2026-12-25T10:00:00.000Z",
+      "attachments": [
+        { "id": "satt1d4e7f0a2b5c8e91", "volumeId": "svol8f2a1c9e0b7d6a53", "sandboxId": "brave-otter-k3f9", "path": "/mnt/team", "readOnly": false, "mounted": true, "createdAt": "2026-12-25T10:02:00.000Z" }
+      ]
+    }
+  ]
+}
+```
+
+<span id="get-a-shared-volume" />
+
+### 共有ボリュームを取得する
+
+`GET /api/shared-volumes/:id`
+
+上記のフィールドに、`allocatedBytes`（ディスク上の使用量）と `state` を加えて返します。
+
+```sh
+curl https://lizard.build/api/shared-volumes/svol8f2a1c9e0b7d6a53 -H "X-API-Key: $LIZARD_API_KEY"
+```
+
+<span id="delete-a-shared-volume" />
+
+### 共有ボリュームを削除する
+
+`DELETE /api/shared-volumes/:id`
+
+```sh
+curl -X DELETE https://lizard.build/api/shared-volumes/svol8f2a1c9e0b7d6a53 -H "X-API-Key: $LIZARD_API_KEY"
+```
+
+```json
+{ "deleted": "svol8f2a1c9e0b7d6a53" }
+```
+
+接続されている間は `409` `SHARED_VOLUME_IN_USE` です: 先に取り外してください。
+
+<span id="attach-a-shared-volume" />
+
+### 共有ボリュームを接続する
+
+`POST /api/sandboxes/:id/shared-volumes`
+
+実行中の sandbox にボリュームをマウントします。
+
+| 名前 | 型 | 必須 | 意味 |
+|---|---|---|---|
+| `volumeId` | string | はい | 共有ボリュームの ID。 |
+| `path` | string | はい | 絶対パスのマウント先。例: `/mnt/team`。システムディレクトリ（`/usr`、`/etc`、`/tmp` など）の中は不可、`/root` や `/home` そのものも不可。 |
+| `readOnly` | boolean | いいえ | 読み取り専用でマウントします。 |
+
+```sh
+curl -X POST https://lizard.build/api/sandboxes/brave-otter-k3f9/shared-volumes \
+  -H "X-API-Key: $LIZARD_API_KEY" -H "Content-Type: application/json" \
+  -d '{"volumeId": "svol8f2a1c9e0b7d6a53", "path": "/mnt/team"}'
+```
+
+```json
+{ "id": "satt1d4e7f0a2b5c8e91", "volumeId": "svol8f2a1c9e0b7d6a53", "sandboxId": "brave-otter-k3f9", "path": "/mnt/team", "readOnly": false, "mounted": true, "createdAt": "2026-12-25T10:02:00.000Z" }
+```
+
+成功すると `201`。エラー: `400` `INVALID_SHARED_VOLUME`（不正なパス）、`409` `SANDBOX_NOT_RUNNING`、`409` `SHARED_VOLUME_RUNTIME`、`409` `SHARED_VOLUME_ATTACHED`、`409` `SHARED_VOLUME_REGION`、`502` `SHARED_VOLUME_MOUNT_FAILED`。
+
+<span id="list-a-sandboxs-shared-volumes" />
+
+### sandbox の共有ボリュームを一覧表示する
+
+`GET /api/sandboxes/:id/shared-volumes`
+
+```sh
+curl https://lizard.build/api/sandboxes/brave-otter-k3f9/shared-volumes -H "X-API-Key: $LIZARD_API_KEY"
+```
+
+```json
+{ "attachments": [ { "id": "satt1d4e7f0a2b5c8e91", "volumeId": "svol8f2a1c9e0b7d6a53", "sandboxId": "brave-otter-k3f9", "path": "/mnt/team", "readOnly": false, "mounted": true, "createdAt": "2026-12-25T10:02:00.000Z" } ] }
+```
+
+<span id="detach-a-shared-volume" />
+
+### 共有ボリュームを取り外す
+
+`DELETE /api/sandboxes/:id/shared-volumes/:volumeId`
+
+```sh
+curl -X DELETE https://lizard.build/api/sandboxes/brave-otter-k3f9/shared-volumes/svol8f2a1c9e0b7d6a53 -H "X-API-Key: $LIZARD_API_KEY"
+```
+
+```json
+{ "detached": "satt1d4e7f0a2b5c8e91", "volumeId": "svol8f2a1c9e0b7d6a53", "unmounted": true }
+```
+
+sandbox からのアクセスがなくなった場合は `200`、まだ削除中の場合は `revokePending: true` 付きの `202` です。
+
+<span id="schedules" />
+
+## スケジュール
+
+スケジュールは、タイマーで sandbox 内のコマンドやエージェントへのプロンプトを実行します。各実行では、sandbox が一時停止中なら起動し、実行し、再び一時停止します（ファイルのみ）。もともと実行中だった sandbox は実行中のままです。sandbox が新しいスケジュールを受け付けるのは作成後 15 分間だけなので、sandbox を作成してから、そのスケジュールを作成してください。スケジュールはアカウントあたり 50 個までです。5 回続けて実行に失敗すると、スケジュールは無効になります。
+
+<span id="create-a-schedule" />
+
+### スケジュールを作成する
+
+`POST /api/sandboxes/:id/schedules`
+
+| 名前 | 型 | 必須 | 意味 |
+|---|---|---|---|
+| `every` | string or integer | どちらか | 間隔。例: `"90s"`、`"5m"`、`"2h"`、`"1d"`（1 分〜30 日）。 |
+| `cron` | string | どちらか | cron 式。例: `"0 9 * * mon-fri"`。 |
+| `timezone` | string | いいえ | `cron` 用。例: `Europe/Berlin`。デフォルトは `UTC`。 |
+| `command` | string | どちらか | シェルコマンド。`/workspace` で実行されます。 |
+| `prompt` | string | どちらか | エージェントへのプロンプト。実行ごとに新しい会話になります。 |
+| `agent` | string | いいえ | `prompt` と一緒に指定: エージェント。例: `codex`（デフォルト）や `claude`。 |
+| `model` | string | いいえ | `prompt` と一緒に指定: モデル名。 |
+| `reasoningEffort` | string | いいえ | `minimal`、`low`、`medium`、`high`、`xhigh`。 |
+| `timeoutSeconds` | integer | いいえ | 1 回の実行にかけられる最長時間: 10〜21,600。デフォルトは 600。 |
+| `name` | string | いいえ | 独自のラベル。最大 100 文字。 |
+| `enabled` | boolean | いいえ | デフォルトは `true`。 |
+
+`every`/`cron` のどちらか 1 つと、`command`/`prompt` のどちらか 1 つを、ちょうど 1 つずつ指定します。
+
+```sh
+curl -X POST https://lizard.build/api/sandboxes/brave-otter-k3f9/schedules \
+  -H "X-API-Key: $LIZARD_API_KEY" -H "Content-Type: application/json" \
+  -d '{"every": "10m", "command": "./report.sh"}'
+```
+
+```json
+{
+  "id": "sch_9c41e2a7b05d3f86",
+  "sandboxId": "brave-otter-k3f9",
+  "name": null,
+  "createdBy": "usr_123",
+  "every": "10m",
+  "everySeconds": 600,
+  "cron": null,
+  "timezone": "UTC",
+  "kind": "command",
+  "prompt": null,
+  "command": "./report.sh",
+  "agent": null,
+  "model": null,
+  "reasoningEffort": null,
+  "timeoutSeconds": 600,
+  "keepMemory": false,
+  "enabled": true,
+  "disabledReason": null,
+  "nextRunAt": "2026-12-25T10:10:00.000Z",
+  "running": false,
+  "runningRunId": null,
+  "lastRunAt": null,
+  "lastStatus": null,
+  "consecutiveFailures": 0,
+  "skippedCount": 0,
+  "createdAt": "2026-12-25T10:00:05.000Z",
+  "updatedAt": "2026-12-25T10:00:05.000Z"
+}
+```
+
+作成すると `201`。エラー: `400` `INVALID_SCHEDULE`、`409` `SCHEDULE_ONLY_AT_CREATE`（sandbox の作成から 15 分を過ぎている）、`400` `AGENT_NOT_IN_SANDBOX`（そのエージェントのない sandbox へのプロンプト）、`403` `ACCOUNT_SCOPE_REQUIRED`（スコープ付きキーでのプロンプトのスケジュール）、`429` `SCHEDULE_LIMIT`。
+
+<span id="check-a-schedule-before-creating-it" />
+
+### 作成前にスケジュールを確認する
+
+`POST /api/sandbox-schedules/validate`
+
+[スケジュールを作成する](#create-a-schedule) と同じボディを受け取り、sandbox なしで確認します。課金される sandbox を起動する前に、不正なスケジュールを拒否できます。
+
+```sh
+curl -X POST https://lizard.build/api/sandbox-schedules/validate \
+  -H "X-API-Key: $LIZARD_API_KEY" -H "Content-Type: application/json" \
+  -d '{"cron": "0 9 * * mon-fri", "timezone": "Europe/Berlin", "command": "./report.sh"}'
+```
+
+```json
+{ "valid": true }
+```
+
+<span id="list-schedules" />
+
+### スケジュールを一覧表示する
+
+`GET /api/sandbox-schedules`
+
+自分から見えるすべてのスケジュールです。
+
+| 名前 | 型 | 必須 | 意味 |
+|---|---|---|---|
+| `sandboxId` | query | いいえ | この sandbox のものだけ。 |
+| `projectId` | query | いいえ | このプロジェクトのものだけ。 |
+
+```sh
+curl "https://lizard.build/api/sandbox-schedules?sandboxId=brave-otter-k3f9" -H "X-API-Key: $LIZARD_API_KEY"
+```
+
+```json
+{ "schedules": [ { "id": "sch_9c41e2a7b05d3f86", "sandboxId": "brave-otter-k3f9", "every": "10m", "kind": "command", "enabled": true } ] }
+```
+
+`GET /api/sandboxes/:id/schedules` は、1 つの sandbox のスケジュールを同じ形式で返します。
+
+<span id="get-a-schedule" />
+
+### スケジュールを取得する
+
+`GET /api/sandbox-schedules/:sid`
+
+```sh
+curl https://lizard.build/api/sandbox-schedules/sch_9c41e2a7b05d3f86 -H "X-API-Key: $LIZARD_API_KEY"
+```
+
+<span id="update-a-schedule" />
+
+### スケジュールを更新する
+
+`PATCH /api/sandbox-schedules/:sid`
+
+[スケジュールを作成する](#create-a-schedule) の任意のフィールドを受け取ります。`{"enabled": false}` で無効にし、`{"enabled": true}` で再び有効にします。
+
+```sh
+curl -X PATCH https://lizard.build/api/sandbox-schedules/sch_9c41e2a7b05d3f86 \
+  -H "X-API-Key: $LIZARD_API_KEY" -H "Content-Type: application/json" \
+  -d '{"every": "30m"}'
+```
+
+更新したスケジュールを返します。作成者以外が、プロンプトのスケジュールを実行されるように変更すると `403` `SCHEDULE_CREATOR_ONLY` です（無効化、名前の変更、削除は誰でもできます）。
+
+<span id="delete-a-schedule" />
+
+### スケジュールを削除する
+
+`DELETE /api/sandbox-schedules/:sid`
+
+```sh
+curl -X DELETE https://lizard.build/api/sandbox-schedules/sch_9c41e2a7b05d3f86 -H "X-API-Key: $LIZARD_API_KEY"
+```
+
+```json
+{ "id": "sch_9c41e2a7b05d3f86", "deleted": true }
+```
+
+<span id="run-a-schedule-now" />
+
+### スケジュールを今すぐ実行する
+
+`POST /api/sandbox-schedules/:sid/run`
+
+数秒以内に実行をキューに入れ、スケジュールを有効にします。
+
+```sh
+curl -X POST https://lizard.build/api/sandbox-schedules/sch_9c41e2a7b05d3f86/run -H "X-API-Key: $LIZARD_API_KEY"
+```
+
+スケジュールと `queued: true` 付きで `202`。実行がまだ続いている間は `409` `SCHEDULE_RUNNING`（`runId` 付き）です。
+
+<span id="list-a-schedules-runs" />
+
+### スケジュールの実行を一覧表示する
+
+`GET /api/sandbox-schedules/:sid/runs`
+
+| 名前 | 型 | 必須 | 意味 |
+|---|---|---|---|
+| `limit` | query | いいえ | 1〜200。デフォルトは 20。 |
+
+```sh
+curl "https://lizard.build/api/sandbox-schedules/sch_9c41e2a7b05d3f86/runs?limit=5" -H "X-API-Key: $LIZARD_API_KEY"
+```
+
+```json
+{
+  "runs": [
+    {
+      "id": "run_5a0e3c7f19b2d846",
+      "scheduleId": "sch_9c41e2a7b05d3f86",
+      "sandboxId": "brave-otter-k3f9",
+      "status": "succeeded",
+      "woke": true,
+      "slept": true,
+      "command": "./report.sh",
+      "prompt": null,
+      "agent": null,
+      "startedAt": "2026-12-25T10:10:00.000Z",
+      "endedAt": "2026-12-25T10:10:04.000Z",
+      "finished": true,
+      "durationMs": 4000,
+      "exitCode": 0,
+      "promptId": null,
+      "conversationId": null,
+      "output": "report written\n",
+      "error": null
+    }
+  ]
+}
+```
+
+`GET /api/sandbox-schedules/runs?projectId=:projectId&limit=` は、プロジェクト内のすべてのスケジュールの最新の実行を、同じ形式で返します。
+
+<span id="agents-and-prompts" />
+
+## エージェントとプロンプト
+
+sandbox 内で動くコーディングエージェント（Codex、Claude Code、pi、OpenCode、Prime Agent、Gemini CLI）に、sandbox のプロジェクトに接続されたエージェントの認証情報を使ってプロンプトを送ります。実行にはプロジェクトの認証情報が使われるため、これらのエンドポイントはスコープ付き API キーと OAuth アプリのトークンを拒否します。
+
+<span id="list-agents-and-credentials" />
+
+### エージェントと認証情報を一覧表示する
+
+`GET /api/projects/:projectId/agents`
+
+プロジェクトで接続されている認証情報と、実行の準備ができているエージェントを示します。
+
+```sh
+curl https://lizard.build/api/projects/proj_123/agents -H "X-API-Key: $LIZARD_API_KEY"
+```
+
+```json
+{
+  "credentials": [
+    { "kind": "anthropic_key", "label": "Anthropic API key", "type": "key", "hint": null, "connected": true, "status": "connected", "account": "…a1b2", "plan": null }
+  ],
+  "harnesses": [
+    { "harness": "claude", "label": "Claude Code", "mode": "one", "accepts": ["claude", "anthropic_key", "openrouter_key"], "available": true, "authKind": null, "activeCredentials": ["anthropic_key"], "ready": true, "defaultModel": null, "defaultEffort": null }
+  ]
+}
+```
+
+<span id="connect-an-api-key" />
+
+### API キーを接続する
+
+`PUT /api/projects/:projectId/agents/credentials/:kind`
+
+プロジェクトのエージェント用に、プロバイダーの API キーを保存します。`kind` は `openai_key`、`anthropic_key`、`openrouter_key`、`llmgateway_key`、`deepseek_key`、`moonshot_key`、`gemini_key`、`claude`（Claude のサブスクリプションのトークン）のいずれかです。サブスクリプションでのサインイン（ChatGPT、Gemini）はダッシュボードで行います。
+
+| 名前 | 型 | 必須 | 意味 |
+|---|---|---|---|
+| `apiKey` | string | はい | 8〜500 文字の印字可能な文字。 |
+
+```sh
+curl -X PUT https://lizard.build/api/projects/proj_123/agents/credentials/anthropic_key \
+  -H "X-API-Key: $LIZARD_API_KEY" -H "Content-Type: application/json" \
+  -d '{"apiKey": "sk-ant-..."}'
+```
+
+```json
+{ "kind": "anthropic_key", "connected": true, "account": "…a1b2" }
+```
+
+`DELETE /api/projects/:projectId/agents/credentials/:kind` で接続を解除します（`{"kind", "disconnected": true}`。別のメンバーが接続した場合は `409` `AGENT_SHARED_CREDENTIAL`）。
+
+<span id="send-a-prompt" />
+
+### プロンプトを送る
+
+`POST /api/sandboxes/:id/prompt`
+
+実行中の sandbox でエージェントのターンを開始し、すぐに応答します。進行は [エージェントのイベントを一覧表示する](#list-agent-events) で追います。
+
+| 名前 | 型 | 必須 | 意味 |
+|---|---|---|---|
+| `prompt` | string | はい | 最大 100,000 文字。 |
+| `provider` | string | いいえ | エージェント: `codex`（デフォルト）、`claude`、`pi`、`opencode`、`prime`、`gemini`。 |
+| `model` | string | いいえ | モデル名。pi、OpenCode、Prime Agent では `provider/model`。 |
+| `reasoningEffort` | string | いいえ | `minimal`、`low`、`medium`、`high`、`xhigh`。 |
+| `conversationId` | string | いいえ | この会話を続けます（`conv_` + 16 進 16 文字）。 |
+| `new` | boolean | いいえ | 新しい会話を始めます。 |
+| `cwd` | string | いいえ | エージェントの作業ディレクトリ（絶対パス）。 |
+
+```sh
+curl -X POST https://lizard.build/api/sandboxes/brave-otter-k3f9/prompt \
+  -H "X-API-Key: $LIZARD_API_KEY" -H "Content-Type: application/json" \
+  -d '{"provider": "claude", "prompt": "Add tests for src/parser.ts and run them"}'
+```
+
+```json
+{ "promptId": "prompt_7a4b9c40d1a5f386", "conversationId": "conv_3a8d0f61c2e94b75", "status": "running" }
+```
+
+成功すると `202`。`status` は `running`、または会話が前のプロンプトでまだ処理中の場合は `queued` です。エラー: 不明なエージェントでは `400`、`400` `AGENT_NOT_IN_SANDBOX`（sandbox のテンプレートにそのエージェントがない。応答には `template` と `agent` が含まれます）、スコープ付きキーや OAuth トークンでは `403`、エージェントの認証情報が接続されていない場合は認証情報のエラー。
+
+<span id="list-agent-events" />
+
+### エージェントのイベントを一覧表示する
+
+`GET /api/sandboxes/:id/events`
+
+シーケンス番号より後のエージェントのイベント（メッセージ、ツール呼び出し、結果）を返します。ポーリングして使います: 返ってきた `next` の値を `after` として渡します。
+
+| 名前 | 型 | 必須 | 意味 |
+|---|---|---|---|
+| `after` | query | いいえ | この番号より後を読みます。デフォルトは `0`。 |
+| `conversationId` | query | いいえ | この会話だけ。 |
+| `limit` | query | いいえ | 最大 9999。デフォルトは 200。 |
+
+```sh
+curl "https://lizard.build/api/sandboxes/brave-otter-k3f9/events?after=0&conversationId=conv_3a8d0f61c2e94b75&limit=500" \
+  -H "X-API-Key: $LIZARD_API_KEY"
+```
+
+```json
+{
+  "events": [
+    { "seq": 1, "ts": "2026-12-25T10:20:00.000Z", "type": "prompt", "conversationId": "conv_3a8d0f61c2e94b75", "promptId": "prompt_7a4b9c40d1a5f386", "provider": "claude", "text": "Add tests for src/parser.ts and run them" },
+    { "seq": 2, "ts": "2026-12-25T10:20:03.000Z", "type": "tool_call", "conversationId": "conv_3a8d0f61c2e94b75", "promptId": "prompt_7a4b9c40d1a5f386", "tool": "Bash", "input": "npm test" },
+    { "seq": 3, "ts": "2026-12-25T10:20:09.000Z", "type": "tool_result", "conversationId": "conv_3a8d0f61c2e94b75", "promptId": "prompt_7a4b9c40d1a5f386", "output": "4 passing", "status": "completed" },
+    { "seq": 4, "ts": "2026-12-25T10:20:15.000Z", "type": "finished", "conversationId": "conv_3a8d0f61c2e94b75", "promptId": "prompt_7a4b9c40d1a5f386", "text": "Added 4 tests; all pass." }
+  ],
+  "next": 4
+}
+```
+
+`type` は `prompt`、`queued`、`running`、`response`、`tool_call`、`tool_result`、`finished`、`interrupted`、`failed` のいずれかです。ターンは `finished`、`interrupted`、`failed` のいずれかで終わります。
+
+<span id="get-a-prompts-status" />
+
+### プロンプトのステータスを取得する
+
+`GET /api/sandboxes/:id/prompts/:promptId`
+
+```sh
+curl https://lizard.build/api/sandboxes/brave-otter-k3f9/prompts/prompt_7a4b9c40d1a5f386 -H "X-API-Key: $LIZARD_API_KEY"
+```
+
+```json
+{ "prompt": { "promptId": "prompt_7a4b9c40d1a5f386", "conversationId": "conv_3a8d0f61c2e94b75", "status": "finished", "model": null, "preview": "Add tests for src/parser.ts and run them" } }
+```
+
+`status` は `queued`、`running`、`finished`、`interrupted`、`failed` のいずれかです。
+
+<span id="list-conversations" />
+
+### 会話を一覧表示する
+
+`GET /api/sandboxes/:id/conversations`
+
+```sh
+curl https://lizard.build/api/sandboxes/brave-otter-k3f9/conversations -H "X-API-Key: $LIZARD_API_KEY"
+```
+
+```json
+{
+  "conversations": [
+    { "id": "conv_3a8d0f61c2e94b75", "provider": "claude", "updatedAt": "2026-12-25T10:21:00.000Z", "preview": "Add tests for src/parser.ts", "prompts": 1, "running": true, "lastModel": null }
+  ]
+}
+```
+
+<span id="interrupt-an-agent" />
+
+### エージェントを中断する
+
+`POST /api/sandboxes/:id/interrupt`
+
+実行中のエージェントのターンを止めます。
+
+| 名前 | 型 | 必須 | 意味 |
+|---|---|---|---|
+| `conversationId` | string | いいえ | この会話だけ。省略: 実行中のすべての会話。 |
+
+```sh
+curl -X POST https://lizard.build/api/sandboxes/brave-otter-k3f9/interrupt \
+  -H "X-API-Key: $LIZARD_API_KEY" -H "Content-Type: application/json" \
+  -d '{"conversationId": "conv_3a8d0f61c2e94b75"}'
+```
+
+```json
+{ "interrupted": ["conv_3a8d0f61c2e94b75"] }
+```
+
+<span id="sandbox-environments" />
+
+## sandbox 環境
+
+プロジェクトの新しい sandbox がすべて最初から持つもの: デフォルトの環境には、変数とエージェントの指示ファイル（`CLAUDE.md`、`AGENTS.md`）が入ります。名前付きの環境には、別の変数のセットが入ります。作成時に `environment` で 1 つを選びます（[sandbox を作成する](#create-a-sandbox) を参照）。変数は暗号化して保存され、作成時に sandbox に渡されます。後から変更しても、すでに存在する sandbox には届きません。
+
+<span id="get-the-default-environment" />
+
+### デフォルトの環境を取得する
+
+`GET /api/projects/:id/sandbox-environment`
+
+```sh
+curl https://lizard.build/api/projects/proj_123/sandbox-environment -H "X-API-Key: $LIZARD_API_KEY"
+```
+
+```json
+{
+  "variables": [ { "key": "DATABASE_URL", "value": "postgres://..." } ],
+  "instructions": { "claudeMd": "Run tests with npm test.", "agentsMd": null },
+  "github": null
+}
+```
+
+<span id="set-default-variables" />
+
+### デフォルトの変数を設定する
+
+`PUT /api/projects/:id/sandbox-environment/variables`
+
+ボディは変更のオブジェクトです: `{"KEY": "value"}` で設定、`{"KEY": null}` で削除し、その他のキーはそのまま残ります。
+
+```sh
+curl -X PUT https://lizard.build/api/projects/proj_123/sandbox-environment/variables \
+  -H "X-API-Key: $LIZARD_API_KEY" -H "Content-Type: application/json" \
+  -d '{"DATABASE_URL": "postgres://...", "OLD_TOKEN": null}'
+```
+
+```json
+{ "ok": true }
+```
+
+<span id="set-agent-instructions" />
+
+### エージェントへの指示を設定する
+
+`PUT /api/projects/:id/sandbox-environment/instructions`
+
+新しい sandbox が受け取るユーザーレベルの指示ファイル（`~/.claude/CLAUDE.md`、および Codex、OpenCode、pi、Prime Agent 用の `AGENTS.md`）を書き込みます。それぞれ最大 32 KB です。
+
+| 名前 | 型 | 必須 | 意味 |
+|---|---|---|---|
+| `claudeMd` | string or null | いいえ | `CLAUDE.md` のテキスト。`null` または `""` で削除します。 |
+| `agentsMd` | string or null | いいえ | `AGENTS.md` のテキスト。`null` または `""` で削除します。 |
+
+```sh
+curl -X PUT https://lizard.build/api/projects/proj_123/sandbox-environment/instructions \
+  -H "X-API-Key: $LIZARD_API_KEY" -H "Content-Type: application/json" \
+  -d '{"claudeMd": "Run tests with npm test before you finish."}'
+```
+
+```json
+{ "ok": true }
+```
+
+<span id="list-environments" />
+
+### 環境を一覧表示する
+
+`GET /api/projects/:id/sandbox-environments`
+
+```sh
+curl https://lizard.build/api/projects/proj_123/sandbox-environments -H "X-API-Key: $LIZARD_API_KEY"
+```
+
+```json
+{
+  "environments": [
+    { "id": "default", "name": "Default", "default": true, "variableCount": 1, "updatedAt": 1798178400000 },
+    { "id": "senv_4c1f9a0e7b2d6538aa", "name": "staging", "default": false, "variableCount": 3, "updatedAt": 1798178500000 }
+  ],
+  "canCreate": true
+}
+```
+
+<span id="create-an-environment" />
+
+### 環境を作成する
+
+`POST /api/projects/:id/sandbox-environments`
+
+| 名前 | 型 | 必須 | 意味 |
+|---|---|---|---|
+| `name` | string | はい | 最大 100 文字。`none` と `default` は予約済み。 |
+| `copyFrom` | string | いいえ | 別の環境（`default`、名前、または ID）の変数をコピーして始めます。 |
+
+```sh
+curl -X POST https://lizard.build/api/projects/proj_123/sandbox-environments \
+  -H "X-API-Key: $LIZARD_API_KEY" -H "Content-Type: application/json" \
+  -d '{"name": "staging", "copyFrom": "default"}'
+```
+
+```json
+{ "id": "senv_4c1f9a0e7b2d6538aa", "name": "staging", "default": false, "variables": [ { "key": "DATABASE_URL", "value": "postgres://..." } ] }
+```
+
+作成すると `201`。環境はプロジェクトあたり 20 個までです。
+
+<span id="get-an-environment" />
+
+### 環境を取得する
+
+`GET /api/projects/:id/sandbox-environments/:envId`
+
+`envId` は環境の ID または名前です。
+
+```sh
+curl https://lizard.build/api/projects/proj_123/sandbox-environments/staging -H "X-API-Key: $LIZARD_API_KEY"
+```
+
+```json
+{ "id": "senv_4c1f9a0e7b2d6538aa", "name": "staging", "default": false, "variables": [ { "key": "API_URL", "value": "https://staging.example.com" } ] }
+```
+
+`404` `SANDBOX_ENVIRONMENT_NOT_FOUND`。`default` を指定した場合は `400` `SANDBOX_ENVIRONMENT_DEFAULT` です（デフォルトの環境のエンドポイントを使ってください）。
+
+<span id="set-an-environments-variables" />
+
+### 環境の変数を設定する
+
+`PUT /api/projects/:id/sandbox-environments/:envId/variables`
+
+ボディは [デフォルトの変数を設定する](#set-default-variables) と同じです。
+
+```sh
+curl -X PUT https://lizard.build/api/projects/proj_123/sandbox-environments/staging/variables \
+  -H "X-API-Key: $LIZARD_API_KEY" -H "Content-Type: application/json" \
+  -d '{"API_URL": "https://staging.example.com"}'
+```
+
+```json
+{ "ok": true }
+```
+
+<span id="rename-an-environment" />
+
+### 環境の名前を変更する
+
+`PATCH /api/projects/:id/sandbox-environments/:envId`
+
+```sh
+curl -X PATCH https://lizard.build/api/projects/proj_123/sandbox-environments/staging \
+  -H "X-API-Key: $LIZARD_API_KEY" -H "Content-Type: application/json" \
+  -d '{"name": "preview"}'
+```
+
+<span id="delete-an-environment" />
+
+### 環境を削除する
+
+`DELETE /api/projects/:id/sandbox-environments/:envId`
+
+その環境ですでに作成された sandbox は、変数を保持します。
+
+```sh
+curl -X DELETE https://lizard.build/api/projects/proj_123/sandbox-environments/preview -H "X-API-Key: $LIZARD_API_KEY"
+```
+
+```json
+{ "ok": true, "id": "senv_4c1f9a0e7b2d6538aa", "deleted": true }
+```
+
+<span id="proxy" />
+
+## プロキシ
+
+sandbox のすべての外向き TCP 接続を、指定したプロキシ（`http://`、`https://`、`socks5://`。必要なら `user:pass@` 付き）経由にできます。sandbox 内のプログラムに設定は不要で、プロキシを迂回することもできません。プロキシが停止している、またはパスワードを拒否した場合、接続は失敗します。直接接続にフォールバックすることはありません。UDP（DNS、QUIC）はプロキシされません。プロキシは一時停止と再開をまたいで保持され、fork にもコピーされます。API はパスワードを除いて表示します。作成時に `proxy` で設定するか、実行中の sandbox で変更します。
+
+<span id="set-the-proxy" />
+
+### プロキシを設定する
+
+`PUT /api/sandboxes/:id/proxy`
+
+| 名前 | 型 | 必須 | 意味 |
+|---|---|---|---|
+| `proxy` | string | はい | プロキシの URL。最大 2048 文字。 |
+
+```sh
+curl -X PUT https://lizard.build/api/sandboxes/brave-otter-k3f9/proxy \
+  -H "X-API-Key: $LIZARD_API_KEY" -H "Content-Type: application/json" \
+  -d '{"proxy": "http://user:secret@proxy.example.com:8080"}'
+```
+
+```json
+{ "id": "brave-otter-k3f9", "sandboxId": "brave-otter-k3f9", "proxy": "http://user@proxy.example.com:8080" }
+```
+
+すでに開いている接続は、経路を変えません。エラー: `400` `INVALID_PROXY`、`400` `PROXY_UNSUPPORTED`（Firecracker の sandbox でない、またはそのリージョンで提供されていない）、`403` `PROXY_NOT_AVAILABLE`、`409` `SANDBOX_NOT_RUNNING`、`409` `SANDBOX_BUSY`（一時停止中または変更中。再試行してください）。
+
+<span id="remove-the-proxy" />
+
+### プロキシを削除する
+
+`DELETE /api/sandboxes/:id/proxy`
+
+sandbox は再び直接外部に接続します。
+
+```sh
+curl -X DELETE https://lizard.build/api/sandboxes/brave-otter-k3f9/proxy -H "X-API-Key: $LIZARD_API_KEY"
+```
+
+```json
+{ "id": "brave-otter-k3f9", "sandboxId": "brave-otter-k3f9", "proxy": null }
+```
+
+現在のプロキシは、[sandbox を取得する](#get-a-sandbox) の `proxy` フィールドで確認できます。

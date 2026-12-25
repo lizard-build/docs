@@ -1,0 +1,184 @@
+---
+title: "REST API overview"
+description: "Call the Lizard REST API directly: base URL, API keys and scoped keys, request and response conventions, error shapes, status codes, pagination, streaming and regions."
+---
+
+# REST API overview
+
+The Lizard CLI, the Lizard SDK and the dashboard all use one HTTP API. Everything they do you can do with `curl` or `fetch`. This page covers what every call has in common. The endpoints are listed in [Apps and platform](/rest-api/platform) and [Sandboxes](/rest-api/sandboxes).
+
+## Base URL
+
+```
+https://lizard.build
+```
+
+Every path starts with `/api`. One host serves every region: a service in `us-east-1` and one in `eu-west-lim-a` are both managed through `https://lizard.build`. The region a resource runs in is a field on that resource, not part of the URL. The CLI and the SDK read `LIZARD_API_URL` when you need to point them at another base URL.
+
+## Authentication
+
+### Create an API key
+
+- Dashboard: **Settings → API keys**.
+- CLI: `lizard keys create <name>`. Add `--project <id>` or `--workspace <id>` (both repeatable) to make a scoped key.
+- API: [`POST /api/account/api-keys`](/rest-api/platform#create-an-api-key). This needs a session or a key with no scopes.
+
+A key looks like `liz_` followed by 32 characters. The full key is returned once, when you create it. Lizard stores only a hash, and the key list shows a preview such as `liz_3f9a1c2b…`.
+
+### Send the key
+
+Send the key in either header:
+
+```bash
+curl https://lizard.build/api/auth/me -H "X-API-Key: $LIZARD_API_KEY"
+curl https://lizard.build/api/auth/me -H "Authorization: Bearer $LIZARD_API_KEY"
+```
+
+Send one credential per request. A request with two different credentials (two keys, or a key and a session cookie or session token) is refused with `400` and `{"error": "CONFLICTING_CREDENTIALS", ...}`.
+
+A deleted key stops working at once in the region that handled the delete. Other regions are told straight away, and if that message is lost their cached copy of the key expires within 60 seconds.
+
+### Scoped keys
+
+A key with no scopes acts as your whole account. A scoped key lists the workspaces and projects it may reach:
+
+```json
+{ "name": "ci", "scopes": [{ "type": "project", "id": "Vq3kT9xP2mLw8RbN4cYzA" }] }
+```
+
+To scope a key to a workspace you must be a member of that workspace. To scope it to a project you must be a member of that project; the account that created a project is one.
+
+A scoped key works only inside its scopes. A workspace scope covers every project in that workspace. A resource outside the scope answers as if it did not exist, usually `404`, sometimes `403`. A scoped key also cannot:
+
+- list, create or delete API keys (`403`, `ACCOUNT_SCOPE_REQUIRED`). A scoped key can never mint another key;
+- create a workspace, or rename or delete one (`403`, `ACCOUNT_SCOPE_REQUIRED`);
+- read or change a workspace's resale prices, or change its limits (`403`, `ACCOUNT_SCOPE_REQUIRED`);
+- list, invite or remove workspace or project members (`403`);
+- read account billing: balance, transactions, payment methods, the subscription, `/api/billing/account` (`403`, `ACCOUNT_SCOPE_REQUIRED`);
+- create a project outside a workspace it covers. A key with only project scopes cannot create projects at all (`403`, `PROJECT_OUT_OF_SCOPE`).
+
+A scoped key never sees people. `GET /api/auth/me` returns only `{"scoped": true, "scopes": [...]}`, member lists come back empty, and fields that name a person (such as who triggered a deploy) are left out. If the workspace owner has set resale prices, a scoped key sees prices and costs multiplied by them.
+
+### OAuth app tokens
+
+A token that an OAuth app got through Lizard sign-in cannot manage API keys, read or change billing, or invite members. Those calls answer `403` with `{"error": "SESSION_REQUIRED", ...}`.
+
+## Requests and responses
+
+- Send request bodies as JSON with `Content-Type: application/json`. A body that is not valid JSON is refused with `400` and `"code": "INVALID_JSON"`.
+- A tarball upload is raw bytes with `Content-Type: application/octet-stream`.
+- A request body can be up to 150 MB. A larger one gets `413`.
+- Responses are JSON, except the streaming endpoints (see [Streaming](#streaming)) and `204 No Content` answers.
+- IDs are opaque strings, for example `Vq3kT9xP2mLw8RbN4cYzA`. Don't parse them.
+- Times are Unix milliseconds (`1766700000000`), unless a field says otherwise. Metric time series use Unix seconds.
+- Two paths contain a literal colon: `POST /api/projects/:id/config:apply` and `GET /api/projects/:id/variables:refs`. Send it as it is.
+
+### Errors
+
+Most errors have one field:
+
+```json
+{ "error": "App not found" }
+```
+
+Some carry a machine-readable code as `error` and the text in `message`:
+
+```json
+{
+  "error": "ACCOUNT_SCOPE_REQUIRED",
+  "message": "API keys: a scoped API key cannot create keys. Use a key with no scopes, or the dashboard."
+}
+```
+
+Others put the text in `error` and the code in `code`:
+
+```json
+{ "error": "No project to use: this workspace has none. Create one with `lizard init`.", "code": "NO_DEFAULT_PROJECT" }
+```
+
+To show an error, use `message` when `error` is an upper-case code, otherwise use `error`. To branch on an error, read `code`, or `error` when it is an upper-case code. The CLI does the same.
+
+A request that fails validation gets `400`. `error` is either one message (`"replicas must be an integer between 1 and 10"`) or the validator's result as a JSON string (`"{\"formErrors\":[],\"fieldErrors\":{\"name\":[\"Required\"]}}"`).
+
+Errors raised outside a route (an unknown path, a body that is too large or not JSON) use the server framework's shape:
+
+```json
+{ "statusCode": 404, "error": "Not Found", "message": "Route GET:/api/nope not found" }
+```
+
+### Payment required
+
+Creating or starting something in a workspace that cannot pay answers `402`:
+
+```json
+{
+  "error": "INSUFFICIENT_CREDITS",
+  "code": "PAYMENT_REQUIRED",
+  "status": "subscription_required",
+  "balanceCents": 0,
+  "availableCents": 0,
+  "topupUrl": "https://lizard.build/…",
+  "subscribeUrl": "https://lizard.build/…",
+  "billingUrl": "https://lizard.build/…",
+  "message": "Start Pro ($19/month) to deploy."
+}
+```
+
+Key on `code: "PAYMENT_REQUIRED"` and open the link that fits `status`. A scoped key gets `balanceCents` and `availableCents` as `null`. Trial accounts that reach their service or database count get `402` with `code` `TRIAL_APP_LIMIT` or `TRIAL_ADDON_LIMIT` and a `limits` object.
+
+### Status codes
+
+| Code | Meaning |
+|---|---|
+| `200` | Done. The body is the result. |
+| `201` | Created. |
+| `204` | Done, no body. |
+| `400` | The request is invalid (bad field, unknown region, nothing to redeploy). |
+| `401` | No valid credential (`"Unauthorized"`), or the account was deleted. |
+| `402` | The workspace cannot pay for this: see [Payment required](#payment-required). |
+| `403` | Not allowed: not a member, not the owner, out of the key's scope, account suspended (`"Account suspended"`). |
+| `404` | Not found, or not visible to this credential. |
+| `409` | Conflict: the name is taken, the config revision has moved, the app is paused, or the project is in the trash (`"Project is being deleted"`). |
+| `410` | The endpoint was removed. The body names the one to use. |
+| `413` | The body is larger than 150 MB. |
+| `429` | A workspace limit is reached (`"code": "WORKSPACE_USAGE_LIMIT"`). |
+| `500` | Server error. `error` holds the message. |
+| `502` | A step after saving failed. For `config:apply`, your change is saved; retry the call. |
+| `503` | A dependency is not available right now (for example `"Logs not available"`). |
+
+### Rate limits
+
+The endpoints on these pages have no per-request rate limit. What does stop requests is a limit on resources: a workspace owner's CPU, memory and disk caps (`429`, `WORKSPACE_USAGE_LIMIT`), your plan's replica limit, and the trial's service and database counts. Don't poll in tight loops. Build and runtime logs are available as streams.
+
+### Pagination
+
+Most lists return everything in one array. The exceptions:
+
+- `GET /api/billing/transactions`: `?limit=` (1–100, default 20) and `?cursor=`. Pass back the `nextCursor` of the previous page; `null` means there are no more pages.
+- `GET /api/apps/:id/logs/history`: `?limit=` (up to 2000) and `?before=<entry id>`. Pass back `oldest` to page further back.
+- `GET /api/builds/:id/log-chunk`: `?before=<offset>` and `?size=`. Pass back `start` to page further back.
+
+### Streaming
+
+Build logs and runtime logs are Server-Sent Events (`Content-Type: text/event-stream`). Read the response body line by line: `data:` lines hold the payload, `event:` names an event, `id:` gives an event id, and lines that start with `:` are keep-alives that you skip.
+
+```bash
+curl -N https://lizard.build/api/builds/$BUILD_ID/logs -H "X-API-Key: $LIZARD_API_KEY"
+```
+
+`curl -N` turns off buffering so you see lines as they arrive. Each streaming endpoint describes its events; see [build logs](/rest-api/platform#stream-build-logs) and [runtime logs](/rest-api/platform#runtime-logs).
+
+## Regions
+
+[`GET /api/regions`](/rest-api/platform#list-regions) lists the regions you can deploy to, for example `us-east-1` (US East) and `eu-west-lim-a` (EU West). Pass a region id as `region` when you create a service or an addon. Without one, new services and addons go to `us-east-1`.
+
+## Trash
+
+Deleting a project, an uploaded service or an addon moves it to the trash for 3 days. You can restore it until then. After 3 days it is deleted for good. A service deployed from GitHub is deleted at once.
+
+## See also
+
+- [Apps and platform endpoints](/rest-api/platform)
+- [Sandbox endpoints](/rest-api/sandboxes)
+- [CLI reference](/cli)
+- [`lizard keys`](/cli/keys)
