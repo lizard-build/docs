@@ -14,6 +14,7 @@ export default {
   browsers: 'Browsers',
   observability: 'Observability',
   cli: 'CLI Reference',
+  'rest-api': 'REST API',
   dashboard: 'App dashboard',
   agents: 'Coding agents',
 };

@@ -1,0 +1,1898 @@
+---
+title: "アプリとプラットフォームの API"
+description: "Lizard のアカウント、ワークスペース、プロジェクト、サービス、ビルド、ログ、メトリクス、シークレット、ドメイン、アドオン、オブジェクトストレージ、サービスボリューム、リージョン、API キー、請求の REST エンドポイント。"
+---
+
+<span id="apps-and-platform-api" />
+
+# アプリとプラットフォームの API
+
+ここでは、アプリとそれを取り巻くプラットフォームのエンドポイントを説明します。`lizard` と SDK が行うのと同じ呼び出しです。ベース URL、認証、エラーの形式、ストリーミングについては、先に [概要](/rest-api) を読んでください。すべての例は `$LIZARD_API_KEY` の API キーを送ります:
+
+```bash
+export LIZARD_API_KEY="liz_..."
+```
+
+データは **ワークスペース → プロジェクト → サービス** の形で構成されています。サービスは、アプリ（リポジトリまたはアップロードしたフォルダからビルドされるもの）か、アドオン（マネージドデータベースまたはオブジェクトストレージ）です。API では、デプロイするサービスを「app」、マネージドデータベースとストレージを「addon」と呼びます。
+
+サービスの設定のほとんどは、1 つの呼び出し [`config:apply`](#apply-a-project-config) で変更します。ポート、ビルドコマンドと起動コマンド、CPU とメモリ、レプリカ、シークレットを、複数のサービスについてまとめて設定できます。
+
+<span id="account" />
+
+## アカウント
+
+<span id="get-the-current-account" />
+
+### 現在のアカウントを取得する
+
+`GET /api/auth/me`
+
+認証情報が属するアカウントを返します。キーが使えるかどうかの確認に使います。
+
+```bash
+curl https://lizard.build/api/auth/me -H "X-API-Key: $LIZARD_API_KEY"
+```
+
+```json
+{
+  "id": "u4Fq8LmZ2xWc9RtB1nKpJ",
+  "username": "octocat",
+  "email": "octocat@example.com",
+  "avatarUrl": "https://avatars.githubusercontent.com/u/583231",
+  "tokenType": "api_key",
+  "hasGithub": true,
+  "hasGoogle": false,
+  "hasPassword": false,
+  "plan": "pro",
+  "billingStatus": "active",
+  "balanceCents": 1250
+}
+```
+
+レスポンスには、ダッシュボードが機能の表示・非表示に使うフラグも含まれます。これらには依存しないでください。`tokenType` は `api_key`、`oauth`、`session` のいずれかです。
+
+スコープ付きキーには、そのスコープだけが返ります:
+
+```json
+{
+  "scoped": true,
+  "scopes": [{ "type": "project", "id": "Vq3kT9xP2mLw8RbN4cYzA", "name": "shop", "workspaceId": "w7Hn2KcQ9pLs4XvT8mRbE", "workspaceName": "Acme" }]
+}
+```
+
+**エラー:** `401` `"Not authenticated"`。
+
+<span id="api-keys" />
+
+## API キー
+
+スコープ付きキーはこれらのエンドポイントを呼び出せません（`403`、`ACCOUNT_SCOPE_REQUIRED`）。OAuth アプリのトークンも同様です（`403`、`SESSION_REQUIRED`）。
+
+<span id="list-api-keys" />
+
+### API キーを一覧表示する
+
+`GET /api/account/api-keys`
+
+```bash
+curl https://lizard.build/api/account/api-keys -H "X-API-Key: $LIZARD_API_KEY"
+```
+
+```json
+[
+  {
+    "id": "k2Lp9XqW4mZc7RtB3nVsH",
+    "name": "ci",
+    "keyPreview": "liz_3f9a1c2b…",
+    "createdAt": 1766000000000,
+    "lastUsedAt": 1766690000000,
+    "scopes": [{ "type": "project", "id": "Vq3kT9xP2mLw8RbN4cYzA", "name": "shop" }]
+  }
+]
+```
+
+`lastUsedAt` が更新されるのは最大で 1 分に 1 回です。
+
+<span id="create-an-api-key" />
+
+### API キーを作成する
+
+`POST /api/account/api-keys`
+
+| フィールド | 型 | 必須 | 意味 |
+|---|---|---|---|
+| `name` | string | はい | 1〜100 文字。 |
+| `scopes` | array | いいえ | `[{ "type": "workspace" \| "project", "id": "<id>" }]`。完全なアクセス権を持つキーにするには、省略するか `[]` を送ります。 |
+
+```bash
+curl -X POST https://lizard.build/api/account/api-keys \
+  -H "X-API-Key: $LIZARD_API_KEY" -H "Content-Type: application/json" \
+  -d '{"name": "ci", "scopes": [{"type": "project", "id": "Vq3kT9xP2mLw8RbN4cYzA"}]}'
+```
+
+```json
+{
+  "id": "k2Lp9XqW4mZc7RtB3nVsH",
+  "name": "ci",
+  "key": "liz_q8Xw2...",
+  "scopes": [{ "type": "project", "id": "Vq3kT9xP2mLw8RbN4cYzA" }],
+  "createdAt": 1766700000000
+}
+```
+
+`201`。`key` が表示されるのはこのレスポンスだけです。今すぐ保存してください。
+
+**エラー:** `400` `"Invalid request"`。`403` `"No access to workspace <id>"` または `"No access to project <id>"`。プロジェクトのスコープには、そのプロジェクト自体のメンバーであることが必要です。
+
+<span id="delete-an-api-key" />
+
+### API キーを削除する
+
+`DELETE /api/account/api-keys/:id`
+
+```bash
+curl -X DELETE https://lizard.build/api/account/api-keys/k2Lp9XqW4mZc7RtB3nVsH -H "X-API-Key: $LIZARD_API_KEY"
+```
+
+`204`、ボディなし。キーはこのリージョンではすぐに、すべての場所では 60 秒以内に使えなくなります。**エラー:** `404` `"Not found"`。
+
+<span id="regions" />
+
+## リージョン
+
+<span id="list-regions" />
+
+### リージョンを一覧表示する
+
+`GET /api/regions`
+
+サービスとアドオンを作成できるリージョンを一覧表示します。新しいリソースのデフォルトのリージョンが先頭に来ます。
+
+```bash
+curl https://lizard.build/api/regions -H "X-API-Key: $LIZARD_API_KEY"
+```
+
+```json
+[
+  { "id": "us-east-1", "name": "US East", "endpoint": "<region API host>" },
+  { "id": "eu-west-lim-a", "name": "EU West", "endpoint": "<region API host>" }
+]
+```
+
+作成の呼び出しで、`id` を `region` として渡します。存在しないリージョン ID は `400` `Unknown region "<id>". Available: ...` で拒否されます。
+
+<span id="check-the-api" />
+
+### API を確認する
+
+`GET /api/ping`
+
+認証情報は不要です。応答したリージョンとサーバーのバージョンを返します。
+
+```bash
+curl https://lizard.build/api/ping
+```
+
+```json
+{ "ok": true, "region": "us-east-1", "version": "a1b2c3d" }
+```
+
+<span id="workspaces" />
+
+## ワークスペース
+
+ワークスペースには、プロジェクト、メンバー、請求情報が入ります。各アカウントには個人用のワークスペースが 1 つあります。
+
+<span id="list-workspaces" />
+
+### ワークスペースを一覧表示する
+
+`GET /api/workspaces`
+
+```bash
+curl https://lizard.build/api/workspaces -H "X-API-Key: $LIZARD_API_KEY"
+```
+
+```json
+[
+  { "id": "w7Hn2KcQ9pLs4XvT8mRbE", "name": "octocat", "slug": "octocat", "plan": "pro", "isPersonal": true, "role": "owner", "projectCount": 3, "createdAt": 1760000000000 }
+]
+```
+
+個人用のワークスペースが先頭です。スコープ付きキーには、スコープに含まれるワークスペースだけが見え、`plan` は含まれません。
+
+<span id="get-a-workspace" />
+
+### ワークスペースを取得する
+
+`GET /api/workspaces/:id`
+
+`:id` はワークスペースの ID または slug です。ワークスペースに加えて、`member`（自分のロール）と `owner` `{ id, username, avatarUrl }` を返します。
+
+```bash
+curl https://lizard.build/api/workspaces/w7Hn2KcQ9pLs4XvT8mRbE -H "X-API-Key: $LIZARD_API_KEY"
+```
+
+**エラー:** `404` `"Workspace not found"`。
+
+<span id="create-a-workspace" />
+
+### ワークスペースを作成する
+
+`POST /api/workspaces`
+
+| フィールド | 型 | 必須 | 意味 |
+|---|---|---|---|
+| `name` | string | はい | 1〜80 文字。 |
+
+```bash
+curl -X POST https://lizard.build/api/workspaces \
+  -H "X-API-Key: $LIZARD_API_KEY" -H "Content-Type: application/json" \
+  -d '{"name": "Acme"}'
+```
+
+```json
+{ "id": "w9Bc4TqL2xMn7RpV5kZsA", "name": "Acme", "slug": "acme", "isPersonal": false, "role": "owner", "projectCount": 0, "createdAt": 1766700000000 }
+```
+
+`201`。スコープ付きキーでは使えません。
+
+<span id="rename-a-workspace" />
+
+### ワークスペースの名前を変更する
+
+`PATCH /api/workspaces/:id`
+
+| フィールド | 型 | 必須 | 意味 |
+|---|---|---|---|
+| `name` | string | はい | 新しい名前。 |
+
+所有者のみ。`role` 付きのワークスペースを返します。スコープ付きキーでは使えません。
+
+```bash
+curl -X PATCH https://lizard.build/api/workspaces/w9Bc4TqL2xMn7RpV5kZsA \
+  -H "X-API-Key: $LIZARD_API_KEY" -H "Content-Type: application/json" \
+  -d '{"name": "Acme Inc"}'
+```
+
+<span id="delete-a-workspace" />
+
+### ワークスペースを削除する
+
+`DELETE /api/workspaces/:id`
+
+| クエリ | 型 | 必須 | 意味 |
+|---|---|---|---|
+| `requireEmpty` | `true` | いいえ | ワークスペースに何か残っている場合は `409` で拒否します。 |
+
+所有者のみ。ワークスペースとその中のすべてを、ゴミ箱を経由せずに削除します。`{ "ok": true }` を返します。
+
+```bash
+curl -X DELETE "https://lizard.build/api/workspaces/w9Bc4TqL2xMn7RpV5kZsA?requireEmpty=true" -H "X-API-Key: $LIZARD_API_KEY"
+```
+
+**エラー:** `400` `"Cannot delete your personal workspace"`。`403` `"Only owners can delete the workspace"`。`409` `"Workspace is not empty: ..."`（`detail` 付き）。`409` `"Workspace has invoices"`。
+
+<span id="list-workspace-members" />
+
+### ワークスペースのメンバーを一覧表示する
+
+`GET /api/workspaces/:id/members`
+
+```json
+[{ "id": "m3Kp8WqZ1xLc6RtB9nVsD", "userId": "u4Fq8LmZ2xWc9RtB1nKpJ", "role": "owner", "createdAt": 1760000000000, "username": "octocat", "avatarUrl": "https://avatars.githubusercontent.com/u/583231" }]
+```
+
+スコープ付きキーでは使えません（`403`）。
+
+<span id="add-a-workspace-member" />
+
+### ワークスペースのメンバーを追加する
+
+`POST /api/workspaces/:id/members`
+
+| フィールド | 型 | 必須 | 意味 |
+|---|---|---|---|
+| `githubUsername` | string | はい | その人の GitHub ログイン名。以前に Lizard にサインインしたことが必要です。 |
+
+所有者のみ。新しいメンバー付きで `201`。**エラー:** `403` `"Only owners can invite members"`。`404` `GitHub user "<name>" not found`。`409` `"User is already a member of this workspace"`。スコープ付きキーと OAuth アプリのトークンでは使えません。
+
+<span id="remove-a-workspace-member" />
+
+### ワークスペースのメンバーを削除する
+
+`DELETE /api/workspaces/:id/members/:memberId`
+
+`:memberId` は一覧のメンバーの `id` で、ユーザー ID ではありません。`{ "ok": true }` を返します。**エラー:** `400` `"Cannot remove the workspace owner"`。
+
+<span id="get-workspace-limits" />
+
+### ワークスペースの上限を取得する
+
+`GET /api/workspaces/:id/limits`
+
+ワークスペースの所有者が、実行中の sandbox と、ワークスペースのサービスが使う CPU、メモリ、ディスクに設定した上限を、現在の使用量とともに返します。スコープ付きキーを含め、ワークスペースの誰でも読めます。
+
+```json
+{
+  "limits": { "maxRunningSandboxes": null, "maxCpuVcpus": 8, "maxMemoryMb": 16384, "maxDiskGb": null },
+  "usage": { "runningSandboxes": 2, "cpuVcpus": 1.4, "memoryMb": 2210, "diskGb": 3.2, "measuredAt": 1766700000000 }
+}
+```
+
+`null` は上限なしを意味します。CPU とメモリは、サービスが要求する量ではなく、実測の使用量です。
+
+<span id="set-workspace-limits" />
+
+### ワークスペースの上限を設定する
+
+`PUT /api/workspaces/:id/limits`
+
+| フィールド | 型 | 必須 | 意味 |
+|---|---|---|---|
+| `maxRunningSandboxes` | integer or null | いいえ | 0〜10000。 |
+| `maxCpuVcpus` | number or null | いいえ | 0.1〜4096。 |
+| `maxMemoryMb` | integer or null | いいえ | 128〜16777216。 |
+| `maxDiskGb` | number or null | いいえ | 0.1〜1000000。 |
+
+所有者のみ、スコープのないキーのみ。省略したフィールドは値が保たれます。`null` は上限を外します。読み取りと同じく `{ limits, usage }` を返します。ワークスペースが CPU、メモリ、ディスクの上限に達している間は、サービスの作成、再デプロイ、再起動、スケールアップは `"code": "WORKSPACE_USAGE_LIMIT"` 付きの `429` を返します。実行中のサービスが停止されることはありません。
+
+```bash
+curl -X PUT https://lizard.build/api/workspaces/w7Hn2KcQ9pLs4XvT8mRbE/limits \
+  -H "X-API-Key: $LIZARD_API_KEY" -H "Content-Type: application/json" \
+  -d '{"maxCpuVcpus": 8, "maxMemoryMb": 16384}'
+```
+
+**エラー:** `400` `"Unknown limit <name>: use ..."`。
+
+<span id="get-or-set-resale-prices" />
+
+### 再販価格を取得または設定する
+
+`GET /api/workspaces/:id/resale-pricing` · `PUT /api/workspaces/:id/resale-pricing`
+
+このワークスペースのスコープ付きキーに表示される価格とコストに掛ける倍率です。変わるのは表示だけで、実際の請求額は変わりません。所有者のみ、スコープのないキーのみ。
+
+`PUT` のボディは倍率そのものです: `cpu`、`memory`、`storage`、`egress`、`objectStorage`、`sandbox` で、それぞれ 1〜100 の数値です。省略したものは 1 になります。再販価格を無効にするには `null` を送ります。
+
+```bash
+curl -X PUT https://lizard.build/api/workspaces/w7Hn2KcQ9pLs4XvT8mRbE/resale-pricing \
+  -H "X-API-Key: $LIZARD_API_KEY" -H "Content-Type: application/json" \
+  -d '{"cpu": 1.5, "memory": 1.5, "sandbox": 2}'
+```
+
+どちらの呼び出しも次のように応答します:
+
+```json
+{ "enabled": true, "multipliers": { "cpu": 1.5, "memory": 1.5, "storage": 1, "egress": 1, "objectStorage": 1, "sandbox": 2 } }
+```
+
+**エラー:** `400` `"Multipliers: cpu, memory, storage, egress, objectStorage, sandbox, each a number from 1 to 100"`。
+
+<span id="pause-or-resume-a-workspace" />
+
+### ワークスペースを一時停止または再開する
+
+`POST /api/workspaces/:id/pause` · `POST /api/workspaces/:id/resume` · `GET /api/workspaces/:id/pause-state`
+
+ワークスペースのすべてのアプリ、データベース、sandbox を一時停止（または再開）します。所有者のみ。実行したものとスキップしたものを返します:
+
+```json
+{
+  "done": [{ "kind": "app", "id": "a8Rt3KpQ1xZc5LmW7nVbE", "name": "web" }],
+  "skipped": [{ "kind": "database", "id": "d2Wq9LpX4mZc8RtB1nKsF", "name": "postgres", "reason": "busy" }]
+}
+```
+
+`pause-state` は `{ "pausable": 2, "resumable": 0 }` を返します: 今、一時停止または再開を実行した場合に対象となる sandbox の数です。**エラー:** `403` `"Only the workspace owner can pause or resume all of it"`。再開は `402` または `429` を返すことがあります。
+
+<span id="projects" />
+
+## プロジェクト
+
+<span id="list-projects" />
+
+### プロジェクトを一覧表示する
+
+`GET /api/projects`
+
+| クエリ | 型 | 必須 | 意味 |
+|---|---|---|---|
+| `workspaceId` | string | いいえ | このワークスペースのプロジェクトだけ。 |
+
+```bash
+curl "https://lizard.build/api/projects?workspaceId=w7Hn2KcQ9pLs4XvT8mRbE" -H "X-API-Key: $LIZARD_API_KEY"
+```
+
+```json
+[
+  {
+    "id": "Vq3kT9xP2mLw8RbN4cYzA",
+    "name": "shop",
+    "slug": "shop",
+    "workspaceId": "w7Hn2KcQ9pLs4XvT8mRbE",
+    "workspaceName": "octocat",
+    "role": "owner",
+    "configRevision": 12,
+    "memberCount": 1,
+    "serviceTotal": 3,
+    "serviceOnline": 2,
+    "servicePaused": 0,
+    "serviceFailed": 1,
+    "sandboxTotal": 0,
+    "createdAt": 1765000000000
+  }
+]
+```
+
+新しい順です。**エラー:** `403` `"Not a member of this workspace"`。
+
+<span id="get-the-default-project" />
+
+### デフォルトのプロジェクトを取得する
+
+`GET /api/projects/default`
+
+| クエリ | 型 | 必須 | 意味 |
+|---|---|---|---|
+| `workspaceId` | string | いいえ | 選ぶ元のワークスペース。 |
+
+プロジェクトが指定されていないときに CLI が使うプロジェクトを返します。**エラー:** ワークスペースにプロジェクトがない場合は `"code": "NO_DEFAULT_PROJECT"` 付きの `404`。
+
+<span id="create-a-project" />
+
+### プロジェクトを作成する
+
+`POST /api/projects`
+
+| フィールド | 型 | 必須 | 意味 |
+|---|---|---|---|
+| `name` | string | はい | 1〜100 文字。 |
+| `workspaceId` | string | いいえ | デフォルトは個人用のワークスペース。 |
+
+```bash
+curl -X POST https://lizard.build/api/projects \
+  -H "X-API-Key: $LIZARD_API_KEY" -H "Content-Type: application/json" \
+  -d '{"name": "shop", "workspaceId": "w7Hn2KcQ9pLs4XvT8mRbE"}'
+```
+
+```json
+{ "id": "Vq3kT9xP2mLw8RbN4cYzA", "name": "shop", "slug": "shop", "workspaceId": "w7Hn2KcQ9pLs4XvT8mRbE", "createdAt": 1766700000000, "role": "owner", "memberCount": 1 }
+```
+
+`201`。**エラー:** `403` `"Not a member of this workspace"`。スコープ付きキーがスコープのワークスペース外で作成すると `403` `PROJECT_OUT_OF_SCOPE`。
+
+<span id="get-a-project" />
+
+### プロジェクトを取得する
+
+`GET /api/projects/:id`
+
+プロジェクトを、自分の `role` と `members`（スコープ付きキーでは空）付きで返します。
+
+```bash
+curl https://lizard.build/api/projects/Vq3kT9xP2mLw8RbN4cYzA -H "X-API-Key: $LIZARD_API_KEY"
+```
+
+**エラー:** `404` `"Project not found"`。
+
+<span id="update-a-project" />
+
+### プロジェクトを更新する
+
+`PATCH /api/projects/:id`
+
+| フィールド | 型 | 必須 | 意味 |
+|---|---|---|---|
+| `name` | string | いいえ | 新しい名前。 |
+| `workspaceId` | string | いいえ | 自分が所属する別のワークスペースにプロジェクトを移します。 |
+| `avatarUrl` | string | いいえ | プロジェクトの画像。 |
+
+所有者のみ。更新したプロジェクトを返します。**エラー:** `403` `"Only project owners can update the project"`。
+
+<span id="delete-a-project" />
+
+### プロジェクトを削除する
+
+`DELETE /api/projects/:id`
+
+プロジェクトとそのサービスを 3 日間ゴミ箱に移し、その後完全に削除します。`{ "ok": true }` を返します。ゴミ箱にある間、そのプロジェクトへの変更は `409` `"Project is being deleted"` を返します。
+
+```bash
+curl -X DELETE https://lizard.build/api/projects/Vq3kT9xP2mLw8RbN4cYzA -H "X-API-Key: $LIZARD_API_KEY"
+```
+
+**エラー:** `403` `"Only project owners can delete the project"`。
+
+<span id="list-projects-in-the-trash" />
+
+### ゴミ箱のプロジェクトを一覧表示する
+
+`GET /api/projects/trash`
+
+```json
+[{ "id": "Vq3kT9xP2mLw8RbN4cYzA", "name": "shop", "deletedAt": 1766700000000, "trashExpiresAt": 1766959200000 }]
+```
+
+<span id="restore-a-project" />
+
+### プロジェクトを復元する
+
+`POST /api/projects/:id/restore`
+
+プロジェクトをゴミ箱から戻し、そのアプリを再デプロイします。`{ "ok": true }` を返します。**エラー:** `404` `"Not found in trash"`。
+
+<span id="delete-a-project-for-good" />
+
+### プロジェクトを完全に削除する
+
+`DELETE /api/projects/:id/trash`
+
+ゴミ箱にあるプロジェクトを、待たずに今すぐ削除します。`{ "ok": true }` を返します。
+
+<span id="list-project-members" />
+
+### プロジェクトのメンバーを一覧表示する
+
+`GET /api/projects/:id/members`
+
+`[{ id, userId, role, createdAt, username, avatarUrl }]` を返します。スコープ付きキーでは使えません。
+
+<span id="add-a-project-member" />
+
+### プロジェクトのメンバーを追加する
+
+`POST /api/projects/:id/members`
+
+| フィールド | 型 | 必須 | 意味 |
+|---|---|---|---|
+| `githubUsername` | string | はい | その人の GitHub ログイン名。 |
+
+所有者のみ。メンバー（`"role": "member"`）付きで `201`。**エラー:** `403` `"Only project owners can invite members"`。`404` `GitHub user "<name>" not found`。`409` `"User is already a member of this project"`。
+
+<span id="remove-a-project-member" />
+
+### プロジェクトのメンバーを削除する
+
+`DELETE /api/projects/:id/members/:memberId`
+
+`{ "ok": true }` を返します。**エラー:** `400` `"Cannot remove the project owner"`。`403` `"Only project owners can remove other members"`。`404` `"Member not found"`。
+
+<span id="list-a-projects-services" />
+
+### プロジェクトのサービスを一覧表示する
+
+`GET /api/projects/:projectId/services`
+
+プロジェクトのアプリとアドオンを 1 回の呼び出しで返します。
+
+```bash
+curl https://lizard.build/api/projects/Vq3kT9xP2mLw8RbN4cYzA/services -H "X-API-Key: $LIZARD_API_KEY"
+```
+
+```json
+{
+  "apps": [{ "id": "a8Rt3KpQ1xZc5LmW7nVbE", "name": "web", "status": "running", "deployStatus": "idle", "region": "us-east-1" }],
+  "addons": [{ "id": "d2Wq9LpX4mZc8RtB1nKsF", "type": "postgres", "name": "postgres", "status": "running" }]
+}
+```
+
+各項目のフィールドは [アプリを一覧表示する](#list-apps) と [アドオンを一覧表示する](#list-addons) と同じです。
+
+<span id="apply-a-project-config" />
+
+### プロジェクトの設定を適用する
+
+`POST /api/projects/:id/config:apply`
+
+既存のアプリ、アドオン、シークレットの設定を 1 回のリクエストで変更します。ポート、CPU とメモリ、レプリカ、ビルドコマンドや起動コマンド、シークレットはこの方法で変更します。変わるのは送ったフィールドだけです。新しいアプリは先に [アプリを作成する](#create-an-app) で作成してください: `config:apply` はアプリを作成しません。
+
+| フィールド | 型 | 必須 | 意味 |
+|---|---|---|---|
+| `revision` | integer | いいえ | 読み取ったプロジェクトの `configRevision`。その後に進んでいた場合、呼び出しは `409` で拒否されます。代わりに `If-Match` ヘッダーで送ることもできます。 |
+| `services` | array | いいえ | アプリの変更。下記を参照。 |
+| `addons` | array | いいえ | アドオンの変更。下記を参照。 |
+| `secrets` | object | いいえ | `{ "shared": { "KEY": "value" \| null }, "services": { "<app name>": { "KEY": "value" \| null } } }`。`null` はキーを削除します。共有シークレットはプロジェクトのすべてのアプリに届き、アプリのシークレットは共有シークレットより優先されます。 |
+
+`services[]` の各エントリは `id` で、`id` がなければ `name` で照合されます。アプリの名前を変えるには、その `id` と新しい `name` を送ります。
+
+| フィールド | 型 | 意味 |
+|---|---|---|
+| `id` | string | 変更するアプリ。 |
+| `name` | string | 1〜50 文字。 |
+| `containerPort` | integer | 0〜65535。アプリが待ち受けるポート。`0` = HTTP ポートのないワーカー。 |
+| `cpuLimit` | string | たとえば `"2000m"`（2 vCPU）。 |
+| `memoryLimit` | string | たとえば `"2Gi"` や `"512Mi"`。 |
+| `desiredReplicas` | integer | レプリカ数。プランの上限まで。 |
+| `branch` | string | ビルドする Git ブランチ。 |
+| `buildCommand` | string | アプリをビルドするコマンド。 |
+| `startCommand` | string | アプリを起動するコマンド。 |
+| `preDeployCommand` | string | 新しいバージョンが起動する前に毎回実行するコマンド（たとえばマイグレーション）。 |
+| `dockerfilePath` | string | ビルドに使う Dockerfile のパス。 |
+| `rootDirectory` | string | ビルドするリポジトリ内のフォルダ。 |
+| `watchPatterns` | string[] | これらのパスに触れる push だけがビルドを開始します。 |
+| `autoDeploy` | boolean | `branch` への push のたびにビルドします。 |
+| `repoUrl` | string | ビルド元のリポジトリ。 |
+
+`addons[]` の各エントリ:
+
+| フィールド | 型 | 意味 |
+|---|---|---|
+| `id` | string | 変更するアドオン。 |
+| `name` | string | 新しい表示名。 |
+| `limits` | object | `{ "vcpu": 2, "memoryMb": 2048 }`。 |
+| `storageSize` | string | ディスクサイズ。拡大のみ。たとえば `"4Gi"`。 |
+
+```bash
+curl -X POST https://lizard.build/api/projects/Vq3kT9xP2mLw8RbN4cYzA/config:apply \
+  -H "X-API-Key: $LIZARD_API_KEY" -H "Content-Type: application/json" \
+  -d '{
+    "services": [{ "id": "a8Rt3KpQ1xZc5LmW7nVbE", "containerPort": 8080, "cpuLimit": "2000m", "memoryLimit": "2Gi" }],
+    "secrets": { "services": { "web": { "LOG_LEVEL": "debug", "OLD_FLAG": null } } }
+  }'
+```
+
+```json
+{
+  "ok": true,
+  "revision": 13,
+  "services": [{ "id": "a8Rt3KpQ1xZc5LmW7nVbE", "name": "web", "containerPort": 8080, "cpuLimit": "2000m", "memoryLimit": "2Gi", "deployStatus": "restarting" }],
+  "addons": [],
+  "sideEffectFailures": []
+}
+```
+
+保存後に起こること:
+
+- `repoUrl`、`branch`、`buildCommand`、`dockerfilePath`、`rootDirectory` はアプリを再デプロイします。
+- `cpuLimit` や `memoryLimit` は、実行中のアプリを新しい上限で再起動します。
+- `containerPort`、`startCommand`、`preDeployCommand`、`desiredReplicas` は保存され、次のデプロイで反映されます。今すぐ反映するには [アプリを再デプロイする](#redeploy-an-app) を呼び出すか、レプリカについては [アプリをスケールする](#scale-an-app) を使います。
+- シークレットは再ビルドなしで実行中のアプリに届きます。ただし、`NEXT_PUBLIC_` や `VITE_` で始まるキーはアプリにビルド時に組み込まれるため、アプリが再デプロイされます。
+
+`sideEffectFailures` には、保存後に失敗した手順が `{ op, error }` として並びます。
+
+**エラー:**
+- `409` `{ "error": "config revision mismatch", "currentRevision": 14, "expectedRevision": 13 }`。プロジェクトを読み直して再試行してください。
+- `400` `Service not found: "<name>". Use POST /api/projects/<id>/apps to create it.`
+- `400` `Addon not found: ...`。`400` `Unknown services in secrets: ...`。
+- `409` `name "<name>" is already in use in this project`。`409` `Database "<name>" is paused: resume it before changing its size.`
+- レプリカ数がプランの上限を超える場合は `400`。
+- `502` `"Variables saved, but the runtime update failed. Retry Apply Changes."`。変更は保存されています。
+- `402` と `429`: [概要](/rest-api#payment-required) を参照。
+
+<span id="pause-or-resume-a-project" />
+
+### プロジェクトを一時停止または再開する
+
+`POST /api/projects/:id/pause` · `POST /api/projects/:id/resume` · `GET /api/projects/:id/pause-state`
+
+プロジェクトのすべてのアプリとデータベースを一時停止（または再開）します。認証情報がアクセスできる場合は、その sandbox も対象です。[ワークスペース](#pause-or-resume-a-workspace) と同じく `{ done, skipped }` を返します。一時停止中のアプリはドメインとデータを保ち、コンピュートの料金はかかりません。**エラー:** `403` `"Forbidden"`。再開は `402` または `429` を返すことがあります。
+
+<span id="apps" />
+
+## アプリ
+
+アプリには 2 つのステータスフィールドがあります:
+
+- `status` は今動いている状態です: `none`、`running`、`crashed`、`stopped`、`paused` のいずれか。
+- `deployStatus` は進行中の操作です: `idle`、`building`、`deploying`、`restarting`、`failed`、`deleting` のいずれか。
+
+<span id="list-apps" />
+
+### アプリを一覧表示する
+
+`GET /api/projects/:projectId/apps`
+
+```bash
+curl https://lizard.build/api/projects/Vq3kT9xP2mLw8RbN4cYzA/apps -H "X-API-Key: $LIZARD_API_KEY"
+```
+
+```json
+[
+  {
+    "id": "a8Rt3KpQ1xZc5LmW7nVbE",
+    "name": "web",
+    "projectId": "Vq3kT9xP2mLw8RbN4cYzA",
+    "sourceType": "github",
+    "repoUrl": "https://github.com/acme/web",
+    "branch": "main",
+    "status": "running",
+    "deployStatus": "idle",
+    "generatedDomain": "web-3kq9.onlizard.com",
+    "domain": null,
+    "privateHost": "web",
+    "containerPort": 3000,
+    "cpuLimit": "4000m",
+    "memoryLimit": "4Gi",
+    "desiredReplicas": 1,
+    "runningReplicas": 1,
+    "region": "us-east-1",
+    "lastCommitSha": "9f2c1e7",
+    "currentBuildId": "b5Nq2WpL8xZc3RtV6kMsA",
+    "canRedeploy": true,
+    "volume": null,
+    "createdAt": 1765000000000,
+    "updatedAt": 1766700000000
+  }
+]
+```
+
+`envVars` は作成時に設定した変数の JSON 文字列です。シークレットは代わりに [アプリのシークレットを取得する](#get-app-secrets) で読んでください。`sourceType` は `github`、`upload`、`lizard`、またはソースがまだないアプリでは空です。**エラー:** `404` `"Project not found"`。
+
+<span id="create-an-app" />
+
+### アプリを作成する
+
+`POST /api/projects/:projectId/apps`
+
+GitHub リポジトリからアプリを作成し、最初のビルドを開始します。`repoUrl` を指定しない場合は空のアプリを作成し、後で [アップロード](#create-or-update-an-app-from-an-upload) でデプロイします。
+
+| フィールド | 型 | 必須 | 意味 |
+|---|---|---|---|
+| `name` | string | はい | 1〜100 文字。プロジェクト内で一意。 |
+| `repoUrl` | string | いいえ | `https://github.com/<owner>/<repo>`。自分の GitHub サインインでそのリポジトリにアクセスできる必要があります。 |
+| `branch` | string | いいえ | デフォルトは `main`。 |
+| `context` | string | いいえ | ビルドするリポジトリ内のフォルダ。デフォルトはルート。 |
+| `containerPort` | integer | いいえ | 0〜65535、デフォルトは `3000`。`0` = HTTP ポートのないワーカー。 |
+| `envVars` | object | いいえ | `{ "KEY": "value" }`。 |
+| `cpuLimit` | string | いいえ | デフォルトは `"4000m"`。 |
+| `memoryLimit` | string | いいえ | デフォルトは `"4Gi"`。 |
+| `buildCommand` | string | いいえ | 検出されたビルドコマンドを上書きします。 |
+| `startCommand` | string | いいえ | 検出された起動コマンドを上書きします。 |
+| `preDeployCommand` | string | いいえ | 新しいバージョンが起動する前に毎回実行します。 |
+| `dockerfilePath` | string | いいえ | この Dockerfile でビルドします。 |
+| `region` | string | いいえ | デフォルトは `us-east-1`。 |
+| `skipInitialDeploy` | boolean | いいえ | ビルドせずにアプリを作成します。 |
+
+```bash
+curl -X POST https://lizard.build/api/projects/Vq3kT9xP2mLw8RbN4cYzA/apps \
+  -H "X-API-Key: $LIZARD_API_KEY" -H "Content-Type: application/json" \
+  -d '{"name": "web", "repoUrl": "https://github.com/acme/web", "branch": "main", "containerPort": 3000}'
+```
+
+```json
+{
+  "id": "a8Rt3KpQ1xZc5LmW7nVbE",
+  "name": "web",
+  "sourceType": "github",
+  "status": "none",
+  "deployStatus": "building",
+  "region": "us-east-1",
+  "buildId": "b5Nq2WpL8xZc3RtV6kMsA"
+}
+```
+
+`201`。`buildId` を使って [ビルドログをストリーミングする](#stream-build-logs) でビルドを追跡します。プロジェクトにこの名前のアプリがすでにある場合は、代わりにそのアプリが再デプロイされ、`buildId` 付きの `200` が返ります。
+
+**エラー:** `404` `"Repository not found, or you do not have access to it"`。`409` `name "<name>" is already in use in this project`（アドオンが使用中）。`400` CPU、メモリ、ディスクの上限に到達。`400` 不明なリージョン。`402`。`429`。
+
+<span id="create-an-app-from-a-github-url" />
+
+### GitHub の URL からアプリを作成する
+
+`POST /api/projects/:projectId/apps/from-url`
+
+[アプリを作成する](#create-an-app) と同じですが、名前はリポジトリから取られます。
+
+| フィールド | 型 | 必須 | 意味 |
+|---|---|---|---|
+| `githubUrl` | string | はい | `https://github.com/<owner>/<repo>`。 |
+| `branch` | string | いいえ | Git ブランチ。 |
+| `containerPort` | integer | いいえ | アプリが待ち受けるポート。 |
+| `envVars` | object | いいえ | `{ "KEY": "value" }`。 |
+| `region` | string | いいえ | デフォルトは `us-east-1`。 |
+
+<span id="create-or-update-an-app-from-an-upload" />
+
+### アップロードからアプリを作成または更新する
+
+`POST /api/projects/:projectId/apps/upload`
+
+gzip した tarball として送ったフォルダを、`lizard up` と同じようにビルドしてデプロイします。ボディは `Content-Type: application/octet-stream` の生の `.tar.gz` で、最大 150 MB です。
+
+| クエリ | 型 | 必須 | 意味 |
+|---|---|---|---|
+| `name` | string | `name`、`appId` のどちらか | アプリを作成するか、この名前のアプリを更新します。 |
+| `appId` | string | `name`、`appId` のどちらか | このアプリを更新します。 |
+| `port` | integer | いいえ | 0〜65535。アプリが待ち受けるポート。 |
+| `env` | string | いいえ | 変数の JSON オブジェクトを URL エンコードしたもの。 |
+| `buildCommand` | string | いいえ | ビルドコマンド。 |
+| `startCommand` | string | いいえ | 起動コマンド。 |
+| `preDeployCommand` | string | いいえ | 新しいバージョンが起動する前に毎回実行します。 |
+| `region` | string | いいえ | 新しいアプリのリージョン。 |
+
+```bash
+tar --exclude=node_modules --exclude=.git -czf app.tar.gz .
+curl -X POST "https://lizard.build/api/projects/Vq3kT9xP2mLw8RbN4cYzA/apps/upload?name=web&port=3000&region=us-east-1" \
+  -H "X-API-Key: $LIZARD_API_KEY" -H "Content-Type: application/octet-stream" \
+  --data-binary @app.tar.gz
+```
+
+```json
+{ "id": "a8Rt3KpQ1xZc5LmW7nVbE", "name": "web", "sourceType": "upload", "deployStatus": "building", "buildId": "b5Nq2WpL8xZc3RtV6kMsA" }
+```
+
+`201`。**エラー:** `400` `"name query param required"`。`400` `"Empty tarball"`。`400` `"port must be an integer from 0 to 65535"`。150 MB を超えると `413`。`402`。`429`。
+
+<span id="get-an-app" />
+
+### アプリを取得する
+
+`GET /api/apps/:id`
+
+アプリ（フィールドは [アプリを一覧表示する](#list-apps) と同じ）に加えて、最近のビルドの `builds` を返します。各ビルドには `isCurrent` が付きます。
+
+```bash
+curl https://lizard.build/api/apps/a8Rt3KpQ1xZc5LmW7nVbE -H "X-API-Key: $LIZARD_API_KEY"
+```
+
+**エラー:** `404` `"App not found"`。
+
+<span id="update-an-app" />
+
+### アプリを更新する
+
+アプリの更新用エンドポイントはありません。`PATCH /api/apps/:id` は `410` `"This endpoint has been removed. Use POST /api/projects/:projectId/config:apply instead."` を返します。[プロジェクトの設定を適用する](#apply-a-project-config) を使ってください。
+
+<span id="delete-an-app" />
+
+### アプリを削除する
+
+`DELETE /api/apps/:id`
+
+`{ "ok": true }` を返します。アップロードしたアプリは 3 日間ゴミ箱に移されます。GitHub からビルドしたアプリはすぐに削除されます。
+
+```bash
+curl -X DELETE https://lizard.build/api/apps/a8Rt3KpQ1xZc5LmW7nVbE -H "X-API-Key: $LIZARD_API_KEY"
+```
+
+**エラー:** `404` `"App not found"`。
+
+<span id="list-apps-in-the-trash" />
+
+### ゴミ箱のアプリを一覧表示する
+
+`GET /api/projects/:projectId/trash/apps`
+
+削除したアップロードのアプリのうち、まだ復元できるもの。
+
+<span id="restore-an-app" />
+
+### アプリを復元する
+
+`POST /api/apps/:id/restore`
+
+`{ "ok": true, "message": "Restore triggered" }` を返し、アプリを再デプロイします。**エラー:** `400` `"App is not in trash"`。`400` `"Only CLI-deployed apps can be restored"`。
+
+<span id="delete-an-app-for-good" />
+
+### アプリを完全に削除する
+
+`DELETE /api/apps/:id/purge`
+
+ゴミ箱にあるアプリを今すぐ削除します。`{ "ok": true }` を返します。**エラー:** `400` `"App is not in trash"`。
+
+<span id="redeploy-an-app" />
+
+### アプリを再デプロイする
+
+`POST /api/apps/:id/redeploy`
+
+アプリをソースから再びビルドしてデプロイします。
+
+| フィールド | 型 | 必須 | 意味 |
+|---|---|---|---|
+| `commitSha` | string | いいえ | ブランチの先頭ではなく、このコミットをビルドします。 |
+
+```bash
+curl -X POST https://lizard.build/api/apps/a8Rt3KpQ1xZc5LmW7nVbE/redeploy \
+  -H "X-API-Key: $LIZARD_API_KEY" -H "Content-Type: application/json" -d '{}'
+```
+
+```json
+{ "id": "b7Kp3WqL9xZc2RtV5nMsB", "appId": "a8Rt3KpQ1xZc5LmW7nVbE", "commitSha": "9f2c1e7", "status": "pending", "trigger": "api", "createdAt": 1766700000000, "updatedAt": 1766700000000 }
+```
+
+応答は新しいビルドです。**エラー:** `400` `"No prior build to redeploy"`。`409` `"The app is paused: resume it first"`。`402`。`429`。
+
+<span id="restart-an-app" />
+
+### アプリを再起動する
+
+`POST /api/apps/:id/restart`
+
+ビルドせずに、実行中のバージョンを再起動します。`{ "ok": true, "message": "Restart triggered" }` を返します。
+
+```bash
+curl -X POST https://lizard.build/api/apps/a8Rt3KpQ1xZc5LmW7nVbE/restart -H "X-API-Key: $LIZARD_API_KEY"
+```
+
+**エラー:** アプリが一時停止中の場合は `409`。`500` `"Restart failed"`。
+
+<span id="scale-an-app" />
+
+### アプリをスケールする
+
+`POST /api/apps/:id/scale`（`PATCH` も可）
+
+| フィールド | 型 | 必須 | 意味 |
+|---|---|---|---|
+| `replicas` | integer | はい | 1〜10。プランの上限まで。 |
+
+```bash
+curl -X POST https://lizard.build/api/apps/a8Rt3KpQ1xZc5LmW7nVbE/scale \
+  -H "X-API-Key: $LIZARD_API_KEY" -H "Content-Type: application/json" -d '{"replicas": 3}'
+```
+
+```json
+{ "ok": true, "desiredReplicas": 3 }
+```
+
+CPU やメモリを変えるには [config:apply](#apply-a-project-config) を使います。**エラー:** `400` `"replicas must be an integer between 1 and 10"`。`400` `"Your plan allows up to <n> replicas."`。`400` `"Not enough resources: ..."`。
+
+<span id="pause-or-resume-an-app" />
+
+### アプリを一時停止または再開する
+
+`POST /api/apps/:id/pause` · `POST /api/apps/:id/resume`
+
+一時停止はアプリを止め、そのドメイン、変数、ボリュームを保持します。再開は再びアプリを起動します。
+
+```bash
+curl -X POST https://lizard.build/api/apps/a8Rt3KpQ1xZc5LmW7nVbE/pause -H "X-API-Key: $LIZARD_API_KEY"
+```
+
+```json
+{ "ok": true, "status": "paused" }
+```
+
+再開は `{ "ok": true, "status": "running" }` を返します。**エラー:** `409` `"The app is already paused"`。`409` `"Only a deployed app can be paused"`。`400` `"Pause is only available for apps on the current runtime; redeploy the app first"`。再開: `409` `"The app is not paused, or is busy"`、`402`、`429`。
+
+<span id="get-or-set-sleep" />
+
+### スリープを取得または設定する
+
+`GET /api/apps/:id/sleep` · `PUT /api/apps/:id/sleep`
+
+スリープは、しばらくトラフィックがなかったアプリを停止し、次のリクエストで再び起動します。
+
+| フィールド | 型 | 必須 | 意味 |
+|---|---|---|---|
+| `enabled` | boolean | はい | スリープをオンまたはオフにします。 |
+| `idleMinutes` | integer | いいえ | 5〜1440。デフォルトは 10。 |
+| `protocol` | `http` \| `tcp` | いいえ | 何をトラフィックとして数えるか。 |
+
+```bash
+curl -X PUT https://lizard.build/api/apps/a8Rt3KpQ1xZc5LmW7nVbE/sleep \
+  -H "X-API-Key: $LIZARD_API_KEY" -H "Content-Type: application/json" \
+  -d '{"enabled": true, "idleMinutes": 15}'
+```
+
+```json
+{ "enabled": true, "idleMinutes": 15, "protocol": "http", "lastSleptAt": null, "lastWokeAt": null, "lastError": null, "sleeps": 0, "wakes": 0 }
+```
+
+**エラー（`400`）:** `"Sleep is only available for apps on the current runtime; redeploy the app first"`。`"Sleep needs an app with a port..."`。`"Sleep is only available for single-replica apps"`。
+
+<span id="get-pod-status" />
+
+### Pod のステータスを取得する
+
+`GET /api/apps/:id/pod-status`
+
+アプリの実行中のインスタンスです。デプロイが立ち上がらない理由を調べるのに使います。
+
+```json
+{ "pods": [{ "name": "web-7d9f8-x2kq", "phase": "Running", "ready": true, "restarts": 0, "reason": null, "startedAt": 1766700000000 }] }
+```
+
+クラッシュしたインスタンスには `message` と `exitCode` も付きます。
+
+<span id="list-deploy-events" />
+
+### デプロイイベントを一覧表示する
+
+`GET /api/apps/:id/deploy-events`
+
+| クエリ | 型 | 必須 | 意味 |
+|---|---|---|---|
+| `buildId` | string | いいえ | このビルドだけ。 |
+
+各デプロイで起きたこと: クラッシュ、再起動、終了コード、最後のログ行です。イベントの `source` は原因（`crash`、`rescheduled`、`dashboard`、`cli`、`env-update` など）を示します。`status` は、結果が出るまでは `restarting`、回復したら `running`、回復しなかったら `crashed` です。
+
+```json
+[
+  {
+    "buildId": "b5Nq2WpL8xZc3RtV6kMsA",
+    "trigger": "api",
+    "status": "done",
+    "commitSha": "9f2c1e7",
+    "createdAt": 1766700000000,
+    "events": [
+      { "id": "e1Lp4WqZ8xMc2RtB6nVsK", "source": "crash", "status": "crashed", "exitInfo": "exit code 1", "logsTail": "Error: listen EADDRINUSE", "buildId": "b5Nq2WpL8xZc3RtV6kMsA", "logsStatus": "captured", "crashedAt": 1766700300000, "nextRetryAt": null }
+    ]
+  }
+]
+```
+
+<span id="builds" />
+
+## ビルド
+
+ビルドの `status` は `pending`、`building`、`deploying`、`done`、`failed`、`cancelled` のいずれかです。
+
+<span id="list-builds" />
+
+### ビルドを一覧表示する
+
+`GET /api/apps/:id/builds`
+
+| クエリ | 型 | 必須 | 意味 |
+|---|---|---|---|
+| `limit` | integer | いいえ | 件数。新しい順。 |
+
+```json
+[{ "id": "b5Nq2WpL8xZc3RtV6kMsA", "appId": "a8Rt3KpQ1xZc5LmW7nVbE", "commitSha": "9f2c1e7", "status": "done", "trigger": "cli", "logSnippet": "==> Building...", "createdAt": 1766700000000, "updatedAt": 1766700090000 }]
+```
+
+`logSnippet` にはログが最大 2,000 文字入ります。
+
+<span id="get-a-build" />
+
+### ビルドを取得する
+
+`GET /api/builds/:id`
+
+```json
+{ "id": "b5Nq2WpL8xZc3RtV6kMsA", "status": "building", "appId": "a8Rt3KpQ1xZc5LmW7nVbE" }
+```
+
+`status` が `done`、`failed`、`cancelled` になるまで、これをポーリングするか、ログをストリーミングします。
+
+<span id="stream-build-logs" />
+
+### ビルドログをストリーミングする
+
+`GET /api/builds/:id/logs`
+
+Server-Sent Events です。それまでのログを送り、その後ビルドが終わるまで 2 秒ごとに新しい出力を送ります。
+
+- 各 `data:` 行は、ログテキストの次の部分を含む JSON 文字列です。`JSON.parse` で解析し、そのまま表示します。
+- 新しい書き込みがない間は、15 秒ごとに `: ping` コメントが届きます。
+- 最後にサーバーは `--- Build <result> ---` という行を送り、続いて次のどちらかのイベントを送ってストリームを閉じます:
+  - ビルドがデプロイされたときは `event: done`。
+  - `event: error`。データは `"failed"`、`"deploy failed"`、`"superseded by new deploy"` のいずれかです。
+
+```bash
+curl -N https://lizard.build/api/builds/b5Nq2WpL8xZc3RtV6kMsA/logs -H "X-API-Key: $LIZARD_API_KEY"
+```
+
+```
+data: "==> Cloning acme/web@main\n"
+
+data: "==> Installing dependencies\n"
+
+: ping
+
+data: "\n--- Build succeeded ---"
+
+event: done
+data: ""
+```
+
+<span id="read-build-log-pages" />
+
+### ビルドログをページ単位で読む
+
+`GET /api/builds/:id/log-chunk`
+
+| クエリ | 型 | 必須 | 意味 |
+|---|---|---|---|
+| `before` | integer | いいえ | このオフセットで終わるテキストを読みます。デフォルト: ログの末尾。 |
+| `size` | integer | いいえ | 読む文字数。 |
+
+```json
+{ "text": "...", "start": 81920, "end": 147456, "total": 147456, "hasMore": true }
+```
+
+前のページを読むには、`start` を `before` として渡します。長いログには、ストリームの代わりにこれを使います。
+
+<span id="runtime-logs" />
+
+## ランタイムログ
+
+ランタイムログは、アプリとアドオンが出力する内容です。各エントリは `{ id, service, level, message, ts, replica? }` です。`ts` はミリ秒です。`level` は `info`、`warn`、`error`、`debug` のいずれかで、行に含まれる単語から推測されます。
+
+<span id="read-project-logs" />
+
+### プロジェクトのログを読む
+
+`GET /api/projects/:id/logs`
+
+| クエリ | 型 | 必須 | 意味 |
+|---|---|---|---|
+| `since` | integer | いいえ | この時刻（ms）から。 |
+| `until` | integer | いいえ | この時刻（ms）まで。 |
+| `service` | string | いいえ | このサービスの **名前** だけ。 |
+| `level` | string | いいえ | このレベルだけ。 |
+| `limit` | integer | いいえ | 最大 1000、デフォルト 200。 |
+
+```bash
+curl "https://lizard.build/api/projects/Vq3kT9xP2mLw8RbN4cYzA/logs?service=web&limit=100" -H "X-API-Key: $LIZARD_API_KEY"
+```
+
+```json
+[{ "id": "1766700000000-0", "service": "web", "level": "info", "message": "Listening on :3000", "ts": 1766700000000 }]
+```
+
+古い順です。**エラー:** `404` `"Not found"`。
+
+<span id="stream-project-logs" />
+
+### プロジェクトのログをストリーミングする
+
+`GET /api/projects/:id/logs/stream`
+
+プロジェクトのすべてのサービスの Server-Sent Events です。最新の 200 エントリを送り、その後は新しいエントリを届いた順に送ります。各イベントには `id:` 行と、1 つのエントリを JSON で含む `data:` 行があります。切断後に再開するには、最後に見た ID を `Last-Event-ID` ヘッダーに入れて再接続します。
+
+```bash
+curl -N https://lizard.build/api/projects/Vq3kT9xP2mLw8RbN4cYzA/logs/stream -H "X-API-Key: $LIZARD_API_KEY"
+```
+
+```
+id: 1766700000000-0
+data: {"service":"web","level":"info","message":"Listening on :3000","ts":1766700000000}
+
+: keepalive
+```
+
+<span id="list-services-with-logs" />
+
+### ログのあるサービスを一覧表示する
+
+`GET /api/projects/:id/logs/services`
+
+ログのあるサービス名をソートして返します。上記の `service` に使えます。
+
+<span id="stream-app-logs" />
+
+### アプリのログをストリーミングする
+
+`GET /api/apps/:id/logs`
+
+| クエリ | 型 | 必須 | 意味 |
+|---|---|---|---|
+| `limit` | integer | いいえ | 最初に送る履歴のエントリ数。最大 2000。 |
+| `since` | integer | いいえ | この時刻（ms）より後のエントリだけ。 |
+
+1 つのアプリの Server-Sent Events で、形式はプロジェクトのストリームと同じです（`id:`、`data:`、`: keepalive`）。履歴のエントリには `service` が付きますが、ライブのエントリには付かないことがあります。
+
+```bash
+curl -N "https://lizard.build/api/apps/a8Rt3KpQ1xZc5LmW7nVbE/logs?limit=100" -H "X-API-Key: $LIZARD_API_KEY"
+```
+
+<span id="read-app-log-history" />
+
+### アプリのログ履歴を読む
+
+`GET /api/apps/:id/logs/history`
+
+| クエリ | 型 | 必須 | 意味 |
+|---|---|---|---|
+| `limit` | integer | いいえ | 最大 2000、デフォルト 200。 |
+| `before` | string | いいえ | エントリ ID: それより古いエントリを返します。 |
+
+```json
+{ "entries": [{ "id": "1766700000000-0", "service": "web", "level": "info", "message": "Listening on :3000", "ts": 1766700000000 }], "oldest": "1766700000000-0" }
+```
+
+さらに前を読むには `oldest` を `before` として渡します。**エラー:** `503` `"Logs not available"`。
+
+<span id="stream-addon-logs" />
+
+### アドオンのログをストリーミングする
+
+`GET /api/projects/:id/addons/:addonId/logs`
+
+データベースの Server-Sent Events です。各 `data:` 行は `{ "service", "level", "message", "ts" }` で、15 秒ごとにキープアライブのコメントが届きます。
+
+<span id="metrics" />
+
+## メトリクス
+
+<span id="get-app-metrics" />
+
+### アプリのメトリクスを取得する
+
+`GET /api/apps/:id/metrics`
+
+| クエリ | 型 | 必須 | 意味 |
+|---|---|---|---|
+| `range` | string | いいえ | `1h`（デフォルト）、`6h`、`24h`、`7d`、`14d`、`30d`、`90d` のいずれか。 |
+
+```bash
+curl "https://lizard.build/api/apps/a8Rt3KpQ1xZc5LmW7nVbE/metrics?range=6h" -H "X-API-Key: $LIZARD_API_KEY"
+```
+
+```json
+{
+  "timestamps": [1766696400, 1766696460],
+  "series": [
+    { "metric": "cpu", "values": [0.12, 0.15] },
+    { "metric": "memory", "values": [182452224, 183500800] }
+  ],
+  "latest": { "cpu": 0.14, "memUsedMb": 175, "memTotalMb": 4096, "sampledAt": 1766700000000 },
+  "limits": { "cpuMillis": 4000, "memoryMi": 4096 }
+}
+```
+
+`timestamps` は Unix **秒** です。各系列には、タイムスタンプごとに 1 つの値があります。メトリクス: `cpu`（使用中の vCPU）、`memory`（バイト）、`network_rx`、`network_tx`、`disk_read`、`disk_write`、`disk_used`、`disk_total`。`"available": false` の系列には、このアプリのデータがありません。
+
+<span id="get-addon-metrics" />
+
+### アドオンのメトリクスを取得する
+
+`GET /api/projects/:id/addons/:addonId/metrics`
+
+データベース向けで、クエリと形式はアプリのメトリクスと同じです。
+
+<span id="get-project-metrics" />
+
+### プロジェクトのメトリクスを取得する
+
+`GET /api/projects/:id/metrics`
+
+| クエリ | 型 | 必須 | 意味 |
+|---|---|---|---|
+| `range` | string | いいえ | 上記と同じ。 |
+| `live` | `true` | いいえ | 最新のライブ値を含めます。 |
+
+```json
+{
+  "services": [
+    { "id": "a8Rt3KpQ1xZc5LmW7nVbE", "label": "web", "type": "app", "deleted": false, "timestamps": [1766696400], "series": [{ "metric": "cpu", "values": [0.12] }], "latest": null, "limits": { "cpuMillis": 4000, "memoryMi": 4096 } }
+  ]
+}
+```
+
+`type` は `app`、`addon`、`sandbox` のいずれかです。
+
+<span id="secrets-and-variables" />
+
+## シークレットと変数
+
+シークレットは環境変数です。プロジェクトのシークレットはプロジェクトのすべてのアプリに届きます。アプリのシークレットは 1 つのアプリに適用され、同じキーのプロジェクトのシークレットより優先されます。値では他のサービスを参照できます。たとえば `${{postgres.DATABASE_URL}}` です。参照はアプリのデプロイ時に解決されます。
+
+シークレットを変更すると、影響を受ける実行中のアプリが、再ビルドなしで新しい値で再起動されます。`NEXT_PUBLIC_` や `VITE_` で始まるキーは、ビルド時にアプリに組み込まれます: これらが変わると [config:apply](#apply-a-project-config) は実行中のアプリを再デプロイしますが、下記の `PUT` エンドポイントはしません。CLI は `config:apply` の `secrets` フィールドでシークレットを設定します。これにより、プロジェクトとアプリのシークレットも 1 回の呼び出しで変更できます。
+
+<span id="get-project-secrets" />
+
+### プロジェクトのシークレットを取得する
+
+`GET /api/projects/:id/secrets`
+
+```bash
+curl https://lizard.build/api/projects/Vq3kT9xP2mLw8RbN4cYzA/secrets -H "X-API-Key: $LIZARD_API_KEY"
+```
+
+```json
+[{ "key": "STRIPE_KEY", "value": "sk_live_..." }, { "key": "DATABASE_URL", "value": "${{postgres.DATABASE_URL}}" }]
+```
+
+**エラー:** `403` `"Forbidden"`。
+
+<span id="set-project-secrets" />
+
+### プロジェクトのシークレットを設定する
+
+`PUT /api/projects/:id/secrets`
+
+ボディはキーのオブジェクトです。文字列はキーを設定し、`null` はキーを削除します。省略したキーは保たれます。
+
+```bash
+curl -X PUT https://lizard.build/api/projects/Vq3kT9xP2mLw8RbN4cYzA/secrets \
+  -H "X-API-Key: $LIZARD_API_KEY" -H "Content-Type: application/json" \
+  -d '{"STRIPE_KEY": "sk_live_...", "OLD_KEY": null}'
+```
+
+```json
+{ "ok": true }
+```
+
+**エラー:** `400` `"Body must be a JSON object"`。
+
+<span id="get-app-secrets" />
+
+### アプリのシークレットを取得する
+
+`GET /api/apps/:id/secrets`
+
+アプリ自身のシークレットを `[{ key, value }]` として返します。
+
+<span id="set-app-secrets" />
+
+### アプリのシークレットを設定する
+
+`PUT /api/apps/:id/secrets`
+
+ボディは [プロジェクトのシークレットを設定する](#set-project-secrets) と同じです。`{ "ok": true }` を返します。
+
+<span id="list-variable-references" />
+
+### 変数の参照を一覧表示する
+
+`GET /api/projects/:projectId/variables:refs` · `GET /api/apps/:id/variables:refs`
+
+値で使える参照を一覧表示します: プロジェクトのサービスの値と、各アドオンが提供する値です。アドオンが実行中でない間は、`available` が `false` になります。
+
+```json
+[
+  { "template": "${{web.LIZARD_PUBLIC_DOMAIN}}", "source": "service:web", "description": "Public hostname after domain generate, empty until set" },
+  { "template": "${{postgres.DATABASE_URL}}", "source": "addon:postgres", "description": "PostgreSQL connection string", "available": true }
+]
+```
+
+プラットフォームの値: `LIZARD_PUBLIC_DOMAIN`、`LIZARD_PRIVATE_DOMAIN`、`LIZARD_SERVICE_NAME`、`LIZARD_PROJECT_ID`、`PORT`。アドオンの値には、`DATABASE_URL`、`DATABASE_PRIVATE_URL`、`PGHOST` とその他の `PG*` キー、`REDIS_URL`、`MYSQL_URL`、`MONGO_URL`、`S3_ENDPOINT`、`S3_DEFAULT_BUCKET`、`S3_ACCESS_KEY_ID`、`S3_SECRET_ACCESS_KEY`、`S3_REGION` があります。存在しない値への参照は空文字列に解決されます。
+
+<span id="get-project-variables" />
+
+### プロジェクトの変数を取得する
+
+`GET /api/projects/:id/env`
+
+`{ "envVars": { "KEY": "value" } }` を返します。プロジェクト自体に保存された変数です（シークレットとは別）。
+
+<span id="domains" />
+
+## ドメイン
+
+ポートを持つアプリには、`onlizard.com` 上の生成ドメインが付きます。独自のドメインを追加することもできます。
+
+<span id="list-domains" />
+
+### ドメインを一覧表示する
+
+`GET /api/apps/:id/domains`
+
+```json
+{
+  "domain": "shop.example.com",
+  "domains": ["shop.example.com"],
+  "generatedDomain": "web-3kq9.onlizard.com",
+  "cnameTarget": "us.cname.onlizard.com",
+  "dnsOk": { "shop.example.com": true },
+  "pending": [{ "hostname": "www.example.com", "apex": "example.com", "txtRecord": "_lizard-verify.example.com", "txtValue": "lizard-verify=8f3k...", "cnameTarget": "us.cname.onlizard.com", "createdAt": 1766700000000 }]
+}
+```
+
+<span id="add-a-domain" />
+
+### ドメインを追加する
+
+`POST /api/apps/:id/domains`
+
+| フィールド | 型 | 必須 | 意味 |
+|---|---|---|---|
+| `hostname` | string | `hostname`、`generate` のどちらか | 自分のドメイン。たとえば `shop.example.com`。 |
+| `generate` | `true` | `hostname`、`generate` のどちらか | アプリに `onlizard.com` の生成ドメインを付けます。 |
+| `force` | boolean | いいえ | 自分のものであることを証明する TXT レコードを公開した後に、別のアプリが持つドメインを移します。 |
+
+```bash
+curl -X POST https://lizard.build/api/apps/a8Rt3KpQ1xZc5LmW7nVbE/domains \
+  -H "X-API-Key: $LIZARD_API_KEY" -H "Content-Type: application/json" \
+  -d '{"hostname": "shop.example.com"}'
+```
+
+```json
+{
+  "ok": true,
+  "hostname": "shop.example.com",
+  "verified": false,
+  "apex": "example.com",
+  "txtRecord": "_lizard-verify.example.com",
+  "txtValue": "lizard-verify=8f3k...",
+  "cnameTarget": "us.cname.onlizard.com"
+}
+```
+
+完了するには、名前が `txtRecord`、値が `txtValue` の TXT レコードと、`hostname` から `cnameTarget` への CNAME を作成し、[ドメインを検証する](#verify-a-domain) を呼び出します。apex ドメインをすでに検証済みの場合、応答には `"verified": true, "autoVerified": true` が含まれ、ドメインはすぐに接続されます。`cnameTarget` は、`us-east-1` では `us.cname.onlizard.com`、`eu-west-lim-a` では `eu.cname.onlizard.com` です。
+
+`generate` の場合、応答は `{ "ok": true, "hostname": "web-3kq9.onlizard.com", "generated": true }` です。アプリにすでにある場合は `"generated": false` になります。
+
+**エラー:** `400` `"Body must include {generate:true} or {hostname}"`。`400` `"Cannot add .onlizard.com domains as custom domains"`。`400` `"Wildcard domains are not supported. ..."`。`400` `"<value>" is not a domain name. ...`。`400` `"App already has a custom domain..."`（`generate` の場合）。`409` `"This domain is in use by another app. To move it, publish the TXT record _lizard-verify.<apex> = <value> and retry with force:true."`。`409` `"This domain is already being verified by another app"`（`canReclaim` 付き）。
+
+<span id="verify-a-domain" />
+
+### ドメインを検証する
+
+`POST /api/apps/:id/domains/verify`
+
+| フィールド | 型 | 必須 | 意味 |
+|---|---|---|---|
+| `hostname` | string | はい | 追加したドメイン。 |
+
+```json
+{ "ok": true, "verified": true, "hostname": "shop.example.com" }
+```
+
+TXT レコードがまだ見つからない場合: `{ "ok": false, "verified": false, "message": "..." }`。DNS の変更が反映されるまで数分かかることがあります。ドメインが検証され、その CNAME が Lizard を指すと、証明書が発行されます。**エラー:** `404` `"No pending verification for this hostname. Call POST /domains first."`。
+
+<span id="remove-a-domain" />
+
+### ドメインを削除する
+
+`DELETE /api/apps/:id/domains/:hostname`
+
+```bash
+curl -X DELETE https://lizard.build/api/apps/a8Rt3KpQ1xZc5LmW7nVbE/domains/shop.example.com -H "X-API-Key: $LIZARD_API_KEY"
+```
+
+`{ "ok": true }` を返します。**エラー:** `404` `"Hostname not attached to app"`。
+
+<span id="addons" />
+
+## アドオン
+
+アドオンは、プロジェクト内のマネージドデータベースとオブジェクトストレージです。ほとんどのアドオンのエンドポイントは、プロジェクトにアクセスできない場合に `403` `"Forbidden"` を返します。
+
+<span id="list-addon-types" />
+
+### アドオンの種類を一覧表示する
+
+`GET /api/addon-types`
+
+```json
+{ "types": ["postgres", "redis", "s3"], "versions": {} }
+```
+
+<span id="list-addons" />
+
+### アドオンを一覧表示する
+
+`GET /api/projects/:id/addons`
+
+```bash
+curl https://lizard.build/api/projects/Vq3kT9xP2mLw8RbN4cYzA/addons -H "X-API-Key: $LIZARD_API_KEY"
+```
+
+```json
+[
+  {
+    "id": "d2Wq9LpX4mZc8RtB1nKsF",
+    "type": "postgres",
+    "name": "postgres",
+    "instanceName": "postgres",
+    "hostname": "amber-river-7k2.onlizard.com",
+    "config": { "version": "18" },
+    "status": "running",
+    "statusDetail": null,
+    "connection": {
+      "username": "postgres",
+      "password": "Xr8...",
+      "database": "postgres",
+      "url": "postgresql://postgres:Xr8...@amber-river-7k2.onlizard.com:31432/postgres"
+    },
+    "volume": { "id": "v4Kq8WpL2xZc9RtB3nMsG", "name": "postgres-data", "sizeMb": 1024, "status": "attached", "usedBytes": 52428800 },
+    "region": "us-east-1",
+    "restartCount": 0,
+    "createdAt": 1765000000000
+  }
+]
+```
+
+`connection` には認証情報が入ります: Redis では `redis://default:...` の `{ password, url }`、S3 では `{ endpoint, accessKeyId, secretKey, region }` です。同じプロジェクトのアプリでは、これらの値をコピーせず、`${{postgres.DATABASE_URL}}` のような参照を使ってください。
+
+<span id="create-an-addon" />
+
+### アドオンを作成する
+
+`POST /api/projects/:id/addons`
+
+| フィールド | 型 | 必須 | 意味 |
+|---|---|---|---|
+| `type` | string | はい | `postgres`、`redis`、`s3` のいずれか。 |
+| `name` | string | いいえ | 1〜50 文字。プロジェクト内で一意。デフォルト: 種類名。 |
+| `instanceName` | string | いいえ | 1〜40 文字。先頭は英字、その後は英字、数字、`-`。 |
+| `region` | string | いいえ | デフォルトは `us-east-1`。 |
+| `config.version` | string | いいえ | Postgres のデフォルトは `18`、Redis のデフォルトは `8`。メジャーバージョンだけで十分です。 |
+| `config.storageSize` | string | いいえ | ディスク。最大 `16Gi`。デフォルトは Postgres が 1 GB、Redis が 512 MB、S3 が 16 GB。 |
+| `config.cpuLimit` | string | いいえ | たとえば `"1000m"`。 |
+| `config.memoryLimit` | string | いいえ | たとえば `"1024Mi"`。 |
+
+```bash
+curl -X POST https://lizard.build/api/projects/Vq3kT9xP2mLw8RbN4cYzA/addons \
+  -H "X-API-Key: $LIZARD_API_KEY" -H "Content-Type: application/json" \
+  -d '{"type": "postgres", "name": "postgres", "config": {"version": "17", "storageSize": "2Gi"}}'
+```
+
+```json
+{
+  "id": "d2Wq9LpX4mZc8RtB1nKsF",
+  "type": "postgres",
+  "name": "postgres",
+  "instanceName": "postgres",
+  "hostname": "amber-river-7k2.onlizard.com",
+  "config": { "version": "17", "storageSize": "2Gi" },
+  "status": "running",
+  "connection": { "username": "postgres", "password": "Xr8...", "database": "postgres", "url": "postgresql://postgres:Xr8...@amber-river-7k2.onlizard.com:31432/postgres" },
+  "volume": { "id": "v4Kq8WpL2xZc9RtB3nMsG", "name": "postgres-data", "sizeMb": 2048, "status": "attached" },
+  "createdAt": 1766700000000
+}
+```
+
+`200`。この呼び出しは最初の起動を待ちます。データベースがまだ立ち上がっていない場合、`status` は `running` ではなく、`volume.status` は `creating` です。そうなるまで [アドオンを一覧表示する](#list-addons) をポーリングしてください。S3 アドオンは `{ id, type, name, instanceName, status: "provisioning", createdAt }` を返し、少し後に使えるようになります。
+
+**エラー:** `400` `Unknown region "<id>". Available: ...`。名前またはインスタンス名が使われている場合は `409`。`400` CPU、メモリ、ディスクの上限に到達。`402`（`TRIAL_ADDON_LIMIT` を含む）。`429`。
+
+<span id="rename-an-addon" />
+
+### アドオンの名前を変更する
+
+`PATCH /api/projects/:id/addons/:addonId`
+
+| フィールド | 型 | 必須 | 意味 |
+|---|---|---|---|
+| `name` | string | はい | 1〜50 文字。 |
+
+`{ "ok": true, "name": "db" }` を返します。古い名前を使った参照は引き続き動作します。
+
+<span id="resize-an-addon" />
+
+### アドオンのサイズを変更する
+
+[config:apply](#apply-a-project-config) で、アドオンの `limits` と `storageSize` を送ります。`PUT .../addons/:addonId/limits` と `POST .../addons/:addonId/resize` は `410` を返します。
+
+<span id="get-addon-variables" />
+
+### アドオンの変数を取得する
+
+`GET /api/projects/:id/addons/:addonId/secrets`
+
+アドオンがアプリに提供する値を `[{ key, value }]` として返します。たとえば `DATABASE_URL` です。
+
+<span id="delete-an-addon" />
+
+### アドオンを削除する
+
+`DELETE /api/projects/:id/addons/:addonId`
+
+アドオンを 3 日間ゴミ箱に移します。`{ "ok": true, "status": "deleted" }` を返します。**エラー:** `404` `"Addon not found"`。
+
+<span id="list-addons-in-the-trash" />
+
+### ゴミ箱のアドオンを一覧表示する
+
+`GET /api/projects/:id/addons/trash`
+
+```json
+[{ "id": "d2Wq9LpX4mZc8RtB1nKsF", "type": "postgres", "name": "postgres", "instanceName": "postgres", "deletedAt": 1766700000000, "trashExpiresAt": 1766959200000 }]
+```
+
+<span id="restore-an-addon" />
+
+### アドオンを復元する
+
+`POST /api/projects/:id/addons/:addonId/restore`
+
+アドオンをそのデータとともに再び起動します。`{ "ok": true }` を返します。**エラー:** `404` `"Not found in trash"`。`402`。
+
+<span id="delete-an-addon-for-good" />
+
+### アドオンを完全に削除する
+
+`DELETE /api/projects/:id/addons/:addonId/trash`
+
+`{ "ok": true }` を返します。**エラー:** `404` `"Not found in trash"`。
+
+<span id="redeploy-a-failed-addon" />
+
+### 失敗したアドオンを再デプロイする
+
+`POST /api/projects/:id/addons/:addonId/redeploy`
+
+`status` が `failed` のアドオンにだけ使えます。`{ "ok": true }` を返します。**エラー:** `404` `"Addon not found or not in failed state"`。
+
+<span id="pause-or-resume-an-addon" />
+
+### アドオンを一時停止または再開する
+
+`POST /api/projects/:id/addons/:addonId/pause` · `POST /api/projects/:id/addons/:addonId/resume`
+
+一時停止中のデータベースは接続を拒否し、ホスト、ポート、パスワード、データを保持します。一時停止は `{ "ok": true, "status": "paused" }`、再開は `{ "ok": true, "status": "running" }` を返します。**エラー:** `404` `"Database not found"`。再開: `409` `"The database is not paused, or is busy"`。
+
+<span id="get-or-set-addon-sleep" />
+
+### アドオンのスリープを取得または設定する
+
+`GET /api/projects/:id/addons/:addonId/sleep` · `PUT /api/projects/:id/addons/:addonId/sleep`
+
+| フィールド | 型 | 必須 | 意味 |
+|---|---|---|---|
+| `enabled` | boolean | はい | スリープをオンまたはオフにします。 |
+| `idleMinutes` | integer | いいえ | 5〜1440。 |
+
+Postgres（14 以降）と Redis。応答は [アプリのスリープ](#get-or-set-sleep) と同じで、`protocol` はありません。**エラー:** `400` `"Sleep is available for Postgres, Redis and ClickHouse databases"`。`400` `"Sleep needs Postgres 14 or newer"`。データベースが実行中でない場合は `409`。
+
+<span id="object-storage" />
+
+## オブジェクトストレージ
+
+`s3` アドオンは S3 互換のストレージです。アドオンの `connection` の値（`endpoint`、`accessKeyId`、`secretKey`、`region`）を使えば、どの S3 クライアントでも動作します。以下のエンドポイントは、S3 クライアントなしでよく使う作業を行います。パスにはプロジェクト ID とアドオン ID を使います。バケットは、公開にしない限り非公開です。
+
+<span id="list-buckets" />
+
+### バケットを一覧表示する
+
+`GET /api/projects/:projectId/addons/:addonId/s3/buckets`
+
+```json
+[{ "name": "default", "createdAt": "2026-12-01T10:00:00.000Z", "isPublic": false }]
+```
+
+**エラー:** `400` `"Addon is not S3"`。`404` `"Addon not found"`。`503` `"S3 credentials not ready"`。
+
+<span id="create-a-bucket" />
+
+### バケットを作成する
+
+`POST /api/projects/:projectId/addons/:addonId/s3/buckets`
+
+| フィールド | 型 | 必須 | 意味 |
+|---|---|---|---|
+| `name` | string | はい | バケット名。 |
+
+`201` `{ "name": "uploads" }`。**エラー:** `400` `"name is required"`。すでに存在する場合は `409` `"Failed to create bucket"`。
+
+<span id="delete-a-bucket" />
+
+### バケットを削除する
+
+`DELETE /api/projects/:projectId/addons/:addonId/s3/buckets/:bucket`
+
+バケットは空である必要があります。`204`。
+
+<span id="list-objects" />
+
+### オブジェクトを一覧表示する
+
+`GET /api/projects/:projectId/addons/:addonId/s3/buckets/:bucket/objects`
+
+| クエリ | 型 | 必須 | 意味 |
+|---|---|---|---|
+| `prefix` | string | いいえ | これで始まるキーだけ。 |
+| `delimiter` | string | いいえ | たとえば `/`。1 階層分のフォルダを一覧表示します。 |
+
+```json
+[{ "key": "images/logo.png", "size": 12034, "etag": "\"9b2c...\"", "lastModified": "2026-12-20T09:00:00.000Z", "isPrefix": false, "url": "https://lizard.build/api/s3/d7Lp.../public/uploads/images/logo.png" }]
+```
+
+`url` が認証情報なしで使えるのは、バケットが公開されている場合だけです。
+
+<span id="upload-an-object" />
+
+### オブジェクトをアップロードする
+
+`PUT /api/projects/:projectId/addons/:addonId/s3/objects/:bucket/<key>`
+
+ボディはファイルです。`Content-Type` も一緒に保存されます。
+
+```bash
+curl -X PUT https://lizard.build/api/projects/Vq3kT9xP2mLw8RbN4cYzA/addons/d7LpQ2.../s3/objects/uploads/images/logo.png \
+  -H "X-API-Key: $LIZARD_API_KEY" -H "Content-Type: image/png" --data-binary @logo.png
+```
+
+```json
+{ "key": "images/logo.png", "etag": "\"9b2c...\"", "size": 12034, "url": "https://lizard.build/api/s3/d7LpQ2.../public/uploads/images/logo.png" }
+```
+
+**エラー:** ワークスペースが支払いをできない場合は `402`。オブジェクトをダウンロードするには、S3 クライアントを使うか、公開バケットであれば `url` を使います。
+
+<span id="delete-an-object" />
+
+### オブジェクトを削除する
+
+`DELETE /api/projects/:projectId/addons/:addonId/s3/objects/:bucket/<key>`
+
+`204`。
+
+<span id="get-or-set-bucket-access" />
+
+### バケットのアクセス設定を取得または設定する
+
+`GET /api/projects/:projectId/addons/:addonId/s3/buckets/:bucket/acl` · 同じパスへの `PUT`
+
+| フィールド | 型 | 必須 | 意味 |
+|---|---|---|---|
+| `acl` | string | これらのどれか | `private`、`public-read`、`public-read-write` のいずれか。 |
+| `publicRead` | boolean | これらのどれか | 誰でもオブジェクトを読めます。 |
+| `publicWrite` | boolean | いいえ | 誰でもオブジェクトを書き込めます。デフォルトは `false`。 |
+
+```bash
+curl -X PUT https://lizard.build/api/projects/Vq3kT9xP2mLw8RbN4cYzA/addons/d7LpQ2.../s3/buckets/uploads/acl \
+  -H "X-API-Key: $LIZARD_API_KEY" -H "Content-Type: application/json" -d '{"acl": "public-read"}'
+```
+
+```json
+{ "bucket": "uploads", "publicRead": true, "publicWrite": false }
+```
+
+**エラー:** `400` `'acl must be "private", "public-read" or "public-read-write"'`。`400` `'empty body: send {"acl": "private"}'`。
+
+<span id="get-storage-usage" />
+
+### ストレージの使用量を取得する
+
+`GET /api/projects/:projectId/addons/:addonId/s3/usage`
+
+```json
+{ "bytesUsed": 73400320, "bucketCount": 2, "objectCount": 418 }
+```
+
+<span id="service-volumes" />
+
+## サービスボリューム
+
+ボリュームは、デプロイや再起動をまたいでアプリのファイルを保持します。1 つのアプリに付けられるボリュームは 1 つです。
+
+<span id="list-an-apps-volumes" />
+
+### アプリのボリュームを一覧表示する
+
+`GET /api/apps/:id/volumes`
+
+<span id="add-a-volume-to-an-app" />
+
+### アプリにボリュームを追加する
+
+`POST /api/apps/:id/volumes`
+
+| フィールド | 型 | 必須 | 意味 |
+|---|---|---|---|
+| `name` | string | いいえ | デフォルトは `data`。 |
+| `sizeGb` | integer | いいえ | 1〜100、デフォルトは 5。 |
+| `mountPath` | string | いいえ | デフォルトは `/data`。 |
+
+```bash
+curl -X POST https://lizard.build/api/apps/a8Rt3KpQ1xZc5LmW7nVbE/volumes \
+  -H "X-API-Key: $LIZARD_API_KEY" -H "Content-Type: application/json" \
+  -d '{"sizeGb": 10, "mountPath": "/data"}'
+```
+
+ボリュームの行付きで `201`。**エラー:** `409` `"App already has a volume. Delete it first."`。ワークスペースがディスクの上限に達している場合は `429`。
+
+<span id="remove-a-volume" />
+
+### ボリュームを削除する
+
+`DELETE /api/apps/:id/volumes/:volumeId`
+
+ボリュームをアプリから外し、データは保持します。`{ "ok": true }` を返します。
+
+<span id="billing" />
+
+## 請求
+
+請求は、ワークスペースを所有するアカウントに属します。金額はすべて US セント（`*Cents`）または US ドル（`*Usd`、`costPerHour`）です。[ライブのコスト](#get-live-costs) と [利用量の概要](#get-the-usage-summary) を除き、これらのエンドポイントはスコープ付きキーでは使えません。
+
+<span id="get-the-balance" />
+
+### 残高を取得する
+
+`GET /api/billing/balance`
+
+```json
+{
+  "plan": "payg",
+  "status": "active",
+  "balanceCents": 1250,
+  "availableCents": 1250,
+  "overdraftLimitCents": 0,
+  "expiringCents": 0,
+  "expiringAt": null,
+  "hourlyRateCents": 2.4,
+  "runwayHours": 520,
+  "topupUrl": "https://lizard.build/…"
+}
+```
+
+`runwayHours` は、現在のレートで残高が持つ時間です。
+
+<span id="list-transactions" />
+
+### 取引を一覧表示する
+
+`GET /api/billing/transactions`
+
+| クエリ | 型 | 必須 | 意味 |
+|---|---|---|---|
+| `limit` | integer | いいえ | 1〜100、デフォルト 20。 |
+| `cursor` | string | いいえ | 前のページの `nextCursor`。 |
+| `includeUsage` | `1` or `true` | いいえ | 利用料金を含めます。 |
+
+```json
+{
+  "items": [{ "id": "t6Mq2WpL9xZc4RtB8nKsH", "kind": "purchase", "amountCents": 2000, "balanceAfterCents": 3250, "description": "Credits", "createdAt": 1766000000000, "receiptUrl": "https://…", "expiresAt": null }],
+  "nextCursor": null
+}
+```
+
+<span id="list-payment-methods" />
+
+### 支払い方法を一覧表示する
+
+`GET /api/billing/payment-methods`
+
+```json
+{ "items": [{ "id": "pm_1Q...", "brand": "visa", "last4": "4242", "expMonth": 12, "expYear": 2028, "isDefault": true }] }
+```
+
+<span id="get-the-subscription" />
+
+### サブスクリプションを取得する
+
+`GET /api/billing/subscription?workspaceId=<id>`
+
+ワークスペース所有者の Pro プラン: `plan`、`status`、`tier`、`priceCents`、`includedCents`、`period`（`start`、`end`、`includedCents`、`usedCents`、`overageCents` など）、`nextCharge`（`at`、`amountCents`）、`cancelAt`、`spendCap`（`capCents`、`reached`）、`pastDue`、`limits`、`isOwner`。
+
+<span id="get-the-billing-account" />
+
+### 請求アカウントを取得する
+
+`GET /api/billing/account?workspaceId=<id>`
+
+```json
+{ "plan": "pro", "status": "active", "plans": [{ "key": "pro", "label": "Pro", "priceCents": 1900 }], "grantedCents": 1900, "grantRemainingCents": 640, "accruedOverageCents": 0, "nextThresholdInvoiceEstimateAt": null, "subscriptionPeriodEnd": 1767300000000 }
+```
+
+**エラー:** `400` `"workspaceId required"`。スコープ付きキーではすべて `403` `ACCOUNT_SCOPE_REQUIRED`。
+
+<span id="get-live-costs" />
+
+### ライブのコストを取得する
+
+`GET /api/billing/live?workspaceId=<id>`
+
+ワークスペースで今動いているものと、その 1 時間あたりのコストです。所有者のみ。
+
+```json
+{
+  "resources": [
+    { "projectId": "Vq3kT9xP2mLw8RbN4cYzA", "type": "addon", "name": "postgres", "addonType": "postgres", "vcpu": 0.05, "memoryGb": 0.21, "storageGb": 1, "costPerHour": 0.0021 }
+  ],
+  "costPerHour": 0.0063,
+  "prices": { "cpuPerVcpuPerSec": 0.0000111, "memoryPerGbPerSec": 0.0000056, "storagePerGbPerSec": 0.00000006 }
+}
+```
+
+**エラー:** `400` `"workspaceId required"`。所有者でないメンバーには `403` `"Forbidden"`。`404` `"Workspace not found"`。
+
+<span id="get-the-usage-summary" />
+
+### 利用量の概要を取得する
+
+`GET /api/billing/summary?workspaceId=<id>`
+
+| クエリ | 型 | 必須 | 意味 |
+|---|---|---|---|
+| `workspaceId` | string | はい | ワークスペース。 |
+| `range` | string | いいえ | `period`（請求期間）、`1h`、`6h`、`24h`、`7d`、`14d`、`30d`、`90d` のいずれか。 |
+| `breakdown` | `1` | いいえ | グラフ用に、時間ごとのコストを追加します。 |
+
+メンバーなら誰でも読めます。
+
+```json
+{
+  "projects": [
+    { "projectId": "Vq3kT9xP2mLw8RbN4cYzA", "projectName": "shop", "deleted": false, "cpuVcpuSeconds": 51840, "memoryGbSeconds": 207360, "storageGbSeconds": 2592000, "egressBytes": 1073741824, "objectStorageGbSeconds": 0, "sandboxUnitSeconds": 0, "sandboxCostUsd": 0, "costUsd": 1.84 }
+  ],
+  "totalCostUsd": 1.84,
+  "periodStart": 1766102400000,
+  "periodEnd": 1766707200000,
+  "currentHourlyRate": 0.0063,
+  "estimatedPeriodTotal": 1.84,
+  "usageComplete": true,
+  "usageGaps": []
+}
+```
+
+`usageComplete: false` は、測定されていない区間があることを意味します。その場合、合計は下限値です。**エラー:** `400` `"Invalid usage range. Use period, 1h, 6h, 24h, 7d, 14d, 30d, or 90d."`。

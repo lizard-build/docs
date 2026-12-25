@@ -1,0 +1,1658 @@
+---
+title: "Apps and platform API"
+description: "REST endpoints for the Lizard account, workspaces, projects, services, builds, logs, metrics, secrets, domains, addons, object storage, service volumes, regions, API keys and billing."
+---
+
+# Apps and platform API
+
+These are the endpoints for apps and the platform around them: the same calls `lizard` and the SDK make. Read the [overview](/rest-api) first for the base URL, authentication, error shapes and streaming. Every example sends an API key from `$LIZARD_API_KEY`:
+
+```bash
+export LIZARD_API_KEY="liz_..."
+```
+
+The data is organized as **workspace → project → services**. A service is an app (built from a repository or an uploaded folder) or an addon (a managed database or object storage). The API uses the word "app" for services you deploy and "addon" for managed databases and storage.
+
+Most service settings change through one call, [`config:apply`](#apply-a-project-config). It sets ports, build and start commands, CPU and memory, replicas and secrets for several services at once.
+
+## Account
+
+### Get the current account
+
+`GET /api/auth/me`
+
+Returns the account the credential belongs to. Use it to check that a key works.
+
+```bash
+curl https://lizard.build/api/auth/me -H "X-API-Key: $LIZARD_API_KEY"
+```
+
+```json
+{
+  "id": "u4Fq8LmZ2xWc9RtB1nKpJ",
+  "username": "octocat",
+  "email": "octocat@example.com",
+  "avatarUrl": "https://avatars.githubusercontent.com/u/583231",
+  "tokenType": "api_key",
+  "hasGithub": true,
+  "hasGoogle": false,
+  "hasPassword": false,
+  "plan": "pro",
+  "billingStatus": "active",
+  "balanceCents": 1250
+}
+```
+
+The response also carries flags the dashboard uses to show or hide features. Don't depend on them. `tokenType` is `api_key`, `oauth` or `session`.
+
+A scoped key gets only its scopes:
+
+```json
+{
+  "scoped": true,
+  "scopes": [{ "type": "project", "id": "Vq3kT9xP2mLw8RbN4cYzA", "name": "shop", "workspaceId": "w7Hn2KcQ9pLs4XvT8mRbE", "workspaceName": "Acme" }]
+}
+```
+
+**Errors:** `401` `"Not authenticated"`.
+
+## API keys
+
+A scoped key cannot call these endpoints (`403`, `ACCOUNT_SCOPE_REQUIRED`), and neither can an OAuth app's token (`403`, `SESSION_REQUIRED`).
+
+### List API keys
+
+`GET /api/account/api-keys`
+
+```bash
+curl https://lizard.build/api/account/api-keys -H "X-API-Key: $LIZARD_API_KEY"
+```
+
+```json
+[
+  {
+    "id": "k2Lp9XqW4mZc7RtB3nVsH",
+    "name": "ci",
+    "keyPreview": "liz_3f9a1c2b…",
+    "createdAt": 1766000000000,
+    "lastUsedAt": 1766690000000,
+    "scopes": [{ "type": "project", "id": "Vq3kT9xP2mLw8RbN4cYzA", "name": "shop" }]
+  }
+]
+```
+
+`lastUsedAt` is updated at most once a minute.
+
+### Create an API key
+
+`POST /api/account/api-keys`
+
+| Field | Type | Required | Meaning |
+|---|---|---|---|
+| `name` | string | yes | 1–100 characters. |
+| `scopes` | array | no | `[{ "type": "workspace" \| "project", "id": "<id>" }]`. Leave it out or send `[]` for a key with full access. |
+
+```bash
+curl -X POST https://lizard.build/api/account/api-keys \
+  -H "X-API-Key: $LIZARD_API_KEY" -H "Content-Type: application/json" \
+  -d '{"name": "ci", "scopes": [{"type": "project", "id": "Vq3kT9xP2mLw8RbN4cYzA"}]}'
+```
+
+```json
+{
+  "id": "k2Lp9XqW4mZc7RtB3nVsH",
+  "name": "ci",
+  "key": "liz_q8Xw2...",
+  "scopes": [{ "type": "project", "id": "Vq3kT9xP2mLw8RbN4cYzA" }],
+  "createdAt": 1766700000000
+}
+```
+
+`201`. `key` is shown only in this response. Store it now.
+
+**Errors:** `400` `"Invalid request"`; `403` `"No access to workspace <id>"` or `"No access to project <id>"`. A project scope needs you to be a member of the project itself.
+
+### Delete an API key
+
+`DELETE /api/account/api-keys/:id`
+
+```bash
+curl -X DELETE https://lizard.build/api/account/api-keys/k2Lp9XqW4mZc7RtB3nVsH -H "X-API-Key: $LIZARD_API_KEY"
+```
+
+`204`, no body. The key stops working at once in this region and within 60 seconds everywhere. **Errors:** `404` `"Not found"`.
+
+## Regions
+
+### List regions
+
+`GET /api/regions`
+
+Lists the regions you can create services and addons in. The default region for new resources comes first.
+
+```bash
+curl https://lizard.build/api/regions -H "X-API-Key: $LIZARD_API_KEY"
+```
+
+```json
+[
+  { "id": "us-east-1", "name": "US East", "endpoint": "<region API host>" },
+  { "id": "eu-west-lim-a", "name": "EU West", "endpoint": "<region API host>" }
+]
+```
+
+Pass `id` as `region` on create calls. A region id that does not exist is refused with `400` `Unknown region "<id>". Available: ...`.
+
+### Check the API
+
+`GET /api/ping`
+
+No credential needed. Returns which region answered and the server version.
+
+```bash
+curl https://lizard.build/api/ping
+```
+
+```json
+{ "ok": true, "region": "us-east-1", "version": "a1b2c3d" }
+```
+
+## Workspaces
+
+A workspace holds projects, members and billing. Every account has one personal workspace.
+
+### List workspaces
+
+`GET /api/workspaces`
+
+```bash
+curl https://lizard.build/api/workspaces -H "X-API-Key: $LIZARD_API_KEY"
+```
+
+```json
+[
+  { "id": "w7Hn2KcQ9pLs4XvT8mRbE", "name": "octocat", "slug": "octocat", "plan": "pro", "isPersonal": true, "role": "owner", "projectCount": 3, "createdAt": 1760000000000 }
+]
+```
+
+Personal workspace first. A scoped key sees only the workspaces it covers, and no `plan`.
+
+### Get a workspace
+
+`GET /api/workspaces/:id`
+
+`:id` is the workspace id or slug. Returns the workspace plus `member` (your role) and `owner` `{ id, username, avatarUrl }`.
+
+```bash
+curl https://lizard.build/api/workspaces/w7Hn2KcQ9pLs4XvT8mRbE -H "X-API-Key: $LIZARD_API_KEY"
+```
+
+**Errors:** `404` `"Workspace not found"`.
+
+### Create a workspace
+
+`POST /api/workspaces`
+
+| Field | Type | Required | Meaning |
+|---|---|---|---|
+| `name` | string | yes | 1–80 characters. |
+
+```bash
+curl -X POST https://lizard.build/api/workspaces \
+  -H "X-API-Key: $LIZARD_API_KEY" -H "Content-Type: application/json" \
+  -d '{"name": "Acme"}'
+```
+
+```json
+{ "id": "w9Bc4TqL2xMn7RpV5kZsA", "name": "Acme", "slug": "acme", "isPersonal": false, "role": "owner", "projectCount": 0, "createdAt": 1766700000000 }
+```
+
+`201`. Not open to scoped keys.
+
+### Rename a workspace
+
+`PATCH /api/workspaces/:id`
+
+| Field | Type | Required | Meaning |
+|---|---|---|---|
+| `name` | string | yes | The new name. |
+
+Owner only. Returns the workspace with `role`. Not open to scoped keys.
+
+```bash
+curl -X PATCH https://lizard.build/api/workspaces/w9Bc4TqL2xMn7RpV5kZsA \
+  -H "X-API-Key: $LIZARD_API_KEY" -H "Content-Type: application/json" \
+  -d '{"name": "Acme Inc"}'
+```
+
+### Delete a workspace
+
+`DELETE /api/workspaces/:id`
+
+| Query | Type | Required | Meaning |
+|---|---|---|---|
+| `requireEmpty` | `true` | no | Refuse with `409` if the workspace still holds anything. |
+
+Owner only. Deletes the workspace and everything in it, with no trash. Returns `{ "ok": true }`.
+
+```bash
+curl -X DELETE "https://lizard.build/api/workspaces/w9Bc4TqL2xMn7RpV5kZsA?requireEmpty=true" -H "X-API-Key: $LIZARD_API_KEY"
+```
+
+**Errors:** `400` `"Cannot delete your personal workspace"`; `403` `"Only owners can delete the workspace"`; `409` `"Workspace is not empty: ..."` (with `detail`); `409` `"Workspace has invoices"`.
+
+### List workspace members
+
+`GET /api/workspaces/:id/members`
+
+```json
+[{ "id": "m3Kp8WqZ1xLc6RtB9nVsD", "userId": "u4Fq8LmZ2xWc9RtB1nKpJ", "role": "owner", "createdAt": 1760000000000, "username": "octocat", "avatarUrl": "https://avatars.githubusercontent.com/u/583231" }]
+```
+
+Not open to scoped keys (`403`).
+
+### Add a workspace member
+
+`POST /api/workspaces/:id/members`
+
+| Field | Type | Required | Meaning |
+|---|---|---|---|
+| `githubUsername` | string | yes | The person's GitHub login. They must have signed in to Lizard before. |
+
+Owner only. `201` with the new member. **Errors:** `403` `"Only owners can invite members"`; `404` `GitHub user "<name>" not found`; `409` `"User is already a member of this workspace"`. Not open to scoped keys or OAuth app tokens.
+
+### Remove a workspace member
+
+`DELETE /api/workspaces/:id/members/:memberId`
+
+`:memberId` is the member `id` from the list, not the user id. Returns `{ "ok": true }`. **Errors:** `400` `"Cannot remove the workspace owner"`.
+
+### Get workspace limits
+
+`GET /api/workspaces/:id/limits`
+
+Caps the workspace owner set on running sandboxes and on the CPU, memory and disk the workspace's services use, with current use. Anyone in the workspace can read them, scoped keys included.
+
+```json
+{
+  "limits": { "maxRunningSandboxes": null, "maxCpuVcpus": 8, "maxMemoryMb": 16384, "maxDiskGb": null },
+  "usage": { "runningSandboxes": 2, "cpuVcpus": 1.4, "memoryMb": 2210, "diskGb": 3.2, "measuredAt": 1766700000000 }
+}
+```
+
+`null` means no limit. CPU and memory are measured use, not what services request.
+
+### Set workspace limits
+
+`PUT /api/workspaces/:id/limits`
+
+| Field | Type | Required | Meaning |
+|---|---|---|---|
+| `maxRunningSandboxes` | integer or null | no | 0–10000. |
+| `maxCpuVcpus` | number or null | no | 0.1–4096. |
+| `maxMemoryMb` | integer or null | no | 128–16777216. |
+| `maxDiskGb` | number or null | no | 0.1–1000000. |
+
+Owner only, key with no scopes only. A field you leave out keeps its value; `null` removes the limit. Returns `{ limits, usage }` as the read does. While the workspace is at a CPU, memory or disk limit, creating, redeploying, restarting or scaling up a service answers `429` with `"code": "WORKSPACE_USAGE_LIMIT"`. Running services are never stopped.
+
+```bash
+curl -X PUT https://lizard.build/api/workspaces/w7Hn2KcQ9pLs4XvT8mRbE/limits \
+  -H "X-API-Key: $LIZARD_API_KEY" -H "Content-Type: application/json" \
+  -d '{"maxCpuVcpus": 8, "maxMemoryMb": 16384}'
+```
+
+**Errors:** `400` `"Unknown limit <name>: use ..."`.
+
+### Get or set resale prices
+
+`GET /api/workspaces/:id/resale-pricing` · `PUT /api/workspaces/:id/resale-pricing`
+
+Multipliers that scoped keys of this workspace see applied to prices and costs. They change what is shown, not what you are billed. Owner only, key with no scopes only.
+
+The `PUT` body is the multipliers themselves: `cpu`, `memory`, `storage`, `egress`, `objectStorage` and `sandbox`, each a number from 1 to 100; one you leave out is 1. Send `null` to turn resale prices off.
+
+```bash
+curl -X PUT https://lizard.build/api/workspaces/w7Hn2KcQ9pLs4XvT8mRbE/resale-pricing \
+  -H "X-API-Key: $LIZARD_API_KEY" -H "Content-Type: application/json" \
+  -d '{"cpu": 1.5, "memory": 1.5, "sandbox": 2}'
+```
+
+Both calls answer:
+
+```json
+{ "enabled": true, "multipliers": { "cpu": 1.5, "memory": 1.5, "storage": 1, "egress": 1, "objectStorage": 1, "sandbox": 2 } }
+```
+
+**Errors:** `400` `"Multipliers: cpu, memory, storage, egress, objectStorage, sandbox, each a number from 1 to 100"`.
+
+### Pause or resume a workspace
+
+`POST /api/workspaces/:id/pause` · `POST /api/workspaces/:id/resume` · `GET /api/workspaces/:id/pause-state`
+
+Pauses (or resumes) every app, database and sandbox in the workspace. Owner only. Returns what was done and what was skipped:
+
+```json
+{
+  "done": [{ "kind": "app", "id": "a8Rt3KpQ1xZc5LmW7nVbE", "name": "web" }],
+  "skipped": [{ "kind": "database", "id": "d2Wq9LpX4mZc8RtB1nKsF", "name": "postgres", "reason": "busy" }]
+}
+```
+
+`pause-state` returns `{ "pausable": 2, "resumable": 0 }`: how many sandboxes a pause or resume would act on now. **Errors:** `403` `"Only the workspace owner can pause or resume all of it"`; resume can answer `402` or `429`.
+
+## Projects
+
+### List projects
+
+`GET /api/projects`
+
+| Query | Type | Required | Meaning |
+|---|---|---|---|
+| `workspaceId` | string | no | Only projects in this workspace. |
+
+```bash
+curl "https://lizard.build/api/projects?workspaceId=w7Hn2KcQ9pLs4XvT8mRbE" -H "X-API-Key: $LIZARD_API_KEY"
+```
+
+```json
+[
+  {
+    "id": "Vq3kT9xP2mLw8RbN4cYzA",
+    "name": "shop",
+    "slug": "shop",
+    "workspaceId": "w7Hn2KcQ9pLs4XvT8mRbE",
+    "workspaceName": "octocat",
+    "role": "owner",
+    "configRevision": 12,
+    "memberCount": 1,
+    "serviceTotal": 3,
+    "serviceOnline": 2,
+    "servicePaused": 0,
+    "serviceFailed": 1,
+    "sandboxTotal": 0,
+    "createdAt": 1765000000000
+  }
+]
+```
+
+Newest first. **Errors:** `403` `"Not a member of this workspace"`.
+
+### Get the default project
+
+`GET /api/projects/default`
+
+| Query | Type | Required | Meaning |
+|---|---|---|---|
+| `workspaceId` | string | no | The workspace to pick from. |
+
+Returns the project the CLI uses when none is named. **Errors:** `404` with `"code": "NO_DEFAULT_PROJECT"` when the workspace has no project.
+
+### Create a project
+
+`POST /api/projects`
+
+| Field | Type | Required | Meaning |
+|---|---|---|---|
+| `name` | string | yes | 1–100 characters. |
+| `workspaceId` | string | no | Defaults to your personal workspace. |
+
+```bash
+curl -X POST https://lizard.build/api/projects \
+  -H "X-API-Key: $LIZARD_API_KEY" -H "Content-Type: application/json" \
+  -d '{"name": "shop", "workspaceId": "w7Hn2KcQ9pLs4XvT8mRbE"}'
+```
+
+```json
+{ "id": "Vq3kT9xP2mLw8RbN4cYzA", "name": "shop", "slug": "shop", "workspaceId": "w7Hn2KcQ9pLs4XvT8mRbE", "createdAt": 1766700000000, "role": "owner", "memberCount": 1 }
+```
+
+`201`. **Errors:** `403` `"Not a member of this workspace"`; `403` `PROJECT_OUT_OF_SCOPE` for a scoped key outside its workspaces.
+
+### Get a project
+
+`GET /api/projects/:id`
+
+Returns the project with your `role` and `members` (empty for a scoped key).
+
+```bash
+curl https://lizard.build/api/projects/Vq3kT9xP2mLw8RbN4cYzA -H "X-API-Key: $LIZARD_API_KEY"
+```
+
+**Errors:** `404` `"Project not found"`.
+
+### Update a project
+
+`PATCH /api/projects/:id`
+
+| Field | Type | Required | Meaning |
+|---|---|---|---|
+| `name` | string | no | New name. |
+| `workspaceId` | string | no | Move the project to another workspace you belong to. |
+| `avatarUrl` | string | no | Project picture. |
+
+Owner only. Returns the updated project. **Errors:** `403` `"Only project owners can update the project"`.
+
+### Delete a project
+
+`DELETE /api/projects/:id`
+
+Moves the project and its services to the trash for 3 days, then deletes it for good. Returns `{ "ok": true }`. While it is in the trash, changes to it answer `409` `"Project is being deleted"`.
+
+```bash
+curl -X DELETE https://lizard.build/api/projects/Vq3kT9xP2mLw8RbN4cYzA -H "X-API-Key: $LIZARD_API_KEY"
+```
+
+**Errors:** `403` `"Only project owners can delete the project"`.
+
+### List projects in the trash
+
+`GET /api/projects/trash`
+
+```json
+[{ "id": "Vq3kT9xP2mLw8RbN4cYzA", "name": "shop", "deletedAt": 1766700000000, "trashExpiresAt": 1766959200000 }]
+```
+
+### Restore a project
+
+`POST /api/projects/:id/restore`
+
+Takes the project out of the trash and redeploys its apps. Returns `{ "ok": true }`. **Errors:** `404` `"Not found in trash"`.
+
+### Delete a project for good
+
+`DELETE /api/projects/:id/trash`
+
+Deletes a project that is in the trash now, without waiting. Returns `{ "ok": true }`.
+
+### List project members
+
+`GET /api/projects/:id/members`
+
+Returns `[{ id, userId, role, createdAt, username, avatarUrl }]`. Not open to scoped keys.
+
+### Add a project member
+
+`POST /api/projects/:id/members`
+
+| Field | Type | Required | Meaning |
+|---|---|---|---|
+| `githubUsername` | string | yes | The person's GitHub login. |
+
+Owner only. `201` with the member (`"role": "member"`). **Errors:** `403` `"Only project owners can invite members"`; `404` `GitHub user "<name>" not found`; `409` `"User is already a member of this project"`.
+
+### Remove a project member
+
+`DELETE /api/projects/:id/members/:memberId`
+
+Returns `{ "ok": true }`. **Errors:** `400` `"Cannot remove the project owner"`; `403` `"Only project owners can remove other members"`; `404` `"Member not found"`.
+
+### List a project's services
+
+`GET /api/projects/:projectId/services`
+
+Apps and addons of the project in one call.
+
+```bash
+curl https://lizard.build/api/projects/Vq3kT9xP2mLw8RbN4cYzA/services -H "X-API-Key: $LIZARD_API_KEY"
+```
+
+```json
+{
+  "apps": [{ "id": "a8Rt3KpQ1xZc5LmW7nVbE", "name": "web", "status": "running", "deployStatus": "idle", "region": "us-east-1" }],
+  "addons": [{ "id": "d2Wq9LpX4mZc8RtB1nKsF", "type": "postgres", "name": "postgres", "status": "running" }]
+}
+```
+
+The items have the same fields as [List apps](#list-apps) and [List addons](#list-addons).
+
+### Apply a project config
+
+`POST /api/projects/:id/config:apply`
+
+Changes settings of existing apps, addons and secrets in one request. This is how you change a port, CPU and memory, replicas, build or start commands, and secrets. Only the fields you send change. Create new apps with [Create an app](#create-an-app) first: `config:apply` does not create them.
+
+| Field | Type | Required | Meaning |
+|---|---|---|---|
+| `revision` | integer | no | The project's `configRevision` you read. If it has moved since, the call is refused with `409`. You can send it as an `If-Match` header instead. |
+| `services` | array | no | App changes, see below. |
+| `addons` | array | no | Addon changes, see below. |
+| `secrets` | object | no | `{ "shared": { "KEY": "value" \| null }, "services": { "<app name>": { "KEY": "value" \| null } } }`. `null` deletes a key. Shared secrets reach every app in the project; app secrets win over shared ones. |
+
+Each `services[]` entry is matched by `id`, or by `name` when there is no `id`. To rename an app, send its `id` and the new `name`.
+
+| Field | Type | Meaning |
+|---|---|---|
+| `id` | string | The app to change. |
+| `name` | string | 1–50 characters. |
+| `containerPort` | integer | 0–65535. The port your app listens on. `0` = a worker with no HTTP port. |
+| `cpuLimit` | string | For example `"2000m"` (2 vCPU). |
+| `memoryLimit` | string | For example `"2Gi"` or `"512Mi"`. |
+| `desiredReplicas` | integer | Replica count, up to your plan's limit. |
+| `branch` | string | Git branch to build. |
+| `buildCommand` | string | Command that builds the app. |
+| `startCommand` | string | Command that starts the app. |
+| `preDeployCommand` | string | Command that runs before each new version starts (for example migrations). |
+| `dockerfilePath` | string | Path of a Dockerfile to build with. |
+| `rootDirectory` | string | Folder of the repository to build. |
+| `watchPatterns` | string[] | Only pushes that touch these paths start a build. |
+| `autoDeploy` | boolean | Build on every push to `branch`. |
+| `repoUrl` | string | Repository to build from. |
+
+Each `addons[]` entry:
+
+| Field | Type | Meaning |
+|---|---|---|
+| `id` | string | The addon to change. |
+| `name` | string | New display name. |
+| `limits` | object | `{ "vcpu": 2, "memoryMb": 2048 }`. |
+| `storageSize` | string | Disk size, grow only, for example `"4Gi"`. |
+
+```bash
+curl -X POST https://lizard.build/api/projects/Vq3kT9xP2mLw8RbN4cYzA/config:apply \
+  -H "X-API-Key: $LIZARD_API_KEY" -H "Content-Type: application/json" \
+  -d '{
+    "services": [{ "id": "a8Rt3KpQ1xZc5LmW7nVbE", "containerPort": 8080, "cpuLimit": "2000m", "memoryLimit": "2Gi" }],
+    "secrets": { "services": { "web": { "LOG_LEVEL": "debug", "OLD_FLAG": null } } }
+  }'
+```
+
+```json
+{
+  "ok": true,
+  "revision": 13,
+  "services": [{ "id": "a8Rt3KpQ1xZc5LmW7nVbE", "name": "web", "containerPort": 8080, "cpuLimit": "2000m", "memoryLimit": "2Gi", "deployStatus": "restarting" }],
+  "addons": [],
+  "sideEffectFailures": []
+}
+```
+
+What happens after the save:
+
+- `repoUrl`, `branch`, `buildCommand`, `dockerfilePath` or `rootDirectory` redeploy the app.
+- `cpuLimit` or `memoryLimit` restart a running app with the new limits.
+- `containerPort`, `startCommand`, `preDeployCommand` and `desiredReplicas` are saved and take effect on the next deploy. Call [Redeploy an app](#redeploy-an-app) to apply them now, or use [Scale an app](#scale-an-app) for replicas.
+- Secrets reach running apps without a rebuild, except keys that start with `NEXT_PUBLIC_` or `VITE_`, which are built into the app and so redeploy it.
+
+`sideEffectFailures` lists `{ op, error }` for steps that failed after the save.
+
+**Errors:**
+- `409` `{ "error": "config revision mismatch", "currentRevision": 14, "expectedRevision": 13 }`. Read the project again and retry.
+- `400` `Service not found: "<name>". Use POST /api/projects/<id>/apps to create it.`
+- `400` `Addon not found: ...`; `400` `Unknown services in secrets: ...`.
+- `409` `name "<name>" is already in use in this project`; `409` `Database "<name>" is paused: resume it before changing its size.`
+- `400` when the replica count is over your plan's limit.
+- `502` `"Variables saved, but the runtime update failed. Retry Apply Changes."`. The change is saved.
+- `402` and `429`: see the [overview](/rest-api#payment-required).
+
+### Pause or resume a project
+
+`POST /api/projects/:id/pause` · `POST /api/projects/:id/resume` · `GET /api/projects/:id/pause-state`
+
+Pauses (or resumes) every app and database in the project, and its sandboxes when the credential may reach them. Returns `{ done, skipped }` as for a [workspace](#pause-or-resume-a-workspace). A paused app keeps its domain and data and costs nothing for compute. **Errors:** `403` `"Forbidden"`; resume can answer `402` or `429`.
+
+## Apps
+
+An app has two status fields:
+
+- `status` is what runs now: `none`, `running`, `crashed`, `stopped` or `paused`.
+- `deployStatus` is the operation in progress: `idle`, `building`, `deploying`, `restarting`, `failed` or `deleting`.
+
+### List apps
+
+`GET /api/projects/:projectId/apps`
+
+```bash
+curl https://lizard.build/api/projects/Vq3kT9xP2mLw8RbN4cYzA/apps -H "X-API-Key: $LIZARD_API_KEY"
+```
+
+```json
+[
+  {
+    "id": "a8Rt3KpQ1xZc5LmW7nVbE",
+    "name": "web",
+    "projectId": "Vq3kT9xP2mLw8RbN4cYzA",
+    "sourceType": "github",
+    "repoUrl": "https://github.com/acme/web",
+    "branch": "main",
+    "status": "running",
+    "deployStatus": "idle",
+    "generatedDomain": "web-3kq9.onlizard.com",
+    "domain": null,
+    "privateHost": "web",
+    "containerPort": 3000,
+    "cpuLimit": "4000m",
+    "memoryLimit": "4Gi",
+    "desiredReplicas": 1,
+    "runningReplicas": 1,
+    "region": "us-east-1",
+    "lastCommitSha": "9f2c1e7",
+    "currentBuildId": "b5Nq2WpL8xZc3RtV6kMsA",
+    "canRedeploy": true,
+    "volume": null,
+    "createdAt": 1765000000000,
+    "updatedAt": 1766700000000
+  }
+]
+```
+
+`envVars` is a JSON string of variables set at create; read secrets with [Get app secrets](#get-app-secrets) instead. `sourceType` is `github`, `upload`, `lizard` or empty for an app with no source yet. **Errors:** `404` `"Project not found"`.
+
+### Create an app
+
+`POST /api/projects/:projectId/apps`
+
+Creates an app from a GitHub repository and starts its first build. Without `repoUrl` it creates an empty app that you deploy later with an [upload](#create-or-update-an-app-from-an-upload).
+
+| Field | Type | Required | Meaning |
+|---|---|---|---|
+| `name` | string | yes | 1–100 characters, unique in the project. |
+| `repoUrl` | string | no | `https://github.com/<owner>/<repo>`. Your GitHub sign-in must reach the repository. |
+| `branch` | string | no | Default `main`. |
+| `context` | string | no | Folder of the repository to build. Default the root. |
+| `containerPort` | integer | no | 0–65535, default `3000`. `0` = a worker with no HTTP port. |
+| `envVars` | object | no | `{ "KEY": "value" }`. |
+| `cpuLimit` | string | no | Default `"4000m"`. |
+| `memoryLimit` | string | no | Default `"4Gi"`. |
+| `buildCommand` | string | no | Overrides the detected build command. |
+| `startCommand` | string | no | Overrides the detected start command. |
+| `preDeployCommand` | string | no | Runs before each new version starts. |
+| `dockerfilePath` | string | no | Build with this Dockerfile. |
+| `region` | string | no | Default `us-east-1`. |
+| `skipInitialDeploy` | boolean | no | Create the app without building it. |
+
+```bash
+curl -X POST https://lizard.build/api/projects/Vq3kT9xP2mLw8RbN4cYzA/apps \
+  -H "X-API-Key: $LIZARD_API_KEY" -H "Content-Type: application/json" \
+  -d '{"name": "web", "repoUrl": "https://github.com/acme/web", "branch": "main", "containerPort": 3000}'
+```
+
+```json
+{
+  "id": "a8Rt3KpQ1xZc5LmW7nVbE",
+  "name": "web",
+  "sourceType": "github",
+  "status": "none",
+  "deployStatus": "building",
+  "region": "us-east-1",
+  "buildId": "b5Nq2WpL8xZc3RtV6kMsA"
+}
+```
+
+`201`. Follow the build with [Stream build logs](#stream-build-logs) using `buildId`. If an app with this name already exists in the project, it is redeployed instead and the answer is `200` with a `buildId`.
+
+**Errors:** `404` `"Repository not found, or you do not have access to it"`; `409` `name "<name>" is already in use in this project` (taken by an addon); `400` CPU, memory or disk limit reached; `400` unknown region; `402`; `429`.
+
+### Create an app from a GitHub URL
+
+`POST /api/projects/:projectId/apps/from-url`
+
+Like [Create an app](#create-an-app), but the name is taken from the repository.
+
+| Field | Type | Required | Meaning |
+|---|---|---|---|
+| `githubUrl` | string | yes | `https://github.com/<owner>/<repo>`. |
+| `branch` | string | no | Git branch. |
+| `containerPort` | integer | no | Port the app listens on. |
+| `envVars` | object | no | `{ "KEY": "value" }`. |
+| `region` | string | no | Default `us-east-1`. |
+
+### Create or update an app from an upload
+
+`POST /api/projects/:projectId/apps/upload`
+
+Builds and deploys a folder you send as a gzipped tarball, the way `lizard up` does. The body is the raw `.tar.gz` with `Content-Type: application/octet-stream`, at most 150 MB.
+
+| Query | Type | Required | Meaning |
+|---|---|---|---|
+| `name` | string | one of `name`, `appId` | Creates the app, or updates the app with this name. |
+| `appId` | string | one of `name`, `appId` | Updates this app. |
+| `port` | integer | no | 0–65535. Port the app listens on. |
+| `env` | string | no | JSON object of variables, URL-encoded. |
+| `buildCommand` | string | no | Build command. |
+| `startCommand` | string | no | Start command. |
+| `preDeployCommand` | string | no | Runs before each new version starts. |
+| `region` | string | no | Region for a new app. |
+
+```bash
+tar --exclude=node_modules --exclude=.git -czf app.tar.gz .
+curl -X POST "https://lizard.build/api/projects/Vq3kT9xP2mLw8RbN4cYzA/apps/upload?name=web&port=3000&region=us-east-1" \
+  -H "X-API-Key: $LIZARD_API_KEY" -H "Content-Type: application/octet-stream" \
+  --data-binary @app.tar.gz
+```
+
+```json
+{ "id": "a8Rt3KpQ1xZc5LmW7nVbE", "name": "web", "sourceType": "upload", "deployStatus": "building", "buildId": "b5Nq2WpL8xZc3RtV6kMsA" }
+```
+
+`201`. **Errors:** `400` `"name query param required"`; `400` `"Empty tarball"`; `400` `"port must be an integer from 0 to 65535"`; `413` over 150 MB; `402`; `429`.
+
+### Get an app
+
+`GET /api/apps/:id`
+
+Returns the app (fields as in [List apps](#list-apps)) plus `builds`, its recent builds, each with `isCurrent`.
+
+```bash
+curl https://lizard.build/api/apps/a8Rt3KpQ1xZc5LmW7nVbE -H "X-API-Key: $LIZARD_API_KEY"
+```
+
+**Errors:** `404` `"App not found"`.
+
+### Update an app
+
+There is no update endpoint for an app. `PATCH /api/apps/:id` answers `410` `"This endpoint has been removed. Use POST /api/projects/:projectId/config:apply instead."`. Use [Apply a project config](#apply-a-project-config).
+
+### Delete an app
+
+`DELETE /api/apps/:id`
+
+Returns `{ "ok": true }`. An uploaded app goes to the trash for 3 days. An app built from GitHub is deleted at once.
+
+```bash
+curl -X DELETE https://lizard.build/api/apps/a8Rt3KpQ1xZc5LmW7nVbE -H "X-API-Key: $LIZARD_API_KEY"
+```
+
+**Errors:** `404` `"App not found"`.
+
+### List apps in the trash
+
+`GET /api/projects/:projectId/trash/apps`
+
+Deleted uploaded apps that can still be restored.
+
+### Restore an app
+
+`POST /api/apps/:id/restore`
+
+Returns `{ "ok": true, "message": "Restore triggered" }` and redeploys the app. **Errors:** `400` `"App is not in trash"`; `400` `"Only CLI-deployed apps can be restored"`.
+
+### Delete an app for good
+
+`DELETE /api/apps/:id/purge`
+
+Deletes an app in the trash now. Returns `{ "ok": true }`. **Errors:** `400` `"App is not in trash"`.
+
+### Redeploy an app
+
+`POST /api/apps/:id/redeploy`
+
+Builds and deploys the app again from its source.
+
+| Field | Type | Required | Meaning |
+|---|---|---|---|
+| `commitSha` | string | no | Build this commit instead of the branch head. |
+
+```bash
+curl -X POST https://lizard.build/api/apps/a8Rt3KpQ1xZc5LmW7nVbE/redeploy \
+  -H "X-API-Key: $LIZARD_API_KEY" -H "Content-Type: application/json" -d '{}'
+```
+
+```json
+{ "id": "b7Kp3WqL9xZc2RtV5nMsB", "appId": "a8Rt3KpQ1xZc5LmW7nVbE", "commitSha": "9f2c1e7", "status": "pending", "trigger": "api", "createdAt": 1766700000000, "updatedAt": 1766700000000 }
+```
+
+The answer is the new build. **Errors:** `400` `"No prior build to redeploy"`; `409` `"The app is paused: resume it first"`; `402`; `429`.
+
+### Restart an app
+
+`POST /api/apps/:id/restart`
+
+Restarts the running version without building. Returns `{ "ok": true, "message": "Restart triggered" }`.
+
+```bash
+curl -X POST https://lizard.build/api/apps/a8Rt3KpQ1xZc5LmW7nVbE/restart -H "X-API-Key: $LIZARD_API_KEY"
+```
+
+**Errors:** `409` when the app is paused; `500` `"Restart failed"`.
+
+### Scale an app
+
+`POST /api/apps/:id/scale` (also `PATCH`)
+
+| Field | Type | Required | Meaning |
+|---|---|---|---|
+| `replicas` | integer | yes | 1–10, up to your plan's limit. |
+
+```bash
+curl -X POST https://lizard.build/api/apps/a8Rt3KpQ1xZc5LmW7nVbE/scale \
+  -H "X-API-Key: $LIZARD_API_KEY" -H "Content-Type: application/json" -d '{"replicas": 3}'
+```
+
+```json
+{ "ok": true, "desiredReplicas": 3 }
+```
+
+To change CPU or memory, use [config:apply](#apply-a-project-config). **Errors:** `400` `"replicas must be an integer between 1 and 10"`; `400` `"Your plan allows up to <n> replicas."`; `400` `"Not enough resources: ..."`.
+
+### Pause or resume an app
+
+`POST /api/apps/:id/pause` · `POST /api/apps/:id/resume`
+
+Pause stops the app and keeps its domain, variables and volume. Resume starts it again.
+
+```bash
+curl -X POST https://lizard.build/api/apps/a8Rt3KpQ1xZc5LmW7nVbE/pause -H "X-API-Key: $LIZARD_API_KEY"
+```
+
+```json
+{ "ok": true, "status": "paused" }
+```
+
+Resume answers `{ "ok": true, "status": "running" }`. **Errors:** `409` `"The app is already paused"`; `409` `"Only a deployed app can be paused"`; `400` `"Pause is only available for apps on the current runtime; redeploy the app first"`; resume: `409` `"The app is not paused, or is busy"`, `402`, `429`.
+
+### Get or set sleep
+
+`GET /api/apps/:id/sleep` · `PUT /api/apps/:id/sleep`
+
+Sleep stops an app after it has had no traffic for a while and starts it again on the next request.
+
+| Field | Type | Required | Meaning |
+|---|---|---|---|
+| `enabled` | boolean | yes | Turn sleep on or off. |
+| `idleMinutes` | integer | no | 5–1440. Default 10. |
+| `protocol` | `http` \| `tcp` | no | What counts as traffic. |
+
+```bash
+curl -X PUT https://lizard.build/api/apps/a8Rt3KpQ1xZc5LmW7nVbE/sleep \
+  -H "X-API-Key: $LIZARD_API_KEY" -H "Content-Type: application/json" \
+  -d '{"enabled": true, "idleMinutes": 15}'
+```
+
+```json
+{ "enabled": true, "idleMinutes": 15, "protocol": "http", "lastSleptAt": null, "lastWokeAt": null, "lastError": null, "sleeps": 0, "wakes": 0 }
+```
+
+**Errors (`400`):** `"Sleep is only available for apps on the current runtime; redeploy the app first"`; `"Sleep needs an app with a port..."`; `"Sleep is only available for single-replica apps"`.
+
+### Get pod status
+
+`GET /api/apps/:id/pod-status`
+
+The app's running instances, for checking why a deploy is not up.
+
+```json
+{ "pods": [{ "name": "web-7d9f8-x2kq", "phase": "Running", "ready": true, "restarts": 0, "reason": null, "startedAt": 1766700000000 }] }
+```
+
+A crashed instance also has `message` and `exitCode`.
+
+### List deploy events
+
+`GET /api/apps/:id/deploy-events`
+
+| Query | Type | Required | Meaning |
+|---|---|---|---|
+| `buildId` | string | no | Only this build. |
+
+What happened to each deploy: crashes, restarts, exit codes and the last log lines. An event's `source` says what caused it (`crash`, `rescheduled`, `dashboard`, `cli`, `env-update`, ...); its `status` is `restarting` while the outcome is pending, `running` once it recovered and `crashed` when it did not.
+
+```json
+[
+  {
+    "buildId": "b5Nq2WpL8xZc3RtV6kMsA",
+    "trigger": "api",
+    "status": "done",
+    "commitSha": "9f2c1e7",
+    "createdAt": 1766700000000,
+    "events": [
+      { "id": "e1Lp4WqZ8xMc2RtB6nVsK", "source": "crash", "status": "crashed", "exitInfo": "exit code 1", "logsTail": "Error: listen EADDRINUSE", "buildId": "b5Nq2WpL8xZc3RtV6kMsA", "logsStatus": "captured", "crashedAt": 1766700300000, "nextRetryAt": null }
+    ]
+  }
+]
+```
+
+## Builds
+
+A build's `status` is `pending`, `building`, `deploying`, `done`, `failed` or `cancelled`.
+
+### List builds
+
+`GET /api/apps/:id/builds`
+
+| Query | Type | Required | Meaning |
+|---|---|---|---|
+| `limit` | integer | no | How many, newest first. |
+
+```json
+[{ "id": "b5Nq2WpL8xZc3RtV6kMsA", "appId": "a8Rt3KpQ1xZc5LmW7nVbE", "commitSha": "9f2c1e7", "status": "done", "trigger": "cli", "logSnippet": "==> Building...", "createdAt": 1766700000000, "updatedAt": 1766700090000 }]
+```
+
+`logSnippet` holds at most 2,000 characters of the log.
+
+### Get a build
+
+`GET /api/builds/:id`
+
+```json
+{ "id": "b5Nq2WpL8xZc3RtV6kMsA", "status": "building", "appId": "a8Rt3KpQ1xZc5LmW7nVbE" }
+```
+
+Poll this, or stream the logs, until `status` is `done`, `failed` or `cancelled`.
+
+### Stream build logs
+
+`GET /api/builds/:id/logs`
+
+Server-Sent Events. Sends the log so far, then new output every 2 seconds until the build ends.
+
+- Each `data:` line is a JSON string with the next piece of log text. Parse it with `JSON.parse` and print it as it is.
+- `: ping` comments arrive every 15 seconds while nothing new is written.
+- At the end the server sends a line `--- Build <result> ---`, then one of two events and closes the stream:
+  - `event: done` when the build is deployed;
+  - `event: error`, whose data is `"failed"`, `"deploy failed"` or `"superseded by new deploy"`.
+
+```bash
+curl -N https://lizard.build/api/builds/b5Nq2WpL8xZc3RtV6kMsA/logs -H "X-API-Key: $LIZARD_API_KEY"
+```
+
+```
+data: "==> Cloning acme/web@main\n"
+
+data: "==> Installing dependencies\n"
+
+: ping
+
+data: "\n--- Build succeeded ---"
+
+event: done
+data: ""
+```
+
+### Read build log pages
+
+`GET /api/builds/:id/log-chunk`
+
+| Query | Type | Required | Meaning |
+|---|---|---|---|
+| `before` | integer | no | Read the text that ends at this offset. Default: the end of the log. |
+| `size` | integer | no | How many characters to read. |
+
+```json
+{ "text": "...", "start": 81920, "end": 147456, "total": 147456, "hasMore": true }
+```
+
+Pass `start` as `before` to read the previous page. Use this for long logs instead of the stream.
+
+## Runtime logs
+
+Runtime logs are what your apps and addons print. Each entry is `{ id, service, level, message, ts, replica? }`. `ts` is in milliseconds. `level` is `info`, `warn`, `error` or `debug`, guessed from the words in the line.
+
+### Read project logs
+
+`GET /api/projects/:id/logs`
+
+| Query | Type | Required | Meaning |
+|---|---|---|---|
+| `since` | integer | no | From this time (ms). |
+| `until` | integer | no | Up to this time (ms). |
+| `service` | string | no | Only this service **name**. |
+| `level` | string | no | Only this level. |
+| `limit` | integer | no | Up to 1000, default 200. |
+
+```bash
+curl "https://lizard.build/api/projects/Vq3kT9xP2mLw8RbN4cYzA/logs?service=web&limit=100" -H "X-API-Key: $LIZARD_API_KEY"
+```
+
+```json
+[{ "id": "1766700000000-0", "service": "web", "level": "info", "message": "Listening on :3000", "ts": 1766700000000 }]
+```
+
+Oldest first. **Errors:** `404` `"Not found"`.
+
+### Stream project logs
+
+`GET /api/projects/:id/logs/stream`
+
+Server-Sent Events for every service in the project. Sends the last 200 entries, then new ones as they come. Each event has an `id:` line and a `data:` line with one entry as JSON. To resume after a drop, reconnect with the last id you saw in the `Last-Event-ID` header.
+
+```bash
+curl -N https://lizard.build/api/projects/Vq3kT9xP2mLw8RbN4cYzA/logs/stream -H "X-API-Key: $LIZARD_API_KEY"
+```
+
+```
+id: 1766700000000-0
+data: {"service":"web","level":"info","message":"Listening on :3000","ts":1766700000000}
+
+: keepalive
+```
+
+### List services with logs
+
+`GET /api/projects/:id/logs/services`
+
+Returns the sorted service names that have logs, for use as `service` above.
+
+### Stream app logs
+
+`GET /api/apps/:id/logs`
+
+| Query | Type | Required | Meaning |
+|---|---|---|---|
+| `limit` | integer | no | Entries of history to send first, up to 2000. |
+| `since` | integer | no | Only entries after this time (ms). |
+
+Server-Sent Events for one app, the same framing as the project stream (`id:`, `data:` and `: keepalive`). Entries from history carry `service`; live ones may not.
+
+```bash
+curl -N "https://lizard.build/api/apps/a8Rt3KpQ1xZc5LmW7nVbE/logs?limit=100" -H "X-API-Key: $LIZARD_API_KEY"
+```
+
+### Read app log history
+
+`GET /api/apps/:id/logs/history`
+
+| Query | Type | Required | Meaning |
+|---|---|---|---|
+| `limit` | integer | no | Up to 2000, default 200. |
+| `before` | string | no | An entry id: return entries older than it. |
+
+```json
+{ "entries": [{ "id": "1766700000000-0", "service": "web", "level": "info", "message": "Listening on :3000", "ts": 1766700000000 }], "oldest": "1766700000000-0" }
+```
+
+Pass `oldest` as `before` to page back. **Errors:** `503` `"Logs not available"`.
+
+### Stream addon logs
+
+`GET /api/projects/:id/addons/:addonId/logs`
+
+Server-Sent Events for a database. Each `data:` line is `{ "service", "level", "message", "ts" }`, with a keep-alive comment every 15 seconds.
+
+## Metrics
+
+### Get app metrics
+
+`GET /api/apps/:id/metrics`
+
+| Query | Type | Required | Meaning |
+|---|---|---|---|
+| `range` | string | no | `1h` (default), `6h`, `24h`, `7d`, `14d`, `30d` or `90d`. |
+
+```bash
+curl "https://lizard.build/api/apps/a8Rt3KpQ1xZc5LmW7nVbE/metrics?range=6h" -H "X-API-Key: $LIZARD_API_KEY"
+```
+
+```json
+{
+  "timestamps": [1766696400, 1766696460],
+  "series": [
+    { "metric": "cpu", "values": [0.12, 0.15] },
+    { "metric": "memory", "values": [182452224, 183500800] }
+  ],
+  "latest": { "cpu": 0.14, "memUsedMb": 175, "memTotalMb": 4096, "sampledAt": 1766700000000 },
+  "limits": { "cpuMillis": 4000, "memoryMi": 4096 }
+}
+```
+
+`timestamps` are Unix **seconds**; each series has one value per timestamp. Metrics: `cpu` (vCPUs in use), `memory` (bytes), `network_rx`, `network_tx`, `disk_read`, `disk_write`, `disk_used`, `disk_total`. A series with `"available": false` has no data for this app.
+
+### Get addon metrics
+
+`GET /api/projects/:id/addons/:addonId/metrics`
+
+Same query and shape as app metrics, for a database.
+
+### Get project metrics
+
+`GET /api/projects/:id/metrics`
+
+| Query | Type | Required | Meaning |
+|---|---|---|---|
+| `range` | string | no | As above. |
+| `live` | `true` | no | Include the latest live values. |
+
+```json
+{
+  "services": [
+    { "id": "a8Rt3KpQ1xZc5LmW7nVbE", "label": "web", "type": "app", "deleted": false, "timestamps": [1766696400], "series": [{ "metric": "cpu", "values": [0.12] }], "latest": null, "limits": { "cpuMillis": 4000, "memoryMi": 4096 } }
+  ]
+}
+```
+
+`type` is `app`, `addon` or `sandbox`.
+
+## Secrets and variables
+
+Secrets are environment variables. Project secrets reach every app in the project; app secrets apply to one app and win over project secrets with the same key. Values can reference other services, for example `${{postgres.DATABASE_URL}}`; the reference is resolved when the app deploys.
+
+Changing secrets restarts the affected running apps with the new values, without a rebuild. Keys that start with `NEXT_PUBLIC_` or `VITE_` are built into the app at build time: [config:apply](#apply-a-project-config) redeploys a running app when one of them changes, the `PUT` endpoints below do not. The CLI sets secrets through the `secrets` field of `config:apply`, which also changes project and app secrets in one call.
+
+### Get project secrets
+
+`GET /api/projects/:id/secrets`
+
+```bash
+curl https://lizard.build/api/projects/Vq3kT9xP2mLw8RbN4cYzA/secrets -H "X-API-Key: $LIZARD_API_KEY"
+```
+
+```json
+[{ "key": "STRIPE_KEY", "value": "sk_live_..." }, { "key": "DATABASE_URL", "value": "${{postgres.DATABASE_URL}}" }]
+```
+
+**Errors:** `403` `"Forbidden"`.
+
+### Set project secrets
+
+`PUT /api/projects/:id/secrets`
+
+The body is an object of keys. A string sets the key, `null` deletes it; keys you leave out are kept.
+
+```bash
+curl -X PUT https://lizard.build/api/projects/Vq3kT9xP2mLw8RbN4cYzA/secrets \
+  -H "X-API-Key: $LIZARD_API_KEY" -H "Content-Type: application/json" \
+  -d '{"STRIPE_KEY": "sk_live_...", "OLD_KEY": null}'
+```
+
+```json
+{ "ok": true }
+```
+
+**Errors:** `400` `"Body must be a JSON object"`.
+
+### Get app secrets
+
+`GET /api/apps/:id/secrets`
+
+Returns the app's own secrets as `[{ key, value }]`.
+
+### Set app secrets
+
+`PUT /api/apps/:id/secrets`
+
+Same body as [Set project secrets](#set-project-secrets). Returns `{ "ok": true }`.
+
+### List variable references
+
+`GET /api/projects/:projectId/variables:refs` · `GET /api/apps/:id/variables:refs`
+
+Lists the references a value can use: values of the project's services and the values each addon provides. `available` is `false` while the addon is not running.
+
+```json
+[
+  { "template": "${{web.LIZARD_PUBLIC_DOMAIN}}", "source": "service:web", "description": "Public hostname after domain generate, empty until set" },
+  { "template": "${{postgres.DATABASE_URL}}", "source": "addon:postgres", "description": "PostgreSQL connection string", "available": true }
+]
+```
+
+Platform values: `LIZARD_PUBLIC_DOMAIN`, `LIZARD_PRIVATE_DOMAIN`, `LIZARD_SERVICE_NAME`, `LIZARD_PROJECT_ID`, `PORT`. Addon values include `DATABASE_URL`, `DATABASE_PRIVATE_URL`, `PGHOST` and the other `PG*` keys, `REDIS_URL`, `MYSQL_URL`, `MONGO_URL`, `S3_ENDPOINT`, `S3_DEFAULT_BUCKET`, `S3_ACCESS_KEY_ID`, `S3_SECRET_ACCESS_KEY` and `S3_REGION`. A reference to a value that does not exist resolves to an empty string.
+
+### Get project variables
+
+`GET /api/projects/:id/env`
+
+Returns `{ "envVars": { "KEY": "value" } }`, the variables stored on the project itself (separate from secrets).
+
+## Domains
+
+Every app with a port gets a generated domain on `onlizard.com`. You can attach your own domains as well.
+
+### List domains
+
+`GET /api/apps/:id/domains`
+
+```json
+{
+  "domain": "shop.example.com",
+  "domains": ["shop.example.com"],
+  "generatedDomain": "web-3kq9.onlizard.com",
+  "cnameTarget": "us.cname.onlizard.com",
+  "dnsOk": { "shop.example.com": true },
+  "pending": [{ "hostname": "www.example.com", "apex": "example.com", "txtRecord": "_lizard-verify.example.com", "txtValue": "lizard-verify=8f3k...", "cnameTarget": "us.cname.onlizard.com", "createdAt": 1766700000000 }]
+}
+```
+
+### Add a domain
+
+`POST /api/apps/:id/domains`
+
+| Field | Type | Required | Meaning |
+|---|---|---|---|
+| `hostname` | string | one of `hostname`, `generate` | Your domain, for example `shop.example.com`. |
+| `generate` | `true` | one of `hostname`, `generate` | Give the app a generated `onlizard.com` domain. |
+| `force` | boolean | no | Move a domain that another app holds, after you published the TXT record that proves it is yours. |
+
+```bash
+curl -X POST https://lizard.build/api/apps/a8Rt3KpQ1xZc5LmW7nVbE/domains \
+  -H "X-API-Key: $LIZARD_API_KEY" -H "Content-Type: application/json" \
+  -d '{"hostname": "shop.example.com"}'
+```
+
+```json
+{
+  "ok": true,
+  "hostname": "shop.example.com",
+  "verified": false,
+  "apex": "example.com",
+  "txtRecord": "_lizard-verify.example.com",
+  "txtValue": "lizard-verify=8f3k...",
+  "cnameTarget": "us.cname.onlizard.com"
+}
+```
+
+To finish, create a TXT record named `txtRecord` with the value `txtValue`, and a CNAME from `hostname` to `cnameTarget`, then call [Verify a domain](#verify-a-domain). When you already verified the apex domain, the answer has `"verified": true, "autoVerified": true` and the domain is attached at once. `cnameTarget` is `us.cname.onlizard.com` for `us-east-1` and `eu.cname.onlizard.com` for `eu-west-lim-a`.
+
+With `generate`, the answer is `{ "ok": true, "hostname": "web-3kq9.onlizard.com", "generated": true }`, or `"generated": false` when the app already had one.
+
+**Errors:** `400` `"Body must include {generate:true} or {hostname}"`; `400` `"Cannot add .onlizard.com domains as custom domains"`; `400` `"Wildcard domains are not supported. ..."`; `400` `"<value>" is not a domain name. ...`; `400` `"App already has a custom domain..."` (for `generate`); `409` `"This domain is in use by another app. To move it, publish the TXT record _lizard-verify.<apex> = <value> and retry with force:true."`; `409` `"This domain is already being verified by another app"` (with `canReclaim`).
+
+### Verify a domain
+
+`POST /api/apps/:id/domains/verify`
+
+| Field | Type | Required | Meaning |
+|---|---|---|---|
+| `hostname` | string | yes | The domain you added. |
+
+```json
+{ "ok": true, "verified": true, "hostname": "shop.example.com" }
+```
+
+When the TXT record is not found yet: `{ "ok": false, "verified": false, "message": "..." }`. DNS changes can take a few minutes to show. A certificate is issued once the domain is verified and its CNAME points to Lizard. **Errors:** `404` `"No pending verification for this hostname. Call POST /domains first."`.
+
+### Remove a domain
+
+`DELETE /api/apps/:id/domains/:hostname`
+
+```bash
+curl -X DELETE https://lizard.build/api/apps/a8Rt3KpQ1xZc5LmW7nVbE/domains/shop.example.com -H "X-API-Key: $LIZARD_API_KEY"
+```
+
+Returns `{ "ok": true }`. **Errors:** `404` `"Hostname not attached to app"`.
+
+## Addons
+
+Addons are managed databases and object storage in a project. Most addon endpoints answer `403` `"Forbidden"` when you cannot reach the project.
+
+### List addon types
+
+`GET /api/addon-types`
+
+```json
+{ "types": ["postgres", "redis", "s3"], "versions": {} }
+```
+
+### List addons
+
+`GET /api/projects/:id/addons`
+
+```bash
+curl https://lizard.build/api/projects/Vq3kT9xP2mLw8RbN4cYzA/addons -H "X-API-Key: $LIZARD_API_KEY"
+```
+
+```json
+[
+  {
+    "id": "d2Wq9LpX4mZc8RtB1nKsF",
+    "type": "postgres",
+    "name": "postgres",
+    "instanceName": "postgres",
+    "hostname": "amber-river-7k2.onlizard.com",
+    "config": { "version": "18" },
+    "status": "running",
+    "statusDetail": null,
+    "connection": {
+      "username": "postgres",
+      "password": "Xr8...",
+      "database": "postgres",
+      "url": "postgresql://postgres:Xr8...@amber-river-7k2.onlizard.com:31432/postgres"
+    },
+    "volume": { "id": "v4Kq8WpL2xZc9RtB3nMsG", "name": "postgres-data", "sizeMb": 1024, "status": "attached", "usedBytes": 52428800 },
+    "region": "us-east-1",
+    "restartCount": 0,
+    "createdAt": 1765000000000
+  }
+]
+```
+
+`connection` holds the credentials: for Redis `{ password, url }` with `redis://default:...`; for S3 `{ endpoint, accessKeyId, secretKey, region }`. Apps in the same project should use references such as `${{postgres.DATABASE_URL}}` instead of copying these values.
+
+### Create an addon
+
+`POST /api/projects/:id/addons`
+
+| Field | Type | Required | Meaning |
+|---|---|---|---|
+| `type` | string | yes | `postgres`, `redis` or `s3`. |
+| `name` | string | no | 1–50 characters, unique in the project. Default: the type. |
+| `instanceName` | string | no | 1–40 characters, a letter first, then letters, digits and `-`. |
+| `region` | string | no | Default `us-east-1`. |
+| `config.version` | string | no | Postgres default `18`, Redis default `8`. A major version is enough. |
+| `config.storageSize` | string | no | Disk, up to `16Gi`. Default 1 GB for Postgres, 512 MB for Redis, 16 GB for S3. |
+| `config.cpuLimit` | string | no | For example `"1000m"`. |
+| `config.memoryLimit` | string | no | For example `"1024Mi"`. |
+
+```bash
+curl -X POST https://lizard.build/api/projects/Vq3kT9xP2mLw8RbN4cYzA/addons \
+  -H "X-API-Key: $LIZARD_API_KEY" -H "Content-Type: application/json" \
+  -d '{"type": "postgres", "name": "postgres", "config": {"version": "17", "storageSize": "2Gi"}}'
+```
+
+```json
+{
+  "id": "d2Wq9LpX4mZc8RtB1nKsF",
+  "type": "postgres",
+  "name": "postgres",
+  "instanceName": "postgres",
+  "hostname": "amber-river-7k2.onlizard.com",
+  "config": { "version": "17", "storageSize": "2Gi" },
+  "status": "running",
+  "connection": { "username": "postgres", "password": "Xr8...", "database": "postgres", "url": "postgresql://postgres:Xr8...@amber-river-7k2.onlizard.com:31432/postgres" },
+  "volume": { "id": "v4Kq8WpL2xZc9RtB3nMsG", "name": "postgres-data", "sizeMb": 2048, "status": "attached" },
+  "createdAt": 1766700000000
+}
+```
+
+`200`. The call waits for the first start. If the database is not up yet, `status` is not `running` and `volume.status` is `creating`; poll [List addons](#list-addons) until it is. An S3 addon answers `{ id, type, name, instanceName, status: "provisioning", createdAt }` and is ready a moment later.
+
+**Errors:** `400` `Unknown region "<id>". Available: ...`; `409` when the name or instance name is taken; `400` CPU, memory or disk limit reached; `402` (including `TRIAL_ADDON_LIMIT`); `429`.
+
+### Rename an addon
+
+`PATCH /api/projects/:id/addons/:addonId`
+
+| Field | Type | Required | Meaning |
+|---|---|---|---|
+| `name` | string | yes | 1–50 characters. |
+
+Returns `{ "ok": true, "name": "db" }`. References that use the old name keep working.
+
+### Resize an addon
+
+Send `limits` and `storageSize` for the addon in [config:apply](#apply-a-project-config). `PUT .../addons/:addonId/limits` and `POST .../addons/:addonId/resize` answer `410`.
+
+### Get addon variables
+
+`GET /api/projects/:id/addons/:addonId/secrets`
+
+The values the addon provides to apps, as `[{ key, value }]`, for example `DATABASE_URL`.
+
+### Delete an addon
+
+`DELETE /api/projects/:id/addons/:addonId`
+
+Moves the addon to the trash for 3 days. Returns `{ "ok": true, "status": "deleted" }`. **Errors:** `404` `"Addon not found"`.
+
+### List addons in the trash
+
+`GET /api/projects/:id/addons/trash`
+
+```json
+[{ "id": "d2Wq9LpX4mZc8RtB1nKsF", "type": "postgres", "name": "postgres", "instanceName": "postgres", "deletedAt": 1766700000000, "trashExpiresAt": 1766959200000 }]
+```
+
+### Restore an addon
+
+`POST /api/projects/:id/addons/:addonId/restore`
+
+Starts the addon again with its data. Returns `{ "ok": true }`. **Errors:** `404` `"Not found in trash"`; `402`.
+
+### Delete an addon for good
+
+`DELETE /api/projects/:id/addons/:addonId/trash`
+
+Returns `{ "ok": true }`. **Errors:** `404` `"Not found in trash"`.
+
+### Redeploy a failed addon
+
+`POST /api/projects/:id/addons/:addonId/redeploy`
+
+Only for an addon whose `status` is `failed`. Returns `{ "ok": true }`. **Errors:** `404` `"Addon not found or not in failed state"`.
+
+### Pause or resume an addon
+
+`POST /api/projects/:id/addons/:addonId/pause` · `POST /api/projects/:id/addons/:addonId/resume`
+
+A paused database refuses connections and keeps its host, port, password and data. Pause answers `{ "ok": true, "status": "paused" }`, resume `{ "ok": true, "status": "running" }`. **Errors:** `404` `"Database not found"`; resume: `409` `"The database is not paused, or is busy"`.
+
+### Get or set addon sleep
+
+`GET /api/projects/:id/addons/:addonId/sleep` · `PUT /api/projects/:id/addons/:addonId/sleep`
+
+| Field | Type | Required | Meaning |
+|---|---|---|---|
+| `enabled` | boolean | yes | Turn sleep on or off. |
+| `idleMinutes` | integer | no | 5–1440. |
+
+Postgres (14 or newer) and Redis. Same response as [app sleep](#get-or-set-sleep), without `protocol`. **Errors:** `400` `"Sleep is available for Postgres, Redis and ClickHouse databases"`; `400` `"Sleep needs Postgres 14 or newer"`; `409` when the database is not running.
+
+## Object storage
+
+An `s3` addon is S3-compatible storage. Any S3 client works with the addon's `connection` values (`endpoint`, `accessKeyId`, `secretKey`, `region`). These endpoints do the common tasks without an S3 client. Paths use the project id and the addon id. Buckets are private unless you make them public.
+
+### List buckets
+
+`GET /api/projects/:projectId/addons/:addonId/s3/buckets`
+
+```json
+[{ "name": "default", "createdAt": "2026-12-01T10:00:00.000Z", "isPublic": false }]
+```
+
+**Errors:** `400` `"Addon is not S3"`; `404` `"Addon not found"`; `503` `"S3 credentials not ready"`.
+
+### Create a bucket
+
+`POST /api/projects/:projectId/addons/:addonId/s3/buckets`
+
+| Field | Type | Required | Meaning |
+|---|---|---|---|
+| `name` | string | yes | Bucket name. |
+
+`201` `{ "name": "uploads" }`. **Errors:** `400` `"name is required"`; `409` `"Failed to create bucket"` when it exists.
+
+### Delete a bucket
+
+`DELETE /api/projects/:projectId/addons/:addonId/s3/buckets/:bucket`
+
+The bucket must be empty. `204`.
+
+### List objects
+
+`GET /api/projects/:projectId/addons/:addonId/s3/buckets/:bucket/objects`
+
+| Query | Type | Required | Meaning |
+|---|---|---|---|
+| `prefix` | string | no | Only keys that start with this. |
+| `delimiter` | string | no | For example `/`, to list one folder level. |
+
+```json
+[{ "key": "images/logo.png", "size": 12034, "etag": "\"9b2c...\"", "lastModified": "2026-12-20T09:00:00.000Z", "isPrefix": false, "url": "https://lizard.build/api/s3/d7Lp.../public/uploads/images/logo.png" }]
+```
+
+`url` works without a credential only when the bucket is public.
+
+### Upload an object
+
+`PUT /api/projects/:projectId/addons/:addonId/s3/objects/:bucket/<key>`
+
+The body is the file. `Content-Type` is stored with it.
+
+```bash
+curl -X PUT https://lizard.build/api/projects/Vq3kT9xP2mLw8RbN4cYzA/addons/d7LpQ2.../s3/objects/uploads/images/logo.png \
+  -H "X-API-Key: $LIZARD_API_KEY" -H "Content-Type: image/png" --data-binary @logo.png
+```
+
+```json
+{ "key": "images/logo.png", "etag": "\"9b2c...\"", "size": 12034, "url": "https://lizard.build/api/s3/d7LpQ2.../public/uploads/images/logo.png" }
+```
+
+**Errors:** `402` when the workspace cannot pay. To download an object, use an S3 client or, for a public bucket, `url`.
+
+### Delete an object
+
+`DELETE /api/projects/:projectId/addons/:addonId/s3/objects/:bucket/<key>`
+
+`204`.
+
+### Get or set bucket access
+
+`GET /api/projects/:projectId/addons/:addonId/s3/buckets/:bucket/acl` · `PUT` the same path
+
+| Field | Type | Required | Meaning |
+|---|---|---|---|
+| `acl` | string | one of these | `private`, `public-read` or `public-read-write`. |
+| `publicRead` | boolean | one of these | Anyone may read objects. |
+| `publicWrite` | boolean | no | Anyone may write objects. Default `false`. |
+
+```bash
+curl -X PUT https://lizard.build/api/projects/Vq3kT9xP2mLw8RbN4cYzA/addons/d7LpQ2.../s3/buckets/uploads/acl \
+  -H "X-API-Key: $LIZARD_API_KEY" -H "Content-Type: application/json" -d '{"acl": "public-read"}'
+```
+
+```json
+{ "bucket": "uploads", "publicRead": true, "publicWrite": false }
+```
+
+**Errors:** `400` `'acl must be "private", "public-read" or "public-read-write"'`; `400` `'empty body: send {"acl": "private"}'`.
+
+### Get storage usage
+
+`GET /api/projects/:projectId/addons/:addonId/s3/usage`
+
+```json
+{ "bytesUsed": 73400320, "bucketCount": 2, "objectCount": 418 }
+```
+
+## Service volumes
+
+A volume keeps an app's files across deploys and restarts. An app can have one volume.
+
+### List an app's volumes
+
+`GET /api/apps/:id/volumes`
+
+### Add a volume to an app
+
+`POST /api/apps/:id/volumes`
+
+| Field | Type | Required | Meaning |
+|---|---|---|---|
+| `name` | string | no | Default `data`. |
+| `sizeGb` | integer | no | 1–100, default 5. |
+| `mountPath` | string | no | Default `/data`. |
+
+```bash
+curl -X POST https://lizard.build/api/apps/a8Rt3KpQ1xZc5LmW7nVbE/volumes \
+  -H "X-API-Key: $LIZARD_API_KEY" -H "Content-Type: application/json" \
+  -d '{"sizeGb": 10, "mountPath": "/data"}'
+```
+
+`201` with the volume row. **Errors:** `409` `"App already has a volume. Delete it first."`; `429` when the workspace is at its disk limit.
+
+### Remove a volume
+
+`DELETE /api/apps/:id/volumes/:volumeId`
+
+Detaches the volume from the app and keeps its data. Returns `{ "ok": true }`.
+
+## Billing
+
+Billing belongs to the account that owns the workspace. All amounts are US cents (`*Cents`) or US dollars (`*Usd`, `costPerHour`). None of these endpoints are open to scoped keys except [live costs](#get-live-costs) and the [usage summary](#get-the-usage-summary).
+
+### Get the balance
+
+`GET /api/billing/balance`
+
+```json
+{
+  "plan": "payg",
+  "status": "active",
+  "balanceCents": 1250,
+  "availableCents": 1250,
+  "overdraftLimitCents": 0,
+  "expiringCents": 0,
+  "expiringAt": null,
+  "hourlyRateCents": 2.4,
+  "runwayHours": 520,
+  "topupUrl": "https://lizard.build/…"
+}
+```
+
+`runwayHours` is how long the balance lasts at the current rate.
+
+### List transactions
+
+`GET /api/billing/transactions`
+
+| Query | Type | Required | Meaning |
+|---|---|---|---|
+| `limit` | integer | no | 1–100, default 20. |
+| `cursor` | string | no | `nextCursor` of the previous page. |
+| `includeUsage` | `1` or `true` | no | Include usage charges. |
+
+```json
+{
+  "items": [{ "id": "t6Mq2WpL9xZc4RtB8nKsH", "kind": "purchase", "amountCents": 2000, "balanceAfterCents": 3250, "description": "Credits", "createdAt": 1766000000000, "receiptUrl": "https://…", "expiresAt": null }],
+  "nextCursor": null
+}
+```
+
+### List payment methods
+
+`GET /api/billing/payment-methods`
+
+```json
+{ "items": [{ "id": "pm_1Q...", "brand": "visa", "last4": "4242", "expMonth": 12, "expYear": 2028, "isDefault": true }] }
+```
+
+### Get the subscription
+
+`GET /api/billing/subscription?workspaceId=<id>`
+
+The Pro plan of the workspace's owner: `plan`, `status`, `tier`, `priceCents`, `includedCents`, `period` (`start`, `end`, `includedCents`, `usedCents`, `overageCents`, ...), `nextCharge` (`at`, `amountCents`), `cancelAt`, `spendCap` (`capCents`, `reached`), `pastDue`, `limits` and `isOwner`.
+
+### Get the billing account
+
+`GET /api/billing/account?workspaceId=<id>`
+
+```json
+{ "plan": "pro", "status": "active", "plans": [{ "key": "pro", "label": "Pro", "priceCents": 1900 }], "grantedCents": 1900, "grantRemainingCents": 640, "accruedOverageCents": 0, "nextThresholdInvoiceEstimateAt": null, "subscriptionPeriodEnd": 1767300000000 }
+```
+
+**Errors:** `400` `"workspaceId required"`; `403` `ACCOUNT_SCOPE_REQUIRED` for any scoped key.
+
+### Get live costs
+
+`GET /api/billing/live?workspaceId=<id>`
+
+What runs in the workspace now and what it costs per hour. Owner only.
+
+```json
+{
+  "resources": [
+    { "projectId": "Vq3kT9xP2mLw8RbN4cYzA", "type": "addon", "name": "postgres", "addonType": "postgres", "vcpu": 0.05, "memoryGb": 0.21, "storageGb": 1, "costPerHour": 0.0021 }
+  ],
+  "costPerHour": 0.0063,
+  "prices": { "cpuPerVcpuPerSec": 0.0000111, "memoryPerGbPerSec": 0.0000056, "storagePerGbPerSec": 0.00000006 }
+}
+```
+
+**Errors:** `400` `"workspaceId required"`; `403` `"Forbidden"` for a member who is not the owner; `404` `"Workspace not found"`.
+
+### Get the usage summary
+
+`GET /api/billing/summary?workspaceId=<id>`
+
+| Query | Type | Required | Meaning |
+|---|---|---|---|
+| `workspaceId` | string | yes | The workspace. |
+| `range` | string | no | `period` (the billing period), `1h`, `6h`, `24h`, `7d`, `14d`, `30d` or `90d`. |
+| `breakdown` | `1` | no | Add cost over time for charts. |
+
+Any member can read it.
+
+```json
+{
+  "projects": [
+    { "projectId": "Vq3kT9xP2mLw8RbN4cYzA", "projectName": "shop", "deleted": false, "cpuVcpuSeconds": 51840, "memoryGbSeconds": 207360, "storageGbSeconds": 2592000, "egressBytes": 1073741824, "objectStorageGbSeconds": 0, "sandboxUnitSeconds": 0, "sandboxCostUsd": 0, "costUsd": 1.84 }
+  ],
+  "totalCostUsd": 1.84,
+  "periodStart": 1766102400000,
+  "periodEnd": 1766707200000,
+  "currentHourlyRate": 0.0063,
+  "estimatedPeriodTotal": 1.84,
+  "usageComplete": true,
+  "usageGaps": []
+}
+```
+
+`usageComplete: false` means some intervals were not measured; the totals are then a lower bound. **Errors:** `400` `"Invalid usage range. Use period, 1h, 6h, 24h, 7d, 14d, 30d, or 90d."`.
