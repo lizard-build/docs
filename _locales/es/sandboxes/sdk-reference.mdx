@@ -158,7 +158,11 @@ if result.exit_code != 0:
 sandbox.process.exec_(["grep", "-rn", "--", user_query, "/workspace"])
 ```
 
-Los resultados incluyen stdout, stderr y el código de salida. Un código de salida distinto de cero es un resultado que debes comprobar; los fallos de la solicitud lanzan una excepción. `timeoutMs` (Python: `timeout_ms`) fija cuánto tiempo puede ejecutarse un comando, de 1 a 600 segundos. Sin él, el servidor detiene el comando a los 150 segundos, y el SDK de TypeScript deja de esperar a los 60 segundos y lanza una `DOMException` llamada `TimeoutError`. Pasa `timeoutMs` para cualquier comando que pueda tardar más de un minuto. `process.exec` acepta `envs`, `workdir` y `user`; los comandos se ejecutan como `root` salvo que pases `user`. Las `envs` de creación llegan a todos los comandos.
+Los resultados incluyen stdout, stderr y el código de salida. Un código de salida distinto de cero es un resultado que debes comprobar; los fallos de la solicitud lanzan una excepción. `process.exec` acepta `envs`, `workdir` y `user`; los comandos se ejecutan como `root` salvo que pases `user`. Las `envs` de creación llegan a todos los comandos.
+
+`timeoutMs` (Python: `timeout_ms`) fija cuánto tiempo puede ejecutarse un comando, de 1 a 600 segundos. Sin él, el límite es de 150 segundos. Los dos SDK esperan ese tiempo, así que una compilación de dos minutos no necesita `timeoutMs`. Cuando se acaba el tiempo, el comando se detiene y recibes un resultado con el código de salida `-1`, no una excepción. Su salida se pierde salvo que la recibas en streaming con `onStdout` u `onStderr` (Python: `on_stdout`, `on_stderr`). En Python, un `timeout_ms` de menos de 10 segundos sin streaming puede lanzar `httpx.ReadTimeout` en su lugar.
+
+Un comando devuelve como máximo 512 KiB de salida, sumando stdout y stderr. El resto se descarta y el resultado lleva `truncated` con valor `true` (Python: `True`). Escribe las salidas más grandes en un archivo y léelo con `fs.read`.
 
 <span id="files" />
 
@@ -179,6 +183,8 @@ text = sandbox.fs.read("/app/data.csv")
 entries = sandbox.fs.list("/app")
 png = sandbox.fs.read_bytes("/app/chart.png")
 ```
+
+`fs.readBytes` no tiene límite de tamaño cuando lee como `root`, el valor por defecto, pero mantiene todo el archivo en memoria. Si `user` es otro usuario, un archivo de más de 15 MB falla con un error 413. `fs.write` envía el archivo en una sola solicitud, hasta unos 150 MB de bytes. Sube un archivo mayor con [`lizard sandbox files put`](/cli/sandbox#lizard-sandbox-files).
 
 Una pausa o un snapshot conserva todos los archivos del disco, estén donde estén. Tras una detención (kill o expiración), los archivos fuera de un volumen de [Persistent Volumes](/sandboxes/volumes) en `/workspace` desaparecen, salvo que antes hayas tomado un snapshot.
 
@@ -288,7 +294,8 @@ Los fallos de la API lanzan (Python: raise) estos errores. Cada uno incluye el e
 | `NotFoundError` | HTTP 404: el sandbox, el archivo o el snapshot no existe o ha vencido. |
 | `ConflictError` | HTTP 409: estado en conflicto, como hacer fork de un sandbox con volumen. |
 | `LimitExceededError` | HTTP 429: demasiadas vCPU de sandboxes a la vez o demasiados inicios. `code` indica qué límite, como `SANDBOX_LIMIT_REACHED` o `SANDBOX_RATE_LIMITED`. Para `SANDBOX_LIMIT_REACHED`, `limit` y `running` están en vCPU, `unit` lo indica (`vcpu`) y `needed` son las vCPU que necesita el sandbox rechazado. `retryAfterS` (Python: `retry_after_s`) indica cuándo volver a intentarlo. |
-| `TimeoutError` | HTTP 408 o 504. La espera propia de 60 segundos del SDK de TypeScript para `process.exec` lanza en su lugar una `DOMException` llamada `TimeoutError`. |
+| `TimeoutError` | HTTP 408 o 504. Si no llega respuesta a `process.exec` en los 15 segundos posteriores al límite de tiempo del comando, el SDK de TypeScript lanza en su lugar una `DOMException` llamada `TimeoutError`. |
+| `LizardError` con `code` `EXEC_STREAM_INCOMPLETE` | El stream de un comando terminó sin código de salida. El desenlace es desconocido: el comando puede haber terminado, haber fallado o seguir en ejecución. Comprueba qué cambió antes de volver a ejecutarlo. Una conexión que se corta a mitad del stream lanza en su lugar un error de red (`TypeError` en Node.js, `httpx.RemoteProtocolError` en Python); vale el mismo consejo. |
 | `LizardError` | Otros fallos de la API, incluidas las operaciones no compatibles. |
 
 Los valores que llevan a HTTP 429 están en [límites de la cuenta](/platform/limits#sandbox-account-limits).

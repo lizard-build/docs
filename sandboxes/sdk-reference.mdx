@@ -144,7 +144,11 @@ if result.exit_code != 0:
 sandbox.process.exec_(["grep", "-rn", "--", user_query, "/workspace"])
 ```
 
-Command results contain stdout, stderr, and the exit code. A nonzero exit code is a result you check; request failures throw. `timeoutMs` (Python: `timeout_ms`) sets how long a command may run, from 1 to 600 seconds. Without it, the server stops the command after 150 seconds, and the TypeScript SDK stops waiting after 60 seconds and throws a `DOMException` named `TimeoutError`. Pass `timeoutMs` for any command that may run longer than a minute. `process.exec` accepts `envs`, `workdir`, and `user`; commands run as `root` unless you pass `user`. Create-time `envs` reach every command.
+Command results contain stdout, stderr, and the exit code. A nonzero exit code is a result you check; request failures throw. `process.exec` accepts `envs`, `workdir`, and `user`; commands run as `root` unless you pass `user`. Create-time `envs` reach every command.
+
+`timeoutMs` (Python: `timeout_ms`) sets how long a command may run, from 1 to 600 seconds. Without it, the limit is 150 seconds. Both SDKs wait that long, so a two-minute build needs no `timeoutMs`. When the time is up, the command is stopped and you get a result with exit code `-1`, not an exception. Its output is lost unless you stream it with `onStdout` or `onStderr` (Python: `on_stdout`, `on_stderr`). In Python, a `timeout_ms` under 10 seconds without streaming can raise `httpx.ReadTimeout` instead.
+
+A command returns at most 512 KiB of output, stdout and stderr together. The rest is dropped, and the result has `truncated` set to `true` (Python: `True`). Write larger output to a file and read it with `fs.read`.
 
 ## Files
 
@@ -163,6 +167,8 @@ text = sandbox.fs.read("/app/data.csv")
 entries = sandbox.fs.list("/app")
 png = sandbox.fs.read_bytes("/app/chart.png")
 ```
+
+`fs.readBytes` has no size limit when it reads as `root`, the default, but it holds the whole file in memory. With `user` set to anyone else, a file over 15 MB fails with a 413 error. `fs.write` sends the file in one request, up to about 150 MB of bytes. Upload a bigger file with [`lizard sandbox files put`](/cli/sandbox#lizard-sandbox-files).
 
 A pause or a snapshot keeps every file on the disk, wherever you wrote it. After a stop (kill or expiration), files outside a [Persistent Volume](/sandboxes/volumes) at `/workspace` are gone, unless you took a snapshot first.
 
@@ -260,7 +266,8 @@ API failures throw (Python: raise) these errors. Each carries the HTTP status an
 | `NotFoundError` | HTTP 404: the sandbox, file, or snapshot does not exist or has expired. |
 | `ConflictError` | HTTP 409: conflicting state, such as forking a sandbox with a volume. |
 | `LimitExceededError` | HTTP 429: too many vCPU of sandboxes at once or too many starts. `code` says which limit, such as `SANDBOX_LIMIT_REACHED` or `SANDBOX_RATE_LIMITED`. For `SANDBOX_LIMIT_REACHED`, `limit` and `running` are in vCPU, `unit` says so (`vcpu`), and `needed` is the vCPU the refused sandbox needs. `retryAfterS` (Python: `retry_after_s`) says when to try again. |
-| `TimeoutError` | HTTP 408 or 504. The TypeScript SDK's own 60-second wait for `process.exec` throws a `DOMException` named `TimeoutError` instead. |
+| `TimeoutError` | HTTP 408 or 504. When no answer to `process.exec` arrives within 15 seconds after the command's time limit, the TypeScript SDK throws a `DOMException` named `TimeoutError` instead. |
+| `LizardError` with `code` `EXEC_STREAM_INCOMPLETE` | The stream of a command ended without an exit status. The outcome is unknown: the command may have finished, failed, or still be running. Check what it changed before you run it again. A connection that breaks mid-stream throws a network error instead (`TypeError` in Node.js, `httpx.RemoteProtocolError` in Python); the same advice applies. |
 | `LizardError` | Other API failures, including unsupported operations. |
 
 The numbers behind HTTP 429 are in [account limits](/platform/limits#sandbox-account-limits).
