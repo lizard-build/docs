@@ -7,7 +7,7 @@ description: "Run many Claude Code or Codex agents at once: a sandbox for each t
 
 To run several coding agents at once, give each its own sandbox, so no agent sees the files, ports or processes of another. For different tasks, start each sandbox from one snapshot. For several tries at one task, [fork](/sandboxes/pause-snapshot-fork) one prepared sandbox into up to 100 copies, collect the diffs and keep the best.
 
-You need `@lizard-build/sdk`, an [API key](/api-keys) without scopes in `LIZARD_API_KEY`, and an agent connected to the project: `lizard agents add anthropic -p my-project`.
+You need `@lizard-build/sdk`, an [API key](/api-keys) without scopes in `LIZARD_API_KEY`, and an agent connected to the project: run `lizard link --project my-project`, then `lizard agents add anthropic`.
 
 | | Fork | Snapshot |
 |---|---|---|
@@ -61,10 +61,12 @@ async function runAgent(sandbox: Sandbox, prompt: string) {
 
   const options = { workdir: APP, timeoutMs: 600_000 };
   const tests = await sandbox.process.exec('npm test', options);
-  const { stdout: diff } = await sandbox.process.exec(
-    'git add -A && git diff --cached --binary origin/HEAD',
+  const patch = await sandbox.process.exec(
+    'git add -A && git diff --cached --binary origin/HEAD > /tmp/agent.patch',
     options,
   );
+  if (patch.exitCode !== 0) throw new Error(patch.stderr);
+  const diff = await sandbox.fs.read('/tmp/agent.patch');
   return { passed: tests.exitCode === 0, diff };
 }
 ```
@@ -136,7 +138,7 @@ When no more tasks come, delete the snapshot: `await Sandbox.deleteSnapshot(snap
 
 ## Fork from your terminal
 
-With a prepared sandbox in `SB`, start four copies and send each one the task:
+With `jq` installed and the ID of a prepared sandbox in `SB`, start four copies and send each one the task:
 
 ```bash
 IDS=$(lizard sandbox fork $SB -n 4 --timeout 3600000 --json |
@@ -147,11 +149,13 @@ for id in $IDS; do
 done
 ```
 
-`lizard sandbox conversations $id` shows whether a copy still works. When it is done, [take its diff](/sandboxes/guides/claude-code#5-get-the-changes-back) and delete it with `lizard sandbox rm $id`.
+`lizard sandbox conversations $id` shows whether a copy still works. When it is done, [take its diff](/sandboxes/guides/claude-code#5-get-the-changes-back) with `$id` in place of `$SB`, and delete the copy with `lizard sandbox rm $id`.
 
 ## How many agents run at once?
 
-On Pro, 30 Small sandboxes at once, and 900 on Pro 25x. [Limits](/platform/limits) has every plan and size. Lizard does not queue: past the limit, `create` answers 429 with `SANDBOX_LIMIT_REACHED`, and a fork starts the copies that fit and returns an `error` for each other one. `createWhenFree` waits and asks again.
+On Pro, 30 Small sandboxes at once, and 900 on Pro 25x. The trial runs two, so a fork there makes one copy at a time (`count: 1` or `-n 1`). [Limits](/platform/limits) has every plan and size.
+
+Lizard does not queue. Past the limit, `create` throws `LimitExceededError` (429 `SANDBOX_LIMIT_REACHED`), and `createWhenFree` waits and asks again. On Pro, a fork starts the copies that fit and returns an `error` for each other one. If none fits, it throws the same error. On the trial, `create` answers 403 `TRIAL_SIZE_RUNNING` instead, and the script stops.
 
 ## What does it cost?
 

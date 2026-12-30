@@ -261,27 +261,21 @@ Anthropic does not let you offer claude.ai sign-in to your users without its app
 
 The Agent SDK saves each conversation in `~/.claude/projects` on the sandbox's disk. To resume a session by its ID, that file must be there.
 
-**Pause** the sandbox when the user leaves. You stop paying for CPU and memory, and all files stay:
+**Pause** the sandbox when the user leaves, with `sandbox.pause()`. You stop paying for CPU and memory, and all files stay, except those in `/tmp`. When the user comes back, maybe in another process of your server, use this in place of `Sandbox.create` from step 4:
 
 ```ts
-await sandbox.pause();
-
-// The user is back, maybe in another process of your server
-const again = await Sandbox.connect('brave-otter-k3f9');
-await again.resume();
-await again.waitForStatus('running');
+const sandbox = await Sandbox.connect('brave-otter-k3f9');
+await sandbox.resume();
+await sandbox.waitForStatus('running');
 ```
 
 ```python
-sandbox.pause()
-
-# The user is back, maybe in another process of your server
-again = Sandbox.connect("brave-otter-k3f9")
-again.resume()
-again.wait_for_status("running")
+sandbox = Sandbox.connect("brave-otter-k3f9")
+sandbox.resume()
+sandbox.wait_for_status("running")
 ```
 
-Then call `ask` with the saved session ID. For users who close the tab, set `onTimeout: 'pause'` or an [idle time](/sandboxes#pause-when-idle) when you create the sandbox.
+Then call `ask` with the saved session ID. For users who close the tab, set an [idle time](/sandboxes#pause-when-idle) when you create the sandbox. On Pro you can also set `onTimeout: 'pause'` (Python `on_timeout`), which pauses the sandbox at the end of its lifetime instead of deleting it.
 
 **A [Persistent Volume](/sandboxes/volumes)** keeps `/workspace` when the sandbox is deleted. Create one per user, attach it, and move the session files onto it with one more variable in `ask`: `CLAUDE_CONFIG_DIR: '/workspace/.claude-state'`.
 
@@ -292,28 +286,28 @@ One `exec` call lasts 10 minutes at most. Start a longer turn in the background 
 ```ts
 const job = await sandbox.process.exec(
   'nohup node /opt/agent/agent.mjs "$PROMPT" "$SESSION" ' +
-    '>/tmp/turn.jsonl 2>&1 </dev/null & echo $!',
+    '>/workspace/turn.jsonl 2>/tmp/turn.stderr </dev/null & echo $!',
   { envs: { PROMPT: prompt, SESSION: session, ANTHROPIC_API_KEY: key } },
 );
 const pid = Number(job.stdout);
-const output = await sandbox.fs.read('/tmp/turn.jsonl'); // every few seconds
+const output = await sandbox.fs.read('/workspace/turn.jsonl'); // every few seconds
 ```
 
 ```python
 job = sandbox.process.exec_(
     'nohup python3 /opt/agent/agent.py "$PROMPT" "$SESSION" '
-    ">/tmp/turn.jsonl 2>&1 </dev/null & echo $!",
+    ">/workspace/turn.jsonl 2>/tmp/turn.stderr </dev/null & echo $!",
     envs={"PROMPT": prompt, "SESSION": session, "ANTHROPIC_API_KEY": key},
 )
 pid = int(job.stdout)
-output = sandbox.fs.read("/tmp/turn.jsonl")  # every few seconds
+output = sandbox.fs.read("/workspace/turn.jsonl")  # every few seconds
 ```
 
 A line with `done` or `error` ends the turn. `sandbox.process.kill(pid)` stops it early, and the session can still be resumed.
 
 ## Limit what the agent can reach
 
-Add `allowedHosts: ['api.anthropic.com']` (Python `allowed_hosts`) to `Sandbox.create` in step 4, and the agent can call the model and nothing else. Add the hosts your agent needs, such as `registry.npmjs.org`. See [Network access](/sandboxes/network).
+To allow web traffic only to Anthropic's API, add `allowedHosts: ['api.anthropic.com']` (Python `allowed_hosts`) to `Sandbox.create` in step 4. Add the hosts your agent needs, such as `registry.npmjs.org`. See [Network access](/sandboxes/network).
 
 ## How many agents can run at once?
 
@@ -351,7 +345,9 @@ for await (const message of query({
     allowedTools: ['mcp__box__run'],
   },
 })) {
-  if (message.type === 'result') console.log(message.result);
+  if (message.type === 'result' && message.subtype === 'success') {
+    console.log(message.result);
+  }
 }
 ```
 
@@ -378,7 +374,7 @@ async def main():
     )
     prompt = "Which Linux kernel runs in the sandbox?"
     async for message in query(prompt=prompt, options=options):
-        if isinstance(message, ResultMessage):
+        if isinstance(message, ResultMessage) and message.subtype == "success":
             print(message.result)
 
 
@@ -395,7 +391,7 @@ asyncio.run(main())
 | `cannot be used with root/sudo privileges` | Claude Code refuses `bypassPermissions` as root. Stay on `dontAsk`, or set `IS_SANDBOX=1` in `envs` |
 | Exit code `-1` | The turn passed `timeoutMs`. Send the next prompt with the same session ID, or run the turn in the background |
 | The last lines of a turn are missing | One `exec` returns 512 KiB at most, streamed lines included. Print less, or write to a file |
-| `ALREADY_DELETED` | The sandbox's lifetime ended. Set a longer `timeoutMs`, or `onTimeout: 'pause'` |
+| `ALREADY_DELETED` | The sandbox's lifetime ended, or it was deleted. On Pro, set a longer `timeoutMs`, or `onTimeout: 'pause'` |
 
 ## Related
 

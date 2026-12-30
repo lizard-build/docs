@@ -49,7 +49,7 @@ You get an array, newest first. Each project has `id`, `name`, `slug`, `workspac
 GET /api/projects/default
 ```
 
-Returns the project Lizard uses when you name none. `workspaceId` in the query picks the workspace. A 404 with `NO_DEFAULT_PROJECT` means the workspace has no project.
+Returns the project Lizard uses when you name none. `workspaceId` in the query picks the workspace. A 404 with `NO_DEFAULT_PROJECT` means the workspace has no project your key can reach.
 
 ```bash
 curl https://lizard.build/api/projects/default \
@@ -65,7 +65,7 @@ POST /api/projects
 | Field | Type | Default | What it does |
 |---|---|---|---|
 | `name` | string | required | 1 to 100 characters |
-| `workspaceId` | string | your personal workspace | Where it goes |
+| `workspaceId` | string | none | The workspace it goes into. Without it, the project belongs to none. A key with scopes must name a workspace it covers |
 
 ```bash
 curl -X POST https://lizard.build/api/projects \
@@ -82,7 +82,7 @@ You get a 201 with `id`, `name`, `slug` and `workspaceId`. A 403 means you are n
 GET /api/projects/:id
 ```
 
-Returns the project with your `role` and its `members`.
+Returns the project with your `role` and its `members`. With a scoped key, `members` is `[]`.
 
 ```bash
 curl https://lizard.build/api/projects/proj_123 \
@@ -108,7 +108,7 @@ curl -X PATCH https://lizard.build/api/projects/proj_123 \
   -d '{"name": "my-new-name"}'
 ```
 
-Only the owner can rename or move a project. A 403 with `TRIAL_PROJECT_TRANSFER` means the trial can't move it.
+Only the owner can rename or move a project. To move it, you must also own the workspace it is in. A 403 with `TRIAL_PROJECT_TRANSFER` means the trial can't move it.
 
 ### Delete a project
 
@@ -116,7 +116,9 @@ Only the owner can rename or move a project. A 403 with `TRIAL_PROJECT_TRANSFER`
 DELETE /api/projects/:id
 ```
 
-Moves the project and everything in it to the trash for 3 days. After that it is gone. Only the owner can do this. In the trash, changes to the project answer 409.
+Moves the project to the trash for 3 days. After that it is gone. Only the owner can do this. In the trash, changes to the project answer 409.
+
+> Sandboxes, their Persistent Volumes and snapshots do not go to the trash. Lizard deletes them at once.
 
 ```bash
 curl -X DELETE https://lizard.build/api/projects/proj_123 \
@@ -153,8 +155,8 @@ curl https://lizard.build/api/projects/proj_123/services \
 
 | Method and path | What it does |
 |---|---|
-| `POST /api/projects/:id/pause` | Pause all apps, databases and sandboxes |
-| `POST /api/projects/:id/resume` | Start them again |
+| `POST /api/projects/:id/pause` | Pause apps, databases and running sandboxes |
+| `POST /api/projects/:id/resume` | Start them again, also apps and databases you paused one by one |
 | `GET /api/projects/:id/pause-state` | How many could be paused or resumed now: `pausable`, `resumable` |
 
 ```bash
@@ -166,7 +168,7 @@ curl -X POST https://lizard.build/api/projects/proj_123/pause \
 {
   "done": [{ "kind": "app", "id": "app_123", "name": "web" }],
   "skipped": [
-    { "kind": "database", "id": "db_123", "name": "postgres", "reason": "busy" }
+    { "kind": "database", "id": "db_123", "name": "postgres", "reason": "already paused" }
   ]
 }
 ```
@@ -228,7 +230,9 @@ The answer has `ok`, the new `revision`, the changed `services` and `addons`, an
 
 ### Fields of an app
 
-An app is found by `id`, or by `name` without one. To rename it, send `id` and the new `name`.
+Name the app by `id` or `name`. To rename it, send `id` and the new `name`.
+
+A change marked "Redeploys" builds the app again if it runs. With `cpuLimit` or `memoryLimit` in the same call, the app only restarts: [redeploy](#redeploy-an-app) it yourself.
 
 | Field | Type | What it does | Takes effect |
 |---|---|---|---|
@@ -244,17 +248,19 @@ An app is found by `id`, or by `name` without one. To rename it, send `id` and t
 | `preDeployCommand` | string | Runs before the start command each time a container starts. Needs a start command | Next deploy |
 | `containerPort` | integer | Port the app listens on. `0` = a worker without a port | Next deploy |
 | `desiredReplicas` | integer | How many copies run. [Scale](#scale-an-app) does it at once | Next deploy |
-| `autoDeploy` | boolean | Deploy on every push to `branch` | At once |
-| `watchPatterns` | string[] | Deploy only when a push touches these paths | At once |
+| `autoDeploy` | boolean | Deploy on pushes to `branch` | At once |
+| `watchPatterns` | string[] | Deploy only when a push touches these paths or `rootDirectory` | At once |
 
 ### Fields of a database
 
 | Field | Type | What it does |
 |---|---|---|
-| `id` | string | Which one. Required |
+| `id` | string | Which one. `instanceName` works too |
 | `name` | string | New name |
 | `limits` | object | `{"vcpu": 2, "memoryMb": 2048}`. Restarts the database |
 | `storageSize` | string | Disk size such as `"4Gi"`. It can only grow, and the database stops while its data is copied |
+
+On the trial, more disk, CPU or memory gets a 402 with `TRIAL_ADDON_LIMIT`.
 
 ### Fields for variables
 
@@ -263,7 +269,7 @@ An app is found by `id`, or by `name` without one. To rename it, send `id` and t
 | `shared` | object | Variables for every app of the project |
 | `services` | object | Variables of one app, under its name. They win over shared ones |
 
-`null` deletes a variable, and those you leave out stay. Running apps restart with the new values. A change to a name that starts with `NEXT_PUBLIC_` or `VITE_` redeploys the app, because the build puts the value into its code.
+`null` deletes a variable: delete one per call. Those you leave out stay. Running apps restart with the new values. A change to a name that starts with `NEXT_PUBLIC_` or `VITE_` redeploys the app, because the build puts the value into its code. If CPU or memory changes in the same call, [redeploy](#redeploy-an-app) it yourself.
 
 ### Errors
 
@@ -276,7 +282,7 @@ An app is found by `id`, or by `name` without one. To rename it, send `id` and t
 | 400 | `Your plan allows up to ...` | Ask for fewer replicas |
 | 409 | `name "..." is already in use in this project` | Pick another name |
 | 409 | `Database "..." is paused: ...` | Resume it first |
-| 502 | `Variables saved, but the runtime update failed. ...` | Send the same call again |
+| 502 | `Variables saved, but the runtime update failed. ...` | Send the same call again with the `revision` from the answer |
 
 ## Apps
 
@@ -326,7 +332,7 @@ curl https://lizard.build/api/projects/proj_123/apps \
 ]
 ```
 
-`sourceType` is `github`, `upload` or empty for an app without a source. `domain` is empty until the first deploy is done.
+`sourceType` is `github`, `upload` or `docker`, or `empty` without a source. `domain` is `null` at first.
 
 ### Create an app
 
@@ -339,7 +345,7 @@ Creates an app from a GitHub repository and deploys it. Without `repoUrl` the ap
 | Field | Type | Default | What it does |
 |---|---|---|---|
 | `name` | string | required | 1 to 100 characters, one of a kind in the project |
-| `repoUrl` | string | none | `https://github.com/your-org/your-app`. Your GitHub account must reach it |
+| `repoUrl` | string | none | `https://github.com/your-org/your-app`. A public repository, or a private one that your GitHub account reaches. A scoped key can use only a public one or one its apps use already |
 | `branch` | string | `main` | Branch to build |
 | `context` | string | the root | Folder of the repository to build |
 | `containerPort` | integer | `3000` | Port the app listens on. `0` = a worker without a port |
@@ -347,7 +353,7 @@ Creates an app from a GitHub repository and deploys it. Without `repoUrl` the ap
 | `buildCommand` | string | detected | Builds the app |
 | `startCommand` | string | detected | Starts the app |
 | `preDeployCommand` | string | none | Runs before the start command each time a container starts. Needs a start command |
-| `cpuLimit` | string | `4000m` | vCPU limit |
+| `cpuLimit` | string | `4000m`, `2000m` on trial | vCPU limit |
 | `memoryLimit` | string | `4Gi` | Memory limit |
 | `region` | string | `us-east-1` | Where it runs |
 | `skipInitialDeploy` | boolean | `false` | Create it without a deploy |
@@ -363,11 +369,13 @@ curl -X POST https://lizard.build/api/projects/proj_123/apps \
   }'
 ```
 
-You get a 201 with the app and a `buildId`: [stream its build log](#stream-build-logs). If an app with this name exists, the call updates and redeploys it, and answers 200. To build with a Dockerfile at another path, set `dockerfilePath` with [Change settings](#change-settings).
+You get a 201 with the app and a `buildId`: [stream its build log](#stream-build-logs). An empty app or one with `skipInitialDeploy` has no `buildId`. If an app with this name exists, the call updates and redeploys it, and answers 200.
+
+To build with a Dockerfile at another path, create the app with `skipInitialDeploy`, [set `dockerfilePath`](#change-settings), then [redeploy](#redeploy-an-app).
 
 | Status | Code | Why |
 |---|---|---|
-| 404 | none | The repository does not exist, or your GitHub account can't reach it |
+| 404 | none | The repository does not exist, or your GitHub account or key can't reach it |
 | 409 | none | A database has this name |
 | 400 | none | Unknown region, or a limit is reached |
 | 402 | `TRIAL_APP_LIMIT` | The trial has no room for the app |
@@ -378,7 +386,9 @@ You get a 201 with the app and a `buildId`: [stream its build log](#stream-build
 POST /api/projects/:projectId/apps/from-url
 ```
 
-The app gets the name of the repository.
+The app gets the name of the repository, in lower case and with dashes.
+
+> If the project has an app with this name, the call replaces its repository, branch and variables and redeploys it.
 
 | Field | Type | Default | What it does |
 |---|---|---|---|
@@ -395,7 +405,7 @@ curl -X POST https://lizard.build/api/projects/proj_123/apps/from-url \
   -d '{"githubUrl": "https://github.com/your-org/your-app"}'
 ```
 
-A 403 means the repository does not exist, or your GitHub account can't reach it.
+A 403 means the repository does not exist, or your GitHub account or [key](#create-an-app) can't reach it.
 
 ### Upload an app
 
@@ -403,13 +413,13 @@ A 403 means the repository does not exist, or your GitHub account can't reach it
 POST /api/projects/:projectId/apps/upload
 ```
 
-Deploys a folder. The body is a `.tar.gz` of up to 150 MB, and the options go into the query.
+Deploys a folder. The body is a `.tar.gz` of up to 150 MB, and the options go into the query. An update keeps the settings you leave out.
 
 | Query | Default | What it does |
 |---|---|---|
 | `name` | required without `appId` | Creates the app, or updates the one with this name |
 | `appId` | none | Updates this app |
-| `port` | none | Port the app listens on |
+| `port` | detected, else `3000` | Port the app listens on |
 | `env` | none | Variables as a JSON object, URL-encoded |
 | `buildCommand` | detected | Builds the app |
 | `startCommand` | detected | Starts the app |
@@ -473,7 +483,7 @@ Builds and deploys again from the source.
 
 | Field | Type | Default | What it does |
 |---|---|---|---|
-| `commitSha` | string | the newest | Build this commit |
+| `commitSha` | string | the newest | Build this Git commit. An uploaded app always builds the latest upload |
 
 ```bash
 curl -X POST https://lizard.build/api/apps/app_123/redeploy \
@@ -514,7 +524,7 @@ curl -X POST https://lizard.build/api/apps/app_123/scale \
   -d '{"replicas": 3}'
 ```
 
-A 400 means the number is over your plan's limit, or the region has no room for it. For CPU and memory, use [Change settings](#change-settings).
+A 400 means the number is over the plan's limit, or the region has no room for it. For CPU and memory, use [Change settings](#change-settings).
 
 ### Pause or resume an app
 
@@ -538,13 +548,13 @@ A 409 means the app is not in a state you can pause or resume, or is busy. A res
 PUT /api/apps/:id/sleep
 ```
 
-Stops the app when no traffic comes, and starts it with the next request. The app needs a port and one replica.
+Stops the app when no traffic comes, and starts it with the next request. The app needs a port and one replica. Turning sleep on can restart the app (see `restarted` in the answer).
 
 | Field | Type | Default | What it does |
 |---|---|---|---|
 | `enabled` | boolean | required | On or off |
 | `idleMinutes` | integer | `10` | Minutes without traffic: 5 to 1440 |
-| `protocol` | string | `http` | What counts as traffic: `http` or `tcp` |
+| `protocol` | string | `http`, for known TCP ports `tcp` | What counts as traffic: `http` or `tcp` |
 
 ```bash
 curl -X PUT https://lizard.build/api/apps/app_123/sleep \
@@ -729,7 +739,7 @@ curl "https://lizard.build/api/projects/proj_123/logs?service=web&limit=100" \
 ]
 ```
 
-`GET /api/projects/:id/logs/services` lists the names that have logs.
+`GET /api/projects/:id/logs/services` lists the service names in the project's last 500 log lines.
 
 ### Stream a project's logs
 
@@ -753,7 +763,7 @@ GET /api/apps/:id/logs
 | Query | Default | What it does |
 |---|---|---|
 | `limit` | `200` | How many old lines come first, up to 2000 |
-| `since` | none | Only lines after this time in Unix milliseconds |
+| `since` | none | Lines at or after this Unix time in milliseconds |
 
 ```bash
 curl -N "https://lizard.build/api/apps/app_123/logs?limit=100" \
@@ -825,7 +835,7 @@ curl "https://lizard.build/api/apps/app_123/metrics?range=6h" \
 }
 ```
 
-`timestamps` are Unix seconds, and each series has one value for each. The metrics are `cpu` in vCPU, and in bytes `memory`, `network_rx`, `network_tx`, `disk_read`, `disk_write`, `disk_used` and `disk_total`. A series with `"available": false` has no data.
+`timestamps` are Unix seconds, and each series has one value for each. `cpu` is in vCPU, `memory`, `disk_used` and `disk_total` in bytes, and `network_rx`, `network_tx`, `disk_read` and `disk_write` in bytes per second. A series can have `available`: `false` there means the value is missing, not zero.
 
 ### Get a database's metrics
 
@@ -849,7 +859,7 @@ GET /api/projects/:id/metrics
 | Query | Default | What it does |
 |---|---|---|
 | `range` | `1h` | As above |
-| `live` | `false` | `true` returns only `latest` for each service |
+| `live` | `false` | `true` returns only `latest`; `timestamps` and `series` are empty |
 
 ```bash
 curl "https://lizard.build/api/projects/proj_123/metrics?live=true" \
@@ -905,7 +915,7 @@ These two do not rebuild the app. After you change a `NEXT_PUBLIC_` or `VITE_` v
 
 | Method and path | What you get |
 |---|---|
-| `GET /api/projects/:projectId/variables:refs` | Every reference a value in the project can use |
+| `GET /api/projects/:projectId/variables:refs` | The references a value can use: database variables and those Lizard sets for apps |
 | `GET /api/apps/:id/variables:refs` | The same for one app |
 
 ```bash
@@ -972,7 +982,7 @@ POST /api/apps/:id/domains
 |---|---|---|---|
 | `hostname` | string | none | Your domain, such as `app.example.com` |
 | `generate` | boolean | `false` | Instead of `hostname`: give the app an `onlizard.com` domain |
-| `force` | boolean | `false` | Take the domain from another app, once your TXT record is in place |
+| `force` | boolean | `false` | Take the domain from another app, if the 409 had `canReclaim: true` |
 
 ```bash
 curl -X POST https://lizard.build/api/apps/app_123/domains \
@@ -993,12 +1003,12 @@ curl -X POST https://lizard.build/api/apps/app_123/domains \
 }
 ```
 
-Create the TXT record `txtRecord` with the value `txtValue` and a CNAME from your domain to `cnameTarget`. Then [verify](#verify-a-domain). If you proved this apex domain before, the answer has `"verified": true` and you are done.
+Create a CNAME from your domain to `cnameTarget`. If `verified` is `false`, also create the TXT record `txtRecord` with the value `txtValue`, then [verify](#verify-a-domain). `dnsOk` in the [domain list](#list-domains) says if the CNAME works.
 
 | Status | Why |
 |---|---|
 | 400 | It is not a domain name, a wildcard, or ends in `.onlizard.com` |
-| 409 | Another app has or is verifying the domain. `conflict` names an app of yours. Publish the TXT record and send `"force": true` |
+| 409 | Another app has or is verifying the domain. If `canReclaim` is `true`, send `"force": true`. If not, publish the TXT record first |
 
 ### Verify a domain
 
@@ -1017,7 +1027,7 @@ curl -X POST https://lizard.build/api/apps/app_123/domains/verify \
   -d '{"hostname": "app.example.com"}'
 ```
 
-You get `"verified": true`, or a 200 with `"verified": false` and a `message` while the record is not visible yet. A 404 means you did not add this domain.
+You get `"verified": true`, or a 200 with `"verified": false` and a `message` while the TXT record is not visible yet. A 404 means this domain does not wait for verification here.
 
 ### Remove a domain
 
@@ -1096,7 +1106,7 @@ POST /api/projects/:id/addons
 | Field | Type | Default | What it does |
 |---|---|---|---|
 | `type` | string | required | `postgres`, `redis` or `s3` |
-| `name` | string | the type | 1 to 50 characters, one of a kind in the project |
+| `name` | string | the type | Lower-case letters, digits and dashes, up to 40, with no dash at either end. If the name is taken, Lizard picks another |
 | `instanceName` | string | made up | A second name that a rename does not change. A letter, then letters, digits and dashes, up to 40 |
 | `region` | string | `us-east-1` | Where it runs |
 | `config.version` | string | Postgres `18`, Redis `8` | Major version |
@@ -1109,13 +1119,13 @@ curl -X POST https://lizard.build/api/projects/proj_123/addons \
   -d '{"type": "postgres", "config": {"version": "17", "storageSize": "2Gi"}}'
 ```
 
-You get a 200 with the database. The call waits for the first start. If `status` is not `running` yet, [list the databases](#list-databases) until it is. Object storage answers with `provisioning` and no `connection`. To set CPU and memory, use [Change settings](#change-settings) afterwards.
+You get a 200 with the database. The call waits for the first start. If `status` is not `running` yet, [list the databases](#list-databases) until it is. On `failed`, `statusDetail` says why. Object storage answers with `provisioning` and no `connection`. To set CPU and memory, use [Change settings](#change-settings) afterwards.
 
 | Status | Code | Why |
 |---|---|---|
 | 400 | none | Unknown region, or a limit is reached |
 | 402 | `TRIAL_ADDON_LIMIT` | The trial has no room for it |
-| 409 | none | The name is taken |
+| 409 | none | Another database in the project has this `instanceName` |
 
 ### Rename a database
 
@@ -1123,7 +1133,7 @@ You get a 200 with the database. The call waits for the first start. If `status`
 PATCH /api/projects/:id/addons/:addonId
 ```
 
-Send the new `name`. References with the old name become empty, so change them too. References with `instanceName` keep working.
+Send the new `name`. References with the old name can become empty, so change them too. References with `instanceName` keep working.
 
 ```bash
 curl -X PATCH https://lizard.build/api/projects/proj_123/addons/db_123 \
@@ -1186,7 +1196,7 @@ curl -X POST https://lizard.build/api/projects/proj_123/addons/db_123/pause \
 PUT /api/projects/:id/addons/:addonId/sleep
 ```
 
-For Postgres 14 or newer and Redis. The next connection wakes the database.
+For Managed Postgres 14 or newer and Managed Redis. The next connection from a database client wakes the database. Turning sleep on can restart it (see `restarted` in the answer).
 
 | Field | Type | Default | What it does |
 |---|---|---|---|
@@ -1200,7 +1210,7 @@ curl -X PUT https://lizard.build/api/projects/proj_123/addons/db_123/sleep \
   -d '{"enabled": true, "idleMinutes": 30}'
 ```
 
-`GET` on the same path reads the setting. A 409 means the database does not run.
+`GET` on the same path reads the setting. A 409 means the database does not run or is busy.
 
 ### Start a failed database again
 
@@ -1228,7 +1238,7 @@ S3=https://lizard.build/api/projects/proj_123/addons/db_123/s3
 | Method and path | What it does |
 |---|---|
 | `GET .../s3/buckets` | List `name`, `createdAt` and `isPublic` |
-| `POST .../s3/buckets` | Create one: `{"name": "uploads"}`. A 409 means it exists |
+| `POST .../s3/buckets` | Create one: `{"name": "uploads"}`. You get 201 even if you already own it. A 409 means the name is unavailable |
 | `DELETE .../s3/buckets/:bucket` | Delete an empty one. A 409 means it has objects |
 
 ```bash
@@ -1254,7 +1264,7 @@ curl "$S3/buckets/uploads/objects?prefix=images/" \
   -H "Authorization: Bearer $LIZARD_API_KEY"
 ```
 
-You get `key`, `size`, `etag`, `lastModified`, `isPrefix` and `url` for each. `url` works without a key only if the bucket is public.
+You get up to 1,000 entries with `key`, `size`, `etag`, `lastModified`, `isPrefix` and `url`. Use an S3 client for more. `url` works without a key only if the bucket is public.
 
 ### Upload an object
 
@@ -1296,8 +1306,8 @@ Buckets are private until you change this. `GET` on the same path reads it.
 
 | Field | Type | Default | What it does |
 |---|---|---|---|
-| `publicRead` | boolean | `false` | Anyone may read objects |
-| `publicWrite` | boolean | `false` | Anyone may write objects |
+| `publicRead` | boolean | required unless you send `acl` or `isPublic` | Anyone may read objects |
+| `publicWrite` | boolean | `false` | Anyone may upload, replace or delete objects |
 | `acl` | string | none | Instead of the two: `private`, `public-read` or `public-read-write` |
 
 ```bash
@@ -1313,7 +1323,7 @@ curl -X PUT $S3/buckets/uploads/acl \
 GET .../s3/usage
 ```
 
-Returns `bytesUsed`, `bucketCount` and `objectCount`.
+Returns `bytesUsed`, `bucketCount` and `objectCount`. Byte and object totals cover only the first 1,000 objects per bucket.
 
 ```bash
 curl $S3/usage -H "Authorization: Bearer $LIZARD_API_KEY"
@@ -1350,8 +1360,8 @@ A 409 means the app has a volume already.
 |---|---|
 | `GET /api/apps/:id/volumes` | List the app's volumes |
 | `DELETE /api/apps/:id/volumes/:volumeId` | Take the volume off the app. It keeps its data and still costs money |
-| `GET /api/projects/:projectId/k8s-volumes` | List all app volumes of the project, also those without an app |
-| `DELETE /api/projects/:projectId/k8s-volumes/:volumeId` | Delete a volume and its data for good |
+| `GET /api/projects/:projectId/k8s-volumes` | List the project's volumes, also those without an app. App volumes have `scope: "app"` |
+| `DELETE /api/projects/:projectId/k8s-volumes/:volumeId` | Delete a volume and its data for good. Take it off the app first, or you get a 409 |
 
 ```bash
 curl https://lizard.build/api/projects/proj_123/k8s-volumes \
@@ -1386,8 +1396,8 @@ Creates a new project with everything in the template.
 | Field | Type | Default | What it does |
 |---|---|---|---|
 | `projectName` | string | required | 1 to 100 characters |
-| `workspaceId` | string | your default workspace | Where the project goes. A scoped key must send it |
-| `placeholderValues` | object | none | Values for the variables that are `null` in `spec` |
+| `workspaceId` | string | your default workspace | Where the project goes. A scoped key must send one it covers |
+| `placeholderValues` | object | none | Values for the variables that are `null` in `spec`. The key is `project:<KEY>` or `app:<refId>:<KEY>` |
 
 ```bash
 curl -X POST https://lizard.build/api/templates/$SLUG/deploy \
@@ -1444,7 +1454,7 @@ POST /api/account/api-keys
 | Field | Type | Default | What it does |
 |---|---|---|---|
 | `name` | string | required | 1 to 100 characters |
-| `scopes` | array | `[]` | What the key reaches: `{"type": "project", "id": "proj_123"}` or `"type": "workspace"`. Empty means your whole account |
+| `scopes` | array | `[]` | What the key reaches: `{"type": "project", "id": "proj_123"}` or `{"type": "workspace", "id": "ws_123"}`. Empty means your whole account |
 
 ```bash
 curl -X POST https://lizard.build/api/account/api-keys \
@@ -1519,7 +1529,7 @@ curl https://lizard.build/api/workspaces \
 GET /api/workspaces/:id
 ```
 
-`:id` is the ID or the slug. The answer adds `member`, your role, and `owner`.
+`:id` is the ID or the slug. The answer has your `role`, and `owner` and `plan` for a key without scopes. A key that covers only projects gets a 404.
 
 ```bash
 curl https://lizard.build/api/workspaces/ws_123 \
@@ -1570,14 +1580,14 @@ DELETE /api/workspaces/:id
 
 | Query | Default | What it does |
 |---|---|---|
-| `requireEmpty` | `false` | `true` refuses with a 409 if anything is left in it |
+| `requireEmpty` | `false` | `true` refuses with a 409 if a project or sandbox is left. Projects in the trash do not count |
 
 ```bash
 curl -X DELETE "https://lizard.build/api/workspaces/ws_123?requireEmpty=true" \
   -H "Authorization: Bearer $LIZARD_API_KEY"
 ```
 
-Only the owner can. A 400 means it is your personal workspace. A 409 with `Workspace has invoices` means it can't be deleted.
+Only the owner can, with a key without scopes. A 400 means it is your personal workspace. A 409 with `Workspace has invoices` means it can't be deleted.
 
 ### Pause or resume a workspace
 
@@ -1615,7 +1625,7 @@ curl https://lizard.build/api/workspaces/ws_123/members \
 GET /api/workspaces/:id/limits
 ```
 
-Returns the caps the owner set and what is in use. `null` means no cap.
+Returns the caps the owner set and what is in use. `null` means no cap. A key that covers only projects gets `usage: null`.
 
 ```bash
 curl https://lizard.build/api/workspaces/ws_123/limits \
@@ -1707,9 +1717,9 @@ The fields you need most:
 
 | Method and path | What it does |
 |---|---|
-| `POST /api/billing/subscription/checkout` | Get the `url` of a page to start the trial or a plan. `tier` picks the plan, `returnUrl` is where the page leads back |
+| `POST /api/billing/subscription/checkout` | Get the `url` of a page to start the trial or a plan. `tier` picks the plan. `returnUrl` is where the page leads back: a path that starts with `/` |
 | `POST /api/billing/subscription/start-now` | End the trial and start Pro. This charges your card |
-| `POST /api/billing/subscription/tier` | Change the tier: `{"tier": "..."}` with a value from `tiers`. This can charge your card |
+| `POST /api/billing/subscription/tier` | Change the tier of a paid Pro plan: `{"tier": "..."}` with an `available` one from `tiers`. This can charge your card |
 | `PUT /api/billing/subscription/spend-cap` | Cap the month's bill: `{"capCents": 10000}`. `null` removes the cap |
 | `POST /api/billing/subscription/cancel` | Cancel at the end of the period. Returns `cancelAt` |
 | `POST /api/billing/subscription/resume` | Take the cancellation back |
@@ -1722,7 +1732,7 @@ curl -X PUT https://lizard.build/api/billing/subscription/spend-cap \
   -d '{"capCents": 10000}'
 ```
 
-A cap below what you used already answers 400 with `CAP_TOO_LOW`. Without Pro you get a 409 with `NOT_PRO`.
+A cap at or below what you used this month can pause your services at once. A cap below your plan's price gets a 400 with `CAP_TOO_LOW`. Without Pro you get a 409 with `NOT_PRO`.
 
 ### Get usage
 
@@ -1766,7 +1776,7 @@ curl "https://lizard.build/api/billing/summary?workspaceId=ws_123&range=7d" \
 }
 ```
 
-`usageComplete: false` means some time was not measured, so the real cost can be higher. `GET /api/billing/account-summary` has the same for all workspaces you own.
+`usageComplete: false` means some time was not measured, so the real cost can be higher. `GET /api/billing/account-summary` has the totals for all workspaces you own. It needs a key without scopes.
 
 ### Get live costs
 
@@ -1787,10 +1797,10 @@ You get `resources`, each with `projectId`, `type`, `name`, `vcpu`, `memoryGb`, 
 
 | Method and path | What it does |
 |---|---|
-| `GET /api/billing/transactions` | List payments, newest first, with `receiptUrl` and `invoiceUrl` |
-| `GET /api/billing/invoices?workspaceId=ws_123` | List invoices: `amountCents`, `status`, `hostedUrl` |
+| `GET /api/billing/transactions` | List changes to the balance, newest first, with `receiptUrl` and `invoiceUrl`. Pro payments are in the invoices |
+| `GET /api/billing/invoices?workspaceId=ws_123` | List invoices: `amountCents`, `status`, `hostedUrl`. Only the workspace owner can |
 | `GET /api/billing/payment-methods` | List your cards: `id`, `brand`, `last4`, `expMonth`, `expYear`, `isDefault` |
-| `DELETE /api/billing/payment-methods/:id` | Remove a card |
+| `DELETE /api/billing/payment-methods/:id` | Remove a card. Pro and trial accounts get 409 |
 | `GET /api/billing/balance` | Read `plan`, `status`, `balanceCents` and `hourlyRateCents` |
 | `GET /api/billing/account?workspaceId=ws_123` | Read plan, status and `subscriptionPeriodEnd` of a workspace |
 

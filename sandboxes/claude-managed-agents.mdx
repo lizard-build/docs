@@ -7,7 +7,7 @@ description: "What Claude Managed Agents are, what a self-hosted sandbox changes
 
 Claude Managed Agents is Anthropic's service that runs Claude as an agent for you. You define the agent (model, system prompt, tools), start a session and send it a task. Anthropic runs the loop of model calls and tool calls and keeps the session's history. The service is in beta.
 
-A session needs a machine for its commands and files. By default that is a cloud sandbox at Anthropic. With a **self-hosted sandbox**, it is a machine you choose, and Anthropic still runs the agent. This page uses a new Lizard sandbox for each session, so you set its size, its lifetime and the hosts it can reach, and you can keep the files it wrote.
+A session needs a machine for its commands and files. By default that is a cloud sandbox at Anthropic. With a **self-hosted sandbox**, it is a machine you choose, and Anthropic still runs the agent. This page runs each session in a Lizard sandbox of its own, so you set its size, its lifetime and the hosts it can reach, and you can keep the files it wrote.
 
 | Part | Where it runs |
 |---|---|
@@ -42,16 +42,15 @@ Keep your Claude API key off this host: the environment key is enough.
 
 ## 3. Save the spawn script
 
-`ant` calls this script once for each session. It creates a Small sandbox, runs Anthropic's worker in it and deletes the sandbox when the work is done. Save it as `spawn.sh` and run `chmod +x spawn.sh`:
+`ant` calls this script each time a session has work. It creates a Small sandbox, runs Anthropic's worker in it and deletes the sandbox when the work is done. Save it as `spawn.sh` and run `chmod +x spawn.sh`:
 
 ```bash filename="spawn.sh"
 #!/usr/bin/env bash
-# `ant beta:worker poll --on-work` calls this once per claimed session.
 set -euo pipefail
 
 ANT_VERSION=2.24.0  # the ant release that runs in the sandbox
 LIFETIME=1h         # Lizard deletes the sandbox after this, whatever happens here
-MAX_IDLE=60s        # the worker exits this long after the session goes idle
+MAX_IDLE=60s        # the worker exits this long after Claude ends its turn
 
 # The work item arrives as JSON on stdin. Its secret covers this one session.
 ANTHROPIC_WORK_SECRET=$(jq -r '.secret // empty')
@@ -91,7 +90,7 @@ for name in ANTHROPIC_SESSION_ID ANTHROPIC_WORK_ID ANTHROPIC_ENVIRONMENT_ID \
 done >"$envfile"
 
 sandbox=$(lizard sandbox create -t base -s small --timeout "$LIFETIME" --json |
-  jq -r .id)
+  jq -er '.id // error(.error | "\(.code) \(.message)")')
 echo "spawn.sh: session $ANTHROPIC_SESSION_ID runs in sandbox $sandbox"
 
 # The variables go in as a file: process lists would show the secret otherwise.
@@ -136,7 +135,7 @@ export ANTHROPIC_ENVIRONMENT_KEY="sk-ant-oat01-..."
 ant beta:worker poll --on-work ./spawn.sh
 ```
 
-Then [start a session](https://platform.claude.com/docs/en/managed-agents/sessions) that uses this environment, with Anthropic's API, an SDK or `ant`. The poller prints the sandbox ID of each session and, at the end, the worker's log.
+Then [start a session](https://platform.claude.com/docs/en/managed-agents/sessions) that uses this environment, with Anthropic's API, an SDK or `ant`. The poller prints the ID of each sandbox it starts and, at the end, the worker's log.
 
 ## Run several sessions at once
 
@@ -166,12 +165,13 @@ The script deletes `/workspace` with the sandbox. To download it first, replace 
 
 ## Limit which hosts the sandbox can reach
 
-The sandbox has full internet access by default. To allow only Anthropic's API and the `ant` download, change the line that creates the sandbox. Add one `--allow-host` for each host your agent needs:
+The sandbox has full internet access by default. To allow web traffic only to Anthropic's API and to GitHub, where `ant` comes from, change the line in `spawn.sh` that creates the sandbox. Add one `--allow-host` for each host your agent needs:
 
 ```bash
 sandbox=$(lizard sandbox create -t base -s small --timeout "$LIFETIME" --json \
   --allow-host api.anthropic.com --allow-host github.com \
-  --allow-host release-assets.githubusercontent.com | jq -r .id)
+  --allow-host release-assets.githubusercontent.com |
+  jq -er '.id // error(.error | "\(.code) \(.message)")')
 ```
 
 ## Run one always-on worker instead
@@ -181,11 +181,13 @@ An always-on worker is one sandbox that takes the sessions itself and runs them 
 > Use it only for agents you trust. The environment key is inside the sandbox, where the agent's commands can read it, and each session sees the files of the ones before it.
 
 ```bash
+SB=$(lizard sandbox create -t base -s small --timeout 0 --json |
+  jq -er '.id // error(.error | "\(.code) \(.message)")')
+
 umask 077
 printf 'export %s=%q\n' ANTHROPIC_ENVIRONMENT_ID "$ANTHROPIC_ENVIRONMENT_ID" \
   ANTHROPIC_ENVIRONMENT_KEY "$ANTHROPIC_ENVIRONMENT_KEY" >worker.env
 
-SB=$(lizard sandbox create -t base -s small --timeout 0 --json | jq -r .id)
 lizard sandbox files put "$SB" worker.env /root/worker.env
 rm worker.env
 
@@ -216,8 +218,8 @@ Anthropic bills tokens and [session runtime](https://platform.claude.com/docs/en
 ## Limits
 
 - **Session length:** `LIFETIME` is a hard end for the sandbox, and work does not extend it. Raise it for longer sessions. A trial sandbox lives one hour at most. A pause ends the worker, so do not pause a sandbox during its session.
-- **Trial:** it includes 50 starts of Small sandboxes, and each session uses one.
-- **Follow-up messages:** the session stays open after its worker exits. The next message gets a new sandbox with an empty `/workspace`. A longer `MAX_IDLE` keeps the first sandbox waiting, at the hourly price.
+- **Trial:** it includes 50 starts of Small sandboxes, and each run of `spawn.sh` uses one.
+- **Follow-up messages:** the session stays open after its worker exits. With `spawn.sh`, the next message gets a new sandbox with an empty `/workspace`. A longer `MAX_IDLE` keeps the first sandbox waiting, at the hourly price.
 - **Session resources:** Anthropic refuses `file` and `github_repository` resources with a self-hosted environment. Clone the repository or upload the files in `spawn.sh` before the worker starts.
 - **Root:** the worker and the agent's commands both run as root, so the agent can read the secret of its own session.
 - **System:** the `base` template is Alpine Linux with `bash`, `git`, Python 3, `curl` and `jq`. It has no Node.js: for that, use `-t interpreter`.
@@ -229,8 +231,8 @@ Anthropic bills tokens and [session runtime](https://platform.claude.com/docs/en
 | Sessions stay queued | No poller runs, or each one is busy. Start another poller |
 | `work item … carries no secret` | Update `ant` on the host. Do not pass the environment key instead |
 | `401 Invalid bearer token` in the worker's log | Anthropic refused the secret. Unset `ANTHROPIC_BASE_URL`, or correct it |
-| `lost sandbox …` | The sandbox reached `LIFETIME` or was deleted |
-| `TRIAL_SIZE_RUNNING` | The trial's 4 vCPU are in use. Wait, or start Pro with `lizard billing start-now` |
+| `lost sandbox …` | The sandbox reached `LIFETIME`, was paused or deleted, or your host lost its connection |
+| `TRIAL_SIZE_RUNNING` | The trial has 4 vCPU and each Small sandbox takes 2. Wait, or start Pro with `lizard billing start-now` |
 
 ## Related
 

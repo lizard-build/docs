@@ -13,7 +13,7 @@ The first match wins:
 
 | Order | You have | Lizard builds |
 |---|---|---|
-| 1 | `dockerfilePath` set on the service | That Dockerfile, as it is |
+| 1 | `dockerfilePath` set on the service | That Dockerfile |
 | 2 | A build command or a start command on the service | A Dockerfile written from the commands |
 | 3 | A `Dockerfile` in the root of the build folder | That Dockerfile. On GitHub services, an [incomplete one](/deploy/dockerfile#incomplete-dockerfile) is replaced |
 | 4 | None of these | A Dockerfile written by `lizardpack`, which detects the stack |
@@ -28,12 +28,12 @@ The first match wins:
 |---|---|---|---|
 | Hugo | Hugo config and `content/` | nginx | 80 |
 | Go | `go.mod` or `.go` files | The binary from `./cmd` or the root | 8080 |
-| Node.js | `package.json` | The `start` script, then `main`, then `server.js` or `index.js` | 3000 |
+| Node.js | `package.json` without `deno.json` or `deno.jsonc` | The `start` script, then `main`, then `server.js`, `index.js`, `app.js`, `main.js` or `dist/index.js` | 3000 |
 | Python | `requirements.txt`, `pyproject.toml`, `Pipfile` or `.py` files | The `web:` line of `Procfile`, then Django, then `app.py`, `main.py` or `server.py` | 8000 |
 | Rust | `Cargo.toml` | See the [Rust guide](/framework-guides/rust) | 8080 |
-| Ruby | `Gemfile` | The `web:` line of `Procfile`, then Rails or Puma | 3000 |
+| Ruby | `Gemfile` | The `web:` line of `Procfile`, then Rails or Puma if there is a `config.ru`, then `app.rb` or `main.rb` | 3000 |
 | PHP | `composer.json` or `.php` files | Apache | 80 |
-| Java | `pom.xml` or `build.gradle` | The built `.jar` | 8080 |
+| Java | `pom.xml`, `build.gradle`, `build.gradle.kts`, `mvnw` or `gradlew` | The built `.jar` | 8080 |
 | Static files | `index.html` | nginx | 80 |
 
 - **Node.js frameworks:** Lizard knows Next.js, Nuxt, Remix, Astro, SvelteKit, Docusaurus, VitePress, Vite and Create React App. A static build is served by nginx.
@@ -98,20 +98,20 @@ Clear a setting with an empty value: `--set buildCommand=`.
 
 ## Build-time variables
 
-Variables that start with `VITE_` or `NEXT_PUBLIC_` end up in the browser code, so they must be there during the build. Lizard passes them to the build in two cases:
+Variables that start with `VITE_` or `NEXT_PUBLIC_` end up in the browser code, so they must be there during the build. If `dockerfilePath` is not set, Lizard passes them to the build in two cases:
 
-- the service deploys from GitHub and has no `dockerfilePath`
+- the service deploys from GitHub and has no build or start command
 - the service has a build or start command and builds with Node.js
 
-For `lizard up` without commands, put these values in `.env.production` and commit the file: they are public anyway. No other variable reaches the build. Changing one of them on a running service starts a new build.
+For `lizard up` without commands, put these values in `.env.production` and commit the file: they are public anyway. No other variable of the service reaches the build.
 
 ## What starts a build?
 
 | You do | What happens |
 |---|---|
-| Push to the branch, `lizard up`, `lizard redeploy` | Build and deploy |
-| Change the repository, branch, `rootDirectory`, `dockerfilePath`, `buildCommand`, or a `VITE_` or `NEXT_PUBLIC_` variable | A running service builds at once. For any other, run `lizard redeploy` |
-| Change `startCommand`, `preDeployCommand`, the port or `watchPatterns` | Saved for the next deploy. Run `lizard redeploy` |
+| [Push to the branch](/deploy/github), `lizard up`, `lizard redeploy` | Build and deploy. A push builds nothing if auto-deploy is off, the app is paused, or no changed file is in `rootDirectory` or `watchPatterns` |
+| Change the repository, branch, `rootDirectory`, `dockerfilePath`, `buildCommand`, or a `VITE_` or `NEXT_PUBLIC_` variable | A running service builds at once. If it does not run, or you set CPU or memory in the same command, run `lizard redeploy` |
+| Change `startCommand`, `preDeployCommand` or the port | Saved for the next deploy. Run `lizard redeploy` |
 | Change CPU, memory or any other variable | The app restarts with the new values, without a build |
 
 A new deploy cancels a build that is still running.
@@ -121,7 +121,7 @@ A new deploy cancels a build that is still running.
 1. Lizard builds the image. If the build fails, the running version stays as it is.
 2. The new version starts. For an app with a port and no volume, the old version keeps serving. A [worker](/deploy/workers) or an app with a [volume](/deploy/volumes) stops first, so it is down for a short time.
 3. Lizard connects to the port every two seconds. When the app accepts a connection, traffic moves to it.
-4. If the app is not ready in 30 seconds, or 120 seconds for a worker, the deploy fails. An app that kept its old version goes on serving it.
+4. If the app is not ready in 30 seconds, the deploy fails. An app with a volume has 60 seconds, a worker 150. An app that kept its old version goes on serving it.
 
 An accepted connection does not prove that your app answers well, so open the URL after a deploy.
 
@@ -138,21 +138,23 @@ See the history with [`lizard events`](/observability#events).
 
 ## Go back to an older version
 
-Revert the commit and push, or build an earlier commit of a GitHub service over the REST API. `lizard service show web` prints the service's `id`.
+Revert the commit and push, or build an earlier commit of a GitHub service over the REST API:
 
 ```bash tab=rest
+SERVICE_ID=...   # the id that `lizard service show web` prints
+COMMIT_SHA=...   # the full commit ID
 curl -X POST https://lizard.build/api/apps/$SERVICE_ID/redeploy \
   -H "Authorization: Bearer $LIZARD_API_KEY" \
   -H "Content-Type: application/json" \
-  -d '{"commitSha": "4f2a9c1..."}'
+  -d "{\"commitSha\": \"$COMMIT_SHA\"}"
 ```
 
-The next push builds the newest commit again. For an uploaded app, run `lizard up` from the older code.
+If your service has no Dockerfile and no commands, Lizard still detects the stack from the newest commit of the branch. The next push builds the newest commit again. For an uploaded app, run `lizard up` from the older code.
 
 ## Build cache and limits
 
 - A build uses CPU and memory, billed at the [same rates as a running app](/platform/billing#resource-rates).
-- Lizard keeps package downloads and image layers between builds of one app, and deletes a cache nobody used for 7 days. Change that time or clear the cache in the dashboard under **GitHub Actions → Build cache**. You pay for the space the cache takes.
+- Lizard keeps package downloads and image layers between builds of one app, and deletes a cache nobody used for 7 days. You pay for the space it takes. You can [shorten that time or clear the cache](/ci/cache#clear).
 - A build stops after 30 minutes.
 - The build log keeps the first 2 MB.
 

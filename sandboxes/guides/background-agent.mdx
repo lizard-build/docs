@@ -20,12 +20,13 @@ To build a background coding agent like Codex cloud or Devin, start one sandbox 
 ## 1. Connect the agent and GitHub
 
 ```bash
-lizard agents add anthropic -p my-project   # or: openai, for Codex
+lizard link --project my-project
+lizard agents add anthropic   # or: openai, for Codex
 npm install @lizard-build/sdk
 export LIZARD_API_KEY="liz_..."
 ```
 
-Use an [API key](/api-keys) without scopes. Sign in to Lizard with GitHub, and [install the Lizard GitHub App](https://github.com/apps/lizardbuild/installations/select_target) on the repository. Cloning with `repo`, as below, is not open to every account yet. Without it, [use your own token](#own-token).
+Use an [API key](/api-keys) without scopes. Sign in to Lizard with GitHub, and [install the Lizard GitHub App](https://github.com/apps/lizardbuild/installations/select_target) on a repository you can push to. The app needs write access to contents and pull requests. Cloning with `repo`, as below, is not open to every account yet. Without it, [use your own token](#own-token).
 
 ## 2. Start a run
 
@@ -38,16 +39,20 @@ const lizard = new Lizard({ project: 'my-project' });
 
 type Sent = { promptId: string; conversationId: string };
 type Run = { sandboxId: string; dir: string; next: number } & Partial<Sent>;
+type Created = { sandboxId: string; repo: { fullName: string } };
 
 export async function startRun(repo: string, branch: string, task: string) {
-  const { sandboxId } = await lizard.platform.post<Run>('/api/sandboxes', {
-    projectId: await lizard.projectId(),
-    template: 'claude', // or 'codex'
-    size: 'small',
-    timeoutMs: 2 * 60 * 60 * 1000,
-    repo,
-  });
-  const dir = `/workspace/${repo.split('/')[1]}`;
+  const { sandboxId, repo: clone } = await lizard.platform.post<Created>(
+    '/api/sandboxes',
+    {
+      projectId: await lizard.projectId(),
+      template: 'claude', // or 'codex'
+      size: 'small',
+      timeoutMs: 2 * 60 * 60 * 1000,
+      repo,
+    },
+  );
+  const dir = `/workspace/${clone.fullName.split('/')[1]}`;
   const sandbox = await lizard.connect(sandboxId);
   const ready = await sandbox.process.exec(
     'until [ -d "$DIR" ]; do sleep 1; done; cd "$DIR" && git switch -c "$BRANCH"',
@@ -55,7 +60,7 @@ export async function startRun(repo: string, branch: string, task: string) {
   );
   if (ready.exitCode !== 0) {
     await sandbox.kill();
-    throw new Error(`${repo} was not cloned`);
+    throw new Error(ready.stderr || 'Repository setup failed');
   }
   return sendPrompt({ sandboxId, dir, next: 0 }, task);
 }
@@ -98,7 +103,7 @@ export async function follow(run: Run) {
 }
 ```
 
-`follow` returns nothing while the agent works, and then the last event with `text` or `error`.
+`follow` returns `undefined` while the agent works, and then the last event: `finished` with `text`, `failed` with `error`, or `interrupted` with neither.
 
 ## 4. Open a pull request and delete the sandbox
 
@@ -106,7 +111,7 @@ export async function follow(run: Run) {
 export async function openPullRequest(run: Run, title: string, body: string) {
   const sandbox = await lizard.connect(run.sandboxId);
   const pr = await sandbox.process.exec(
-    'git add -A; git diff --cached --quiet || git commit -qm "$TITLE";' +
+    'git add -A && (git diff --cached --quiet || git commit -qm "$TITLE") &&' +
       ' git push -qu origin HEAD &&' +
       ' { gh pr view --json url -q .url 2>/dev/null ||' +
       ' gh pr create --title "$TITLE" --body "$BODY"; }',
@@ -117,16 +122,17 @@ export async function openPullRequest(run: Run, title: string, body: string) {
 }
 ```
 
-Then call `sandbox.kill()`. The title and the text go in as variables, so no shell reads what a model or a user wrote. Commits carry the name `Sandbox` until you set `git config user.name`.
+Then delete the sandbox: `await (await lizard.connect(run.sandboxId)).kill()`. The title and the text go in as variables, so the shell never runs what a model or a user wrote. Commits carry the name `Sandbox` until you set `git config user.name`.
 
 ## 5. Continue the same conversation later
 
-To let the agent answer review comments, pause the sandbox after the pull request in place of deleting it. The files and the conversation stay:
+To let the agent answer review comments, call `sandbox.pause()` after the pull request in place of `kill()`. The files and the conversation stay. When a comment comes, resume the sandbox and send the next prompt:
 
 ```ts
+const sandbox = await lizard.connect(run.sandboxId);
 await sandbox.resume();
 await sandbox.waitForStatus('running');
-await sandbox.setTimeout(2 * 60 * 60 * 1000); // two hours from now
+await sandbox.setTimeout(2 * 60 * 60 * 1000); // two hours from now, on Pro
 run = await sendPrompt(run, 'Rename the function as the reviewer asked.');
 ```
 

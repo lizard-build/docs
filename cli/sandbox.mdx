@@ -50,7 +50,7 @@ These options choose the machine:
 | `--region <code>` | Region. Default: `us-east-1`, or the region of the volume or snapshot |
 | `-p, --project <id>` | Project name, slug or ID |
 
-`nano` works with `base`, `claude` and `codex`; `mini` with those and `interpreter`. `t3os` needs `medium` or larger. `large` and `big` start after your first payment. See [Templates and sizes](/sandboxes/templates).
+`nano` runs `base`, `claude` and `codex`; `mini` also runs `interpreter` and `desktop`. `t3os` needs `medium` or larger. `large` and `big` start after your first payment, `big` only in the US. See [Templates and sizes](/sandboxes/templates).
 
 These set how long it lives:
 
@@ -70,19 +70,19 @@ These put something in it at the start:
 |---|---|
 | `--snapshot <id>` | Files of a [snapshot](#lizard-sandbox-snapshot) |
 | `--volume <name-or-id>` | A [Persistent Volume](/sandboxes/volumes) at `/workspace` |
-| `--repo <owner/name>` | A GitHub repository in `/workspace/<name>`. The sandbox can push to it and open pull requests, and reaches no other repository |
+| `--repo <owner/name>` | Clones this GitHub repository into `/workspace/<name>`. The sandbox reaches no other repository. It can push and open pull requests if both you and the Lizard GitHub App have write access |
 | `--repo-workflows` | With `--repo`: it may also change `.github/workflows` |
 | `-e, --environment <name>` | An [environment](#lizard-sandbox-environments) of the project. `default` is the project's own. Without `-e`, it gets none |
-| `--with-token [key]` | Signs in `lizard` inside the sandbox with [a key of its own](/cli/account#keys-inside-a-sandbox). Leave out the value |
+| `--with-token [key]` | Signs in `lizard` inside the sandbox with [a key of its own](/cli/account#keys-inside-a-sandbox). Leave out the value. `base` has no Lizard CLI, so choose another template |
 
-`--repo` needs GitHub connected and the Lizard GitHub App installed for the owner of the repository.
+`--repo` needs [GitHub connected](/cli/apps#lizard-git) and the Lizard GitHub App installed for the owner of the repository. An API key limited to projects or workspaces can't use it. Not every account has `--repo` yet.
 
 These limit or route its network:
 
 | Option | What it does |
 |---|---|
 | `--no-internet` | No internet and no public ports, for as long as it lives. Commands and files still work |
-| `--allow-host <host>` | With no internet, still allows this name (`pypi.org`, `*.pythonhosted.org`, ports 80 and 443) or IPv4 address or range (every port). Repeat for more. Turns on `--no-internet` |
+| `--allow-host <host>` | No internet except this name (`pypi.org`, `*.pythonhosted.org`, ports 80 and 443) or public IPv4 address or range (every port). Repeat for up to 50. A name also [opens DNS](/sandboxes/network) |
 | `--proxy <url>` | Sends its internet traffic through your proxy. See [`proxy`](#lizard-sandbox-proxy) |
 
 These give it a schedule, so it wakes, runs something and sleeps again:
@@ -100,23 +100,24 @@ These give it a schedule, so it wakes, runs something and sleeps again:
 | `--agent <agent>` | Agent for the prompt. Default: the one of the `claude` or `codex` template |
 | `-m, --model <model>` | Model for the prompt |
 | `--effort <level>` | `minimal`, `low`, `medium`, `high` or `xhigh` |
-| `--run-timeout <duration>` | Stops a run after this long. Default: `10m` |
+| `--run-timeout <duration>` | Stops a run after this long: `10s` to `6h`. Default: `10m` |
 | `--schedule-name <name>` | Label of the schedule |
 
-Pass one of `--every`, `--daily-at` and `--cron`, and one of `--command`, `--prompt` and `--prompt-file`. Without `--timeout`, a sandbox with a schedule pauses after 5 minutes and wakes for each run. [Schedules](/sandboxes/schedules) explains the rest.
+Pass one of `--every`, `--daily-at` and `--cron`, and one of `--command`, `--prompt` and `--prompt-file`. Without `--timeout` and `--on-timeout`, the sandbox pauses after 5 minutes and wakes for each run. During the trial, Lizard deletes it and its schedule after 1 hour. [Schedules](/sandboxes/schedules) explains the rest.
 
 Some examples:
 
 ```bash
 lizard sandbox create -t claude --timeout 2h
-lizard sandbox create --volume agent-workdir --timeout 8h
+lizard volume create agent-workdir
+lizard sandbox create --volume agent-workdir --timeout 1h
 lizard sandbox create --allow-host pypi.org --allow-host '*.pythonhosted.org'
-lizard sandbox create --every 10m --command "python3 /workspace/job.py"
+lizard sandbox create --every 10m --command "date >> /workspace/runs.log"
 ```
 
 | Error | What to do |
 |---|---|
-| `PAYMENT_REQUIRED` | Start the trial or Pro: `lizard billing start` |
+| `PAYMENT_REQUIRED` | Start a plan, pay the open invoice or raise your spending cap: `lizard billing open` |
 | `SANDBOX_LIMIT_REACHED`, `TRIAL_SIZE_RUNNING` | Pause or delete a sandbox. See [Limits](/platform/limits) |
 | `SANDBOX_SIZE_NOT_ALLOWED`, `TRIAL_SANDBOX_SIZE` | Pick another size, template or region |
 | `TRIAL_SANDBOX_REGION` | Use a US region during the trial |
@@ -175,13 +176,11 @@ lizard sandbox idle-timeout <id> <duration>
 |---|---|
 | `<duration>` | `1m` to `7d`, or milliseconds. `off` turns it off |
 
-A sandbox is idle when it uses almost no CPU, sends almost nothing, and gets no commands, file calls or requests. The lifetime goes on in the meantime, so set `--timeout` longer than the idle time, or to `0`.
-
-Not every account has this yet; without it, the CLI prints `IDLE_PAUSE_UNAVAILABLE`.
+A sandbox is idle when it uses almost no CPU or bandwidth and gets no commands, file calls, terminal input or requests to its ports. Status checks don't count. Set `--timeout` longer than the idle time, or to `0` on paid plans.
 
 ### `lizard sandbox exec`
 
-Runs a command in the sandbox, prints its output and exits with its exit code.
+Runs a command in the sandbox, prints its output and exits with its exit code. You get up to 512 KiB of output, `stdout` and `stderr` together.
 
 ```bash
 lizard sandbox exec <id> -- <command...>
@@ -196,7 +195,8 @@ lizard sandbox exec $SB -- sh -c 'cd /workspace && ls | wc -l'
 `exec` waits 150 seconds at most, then exits `4` with `EXEC_TIMEOUT`. Start longer jobs in the background and read their log:
 
 ```bash
-lizard sandbox exec $SB -- sh -c 'nohup make test > /tmp/job.log 2>&1 &'
+lizard sandbox exec $SB -- sh -c \
+  'nohup sh -c "date && sleep 180 && date" > /tmp/job.log 2>&1 &'
 lizard sandbox exec $SB -- tail -n 50 /tmp/job.log
 ```
 
@@ -246,7 +246,7 @@ Gives a port of the sandbox an HTTPS URL.
 lizard sandbox expose <id> <port>
 ```
 
-The URL it prints carries an access token, so anyone who has it can open the port. Requests without the token get `401`. The program must listen on `0.0.0.0`. See [Preview URLs](/sandboxes/preview-urls).
+The URL it prints carries an access token. Keep it private: the token opens every port you expose on this sandbox. Requests without it get `401`. The program must listen on `0.0.0.0`. See [Preview URLs](/sandboxes/preview-urls).
 
 ### `lizard sandbox unexpose`
 
@@ -267,12 +267,12 @@ lizard sandbox desktop <id> [options]
 | Option | What it does |
 |---|---|
 | `--open` | Opens the desktop in your browser |
-| `--view-only` | Gives the link that only watches |
+| `--view-only` | Prints only the link that watches |
 | `--resolution <WxH>` | Screen size, `640x480` to `3840x2160` |
 | `--status` | Shows the state and links, and starts nothing |
 | `--stop` | Stops the desktop and removes its URL |
 
-Anyone with the link controls the sandbox. Treat it like a password.
+Anyone with the control link controls the sandbox. Treat it like a password. With `--json` or in a pipe, you always get both links: share `viewOnlyUrl` with people who only watch.
 
 ### `lizard sandbox vnc`
 
@@ -327,7 +327,7 @@ lizard sandbox snapshot <id> --name <name> [options]
 | Option | What it does |
 |---|---|
 | `--name <name>` | Required. Name of the snapshot |
-| `--account-wide` | Lets you use it in every project of the workspaces you own, in the same region. Default: its own project only |
+| `--account-wide` | Lets you use it in every project of the workspaces with the same owner, in the same region. Default: its own project only |
 | `--no-wait` | Returns before the snapshot is ready |
 
 If the sandbox has a Persistent Volume, the snapshot also holds a copy of its files. You pay for the disk space of a snapshot until you delete it.
@@ -383,8 +383,10 @@ lizard sandbox snapshot-update <snapshot-id> --project-only
 
 | Option | What it does |
 |---|---|
-| `--account-wide` | In every project of the workspaces you own, in the same region |
+| `--account-wide` | In every project of the workspaces with the same owner, in the same region |
 | `--project-only` | Only in its own project |
+
+Only the person who took the snapshot or the owner of the workspace can change this, and not with a limited API key. Not every account has account-wide snapshots yet.
 
 ### `lizard sandbox snapshot-rm`
 
@@ -502,7 +504,7 @@ lizard sandbox schedule <id> [options]
 | `--prompt <text>`, `--prompt-file <path>` | Prompt for a coding agent |
 | `--agent <agent>` | Agent for the prompt. Default: `codex` |
 | `-m, --model <model>`, `--effort <level>` | Model and reasoning effort for the prompt |
-| `--timeout <duration>` | Stops a run after this long. Default: `10m`, at most `6h` |
+| `--timeout <duration>` | Stops a run after this long: `10s` to `6h`. Default: `10m` |
 | `--name <name>` | Label of the schedule |
 | `--disabled` | Creates it switched off |
 
@@ -578,7 +580,7 @@ lizard sandbox schedule-runs [schedule-id] [options]
 |---|---|
 | `[schedule-id]` | Only this schedule |
 | `-n, --limit <n>` | How many runs, up to `200`. Default: `20` |
-| `-o, --output` | Prints the full output of the latest run |
+| `-o, --output` | Prints the end of the latest run's output, up to 16 KiB. Not with `--json` |
 | `-p, --project <id>` | Project, when you give no schedule |
 
 ### `lizard sandbox unschedule`
@@ -628,7 +630,7 @@ lizard sandbox environment-create <name> [--copy-from <name>]
 
 | Argument or option | What it does |
 |---|---|
-| `<name>` | Up to 40 letters, digits, spaces and `.` `_` `-` |
+| `<name>` | Up to 40 letters (`a`–`z`), digits, spaces and `.` `_` `-`, with a letter or digit first. Not `default`, `none` or a name that starts with `senv_` |
 | `--copy-from <name>` | Copies the variables of another one. `default` is the project's own |
 
 ### `lizard sandbox environment-set`
@@ -696,7 +698,7 @@ Connects the accounts and API keys that coding agents use in sandboxes. A projec
 lizard agents [-p <project>]
 ```
 
-All `agents` commands take `-p, --project <id>`. Default: [the linked project, then your default](/cli#how-the-cli-finds-the-project).
+Only `lizard agents` itself takes `-p`. The commands below ignore it and use [the linked project, then your default](/cli#how-the-cli-finds-the-project). To change another project, link a folder to it first.
 
 | Agent | Name | Credentials it can use |
 |---|---|---|
@@ -770,7 +772,7 @@ lizard agents use <agent> [options]
 
 | Argument or option | What it does |
 |---|---|
-| `<agent>` | `codex`, `claude`, `grok`, `pi`, `opencode` or `prime` |
+| `<agent>` | `codex`, `claude`, `grok`, `pi`, `opencode`, `prime`, `gemini` or `kimi` |
 | `--credential <name>` | Credential to use, for Codex, Claude Code and Grok |
 | `-m, --model <model>` | Default model. `none` clears it |
 | `--effort <level>` | Default reasoning effort. `none` clears it |
@@ -783,12 +785,12 @@ lizard agents use codex --credential openai --effort high
 
 ## `lizard shared-volume`
 
-Manages [Shared Volumes](/sandboxes/shared-volumes): one disk that several running sandboxes use at the same time. Alias: `lizard svol`. Not every account has them yet.
+Manages [Shared Volumes](/sandboxes/shared-volumes): one disk that several running sandboxes use at the same time. Alias: `lizard svol`.
 
 All `shared-volume` commands take `-p, --project <id>`.
 
 ```bash
-lizard shared-volume create team --size 20
+lizard shared-volume create team --size 5
 lizard shared-volume attach team $SB --path /mnt/team
 ```
 
@@ -802,7 +804,7 @@ lizard shared-volume create <name> --size <gb> [options]
 
 | Argument or option | What it does |
 |---|---|
-| `<name>` | Lower-case letters, digits and dashes, up to 63 |
+| `<name>` | Lower-case letters, digits and dashes, up to 63, with no dash at the start. Unique in the project |
 | `--size <gb>` | Required. Size in whole GB, up to `100` |
 | `--region <region>` | Region, the same as the sandboxes that will use it. Default: `us-east-1` |
 

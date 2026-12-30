@@ -5,7 +5,7 @@ description: "Use Lizard CLI from scripts, CI and coding agents: when it prints 
 
 # JSON output
 
-Every command can print JSON, and does so by itself when its output is not a terminal. Data goes to stdout; progress, notes and warnings go to stderr.
+Most commands print JSON with `--json` or when stdout isn't a terminal. Data goes to stdout. Progress, notes and warnings go to stderr.
 
 ```bash
 lizard sandbox list --json
@@ -14,13 +14,13 @@ lizard ps | jq '.apps[].name'    # a pipe also gets JSON
 
 There are exceptions:
 
-- `lizard run`, `lizard sandbox exec` and `lizard sandbox files cat` print the output or the file as it is, never JSON. Errors of the CLI are still JSON.
+- `lizard run`, `lizard sandbox exec`, `lizard sandbox files cat` and `lizard browser download <id> <name> -o -` print the output or the file as it is, even with `--json`.
 - `lizard service show` and `lizard config apply --dry-run` always print JSON.
-- `lizard skills get` prints Markdown and `lizard <command> --help` prints text, also in a pipe. Add `--json` to get JSON.
+- `lizard skills get`, `lizard browser cdp`, `lizard browser upload`, `--help` and `--version` print JSON only with `--json`, also in a pipe.
 
 ## Errors
 
-A command that fails prints one object on stdout and exits with a code other than `0`:
+A command that fails exits with a code other than `0`. Most errors are one object on stdout:
 
 ```json
 {
@@ -33,6 +33,8 @@ A command that fails prints one object on stdout and exits with a code other tha
   }
 }
 ```
+
+A failed `--wait` or build can print its status or last event instead. Unknown options give JSON only with `--json`.
 
 | Field | What it holds |
 |---|---|
@@ -62,13 +64,13 @@ A failed `--wait`, build or deploy exits `1`.
 | `error.code` | What happened | What to do |
 |---|---|---|
 | `NOT_AUTHENTICATED` | Nobody is signed in | Set `LIZARD_TOKEN`. Outside CI, `error.body.login` holds a link for the person to open |
-| `PAYMENT_REQUIRED` | The account has no plan, or its trial usage ran out | Run `lizard billing start` or `lizard billing start-now`. The message has a link |
+| `PAYMENT_REQUIRED` | No plan, trial usage spent, unpaid invoice or spending cap reached | Check [`error.body.status`](/rest-api#payment-required) and follow the link in the message |
 | `ACCOUNT_SCOPE_REQUIRED` | The key is limited to projects or workspaces, and this command needs the whole account | Use a key without a scope, or sign in |
 | `PROJECT_DELETED` | The project is in the trash | Use another project |
-| `SANDBOX_LIMIT_REACHED` | The account runs its maximum of sandbox vCPU | Pause or delete a sandbox |
+| `SANDBOX_LIMIT_REACHED` | This start would exceed the vCPU or sandbox count limit | Pause or delete a sandbox |
 | `SANDBOX_RATE_LIMITED` | Too many sandbox starts | Wait `error.body.retryAfterS` seconds, if it is there |
-| `TRIAL_SIZE_RUNNING` | The trial's 4 vCPU of sandboxes are in use | Pause or delete a sandbox |
-| `TRIAL_SANDBOX_LIFETIME` | A trial sandbox can live 1 hour at most | Pass a shorter `--timeout`; see `error.body.latestExpiresAt` |
+| `TRIAL_SIZE_RUNNING` | This start would exceed the trial's 4 vCPU | Pause or delete a sandbox |
+| `TRIAL_SANDBOX_LIFETIME` | A trial sandbox can live at most 1 hour | Shorten `--timeout`. Check `error.body.maxTimeoutMs` |
 | `WORKSPACE_SANDBOX_LIMIT`, `WORKSPACE_USAGE_LIMIT` | A [limit the workspace owner set](/cli/projects#lizard-workspace) is reached | Free something, or ask the owner |
 | `region_unavailable` | The region takes no new sandboxes | Use one from `error.body.availableRegions` |
 | `EXEC_TIMEOUT` | `lizard sandbox exec` waited 150 seconds; the command may still run | Start long jobs [in the background](/cli/sandbox#lizard-sandbox-exec) |
@@ -77,13 +79,13 @@ A failed `--wait`, build or deploy exits `1`.
 
 ## Confirmations
 
-Without a terminal, a command that deletes something or charges money needs `-y`:
+Without a terminal, some commands that delete something or charge money need `-y`:
 
 ```bash
 lizard service delete api -y --json
 ```
 
-Without it, most of them fail with `Use -y to confirm in non-interactive mode`. These delete without asking: `lizard sandbox rm`, `lizard sandbox snapshot-rm`, `lizard volume rm`, `lizard shared-volume rm`, `lizard keys rm` and `lizard workspace rm`.
+Others delete without asking, including `lizard browser profile delete`, `lizard sandbox rm`, `lizard sandbox snapshot-rm`, `lizard volume rm`, `lizard shared-volume rm`, `lizard keys rm` and `lizard workspace rm`.
 
 ## Commands that stream
 
@@ -100,8 +102,8 @@ Without it, most of them fail with `Use -y to confirm in non-interactive mode`. 
 | `event` | Meaning |
 |---|---|
 | `log` | A line of the build log |
-| `done` | The build finished. With `--ci`, this is the last line |
-| `error` | The build failed; see `message` |
+| `done` | The build and deploy finished. With `--ci`, this is the last line |
+| `error` | The build or deploy failed, or a newer deploy replaced it. See `message` |
 | `deployed` | The app runs. `url` is `null` for a worker |
 | `failed` | The app did not start |
 | `deploying` | The app was still starting when the CLI stopped waiting |
@@ -132,7 +134,7 @@ lizard init --name my-project
 lizard up --ci --service api
 ```
 
-`up --ci` prints the build log and exits with the result of the build. It does not wait until the app runs.
+`up --ci` streams the build log and exits `1` if the build or deploy fails. If a long build is still running when the CLI stops waiting, it exits `0`. It does not check the app itself at the end.
 
 If a connection drops, the CLI repeats commands that only read, twice at most. It never repeats a command that changes something.
 

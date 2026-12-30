@@ -21,7 +21,7 @@ curl https://lizard.build/api/auth/me \
   -H "Authorization: Bearer $LIZARD_API_KEY"
 ```
 
-You get your account: `id`, `username`, `email`, `plan` and more. Then start a sandbox. Every sandbox belongs to a project, so take a project `id` from the first call:
+You get your account: `id`, `username`, `email`, `plan` and more. A [scoped key](#what-a-scoped-key-can-reach) gets only its scopes. Then start a sandbox. Every sandbox belongs to a project, so take a project `id` from the first call:
 
 ```bash
 curl https://lizard.build/api/projects \
@@ -39,7 +39,7 @@ curl -X POST https://lizard.build/api/sandboxes \
 https://lizard.build
 ```
 
-Every path starts with `/api`. This one address serves all regions. The region is a field of the app, database or sandbox: [list the regions](/rest-api/platform#list-regions) and send one as `region` when you create something. Without it you get `us-east-1`.
+Every path starts with `/api`. This one address serves all regions. To pick a region, send `region` when you create something. Without it, [apps and databases](/rest-api/platform#list-regions) go to `us-east-1`, and a [sandbox](/rest-api/sandboxes#list-sandbox-regions) goes to the region of its snapshot or volume, or else to the first open one.
 
 ## Send the key
 
@@ -71,7 +71,7 @@ Answers to a scoped key leave out people: member lists are empty or refused, and
 - A request body can be up to 150 MB, or 200 MB when you [write a file](/rest-api/sandboxes#write-a-file) to a sandbox.
 - Answers are JSON, except streams, downloaded files and empty 204 answers.
 - IDs are opaque strings. Don't parse them.
-- Times are Unix milliseconds. Metric series use Unix seconds.
+- Times are Unix milliseconds or ISO 8601 strings. Metric series use Unix seconds.
 - Two paths contain a colon: `config:apply` and `variables:refs`. Send it as it is.
 
 ## Read an error
@@ -85,7 +85,7 @@ An error has an HTTP status and a JSON body in one of these forms:
 | `{"error": "ACCOUNT_SCOPE_REQUIRED", "message": "..."}` | `error`, in capitals |
 | `{"statusCode": 404, "error": "Not Found", "message": "..."}` | No code: the path does not exist or the body could not be read |
 
-So read `code` first, then `error` if it is in capitals. For a person, show `message` if there is one, else `error`. When a field is wrong, `error` is a sentence or a JSON string with `fieldErrors`.
+So read `code` first, then `error` if it is in capitals. For a person, show `message` if there is one, else `error`. When a field is wrong, `details` lists each `path` and `message`, or `error` holds a sentence or a JSON string with `fieldErrors`.
 
 ## Error codes
 
@@ -104,12 +104,12 @@ So read `code` first, then `error` if it is in capitals. For a person, show `mes
 | 409 | varies | The name is taken, the thing is paused or busy, or its project is in the trash |
 | 410 | none | The endpoint is gone. The body names the new one |
 | 413 | `FILE_TOO_LARGE` | Send a smaller file, or use `lizard sandbox files put`, which sends it in pieces |
-| 429 | `SANDBOX_LIMIT_REACHED` | Too much vCPU runs at once. Pause or delete a sandbox |
-| 429 | `SANDBOX_RATE_LIMITED` | Too many sandbox starts. Wait `retryAfterS` seconds |
+| 429 | `SANDBOX_LIMIT_REACHED` | This start would go over your vCPU or sandbox limit. Pause or delete a sandbox |
+| 429 | `SANDBOX_RATE_LIMITED` | Too many sandbox starts. Wait before retrying |
 | 429 | `EXEC_LIMIT_REACHED` | Too many commands run at once. Wait for one to end |
 | 429 | `WORKSPACE_SANDBOX_LIMIT`, `WORKSPACE_USAGE_LIMIT` | The workspace reached a limit its owner set |
 | 500 | varies | Something failed in Lizard. `error` has the message |
-| 502 | varies | A later step failed. For `config:apply` your change is saved: send it again |
+| 502 | varies | A later step failed. For `config:apply` your change is saved: send it again with the `revision` from the answer |
 | 503 | `region_unavailable` | Pick another region, or leave `region` out |
 | 503 | `UPLOADS_BUSY` | Send the file again after the seconds in `Retry-After` |
 
@@ -141,17 +141,17 @@ When a workspace can't pay for what you start, you get a 402:
 
 ## Rate limits
 
-Lizard does not count plain requests. It limits what you start: vCPU that runs at once, sandbox starts per minute, hour and day, and commands at once. The numbers depend on your plan: see [Limits](/platform/limits).
+Lizard limits how much vCPU and how many commands run at once. The trial also limits sandbox starts per minute, hour and day. See [Limits](/platform/limits). Domain search takes 30 requests a minute from one IP address.
 
-A 429 for sandbox starts has a `Retry-After` header and the same number in `retryAfterS`. Don't ask for a status in a tight loop: builds, logs and commands can be [streamed](#streaming).
+A 429 for too many sandbox starts can have a `Retry-After` header and the same number in `retryAfterS`. Don't ask for a status in a tight loop: [stream](#streaming) builds, logs and commands.
 
 ## Retry without doing it twice
 
 - `GET`, `PUT` and `DELETE` are safe to send again.
-- To [run a command](/rest-api/sandboxes#run-a-command) once even if you retry, send an `Idempotency-Key` header. Other endpoints ignore it.
+- To [run a command](/rest-api/sandboxes#run-a-command) once even if you retry, send an `Idempotency-Key` header. `POST /api/browsers` and `POST /api/browser-ips` also accept it.
 - `POST` to create a sandbox starts a new one each time. After a timeout, [list your sandboxes](/rest-api/sandboxes#list-sandboxes) before you try again.
-- To create a volume once, send `"getOrCreate": true`.
-- An app or upload with a name that exists in the project updates that app and deploys it again.
+- To create a named sandbox volume once, send `"getOrCreate": true`.
+- An app or upload with a name that exists in the project updates that app. It also deploys it again, unless you send `skipInitialDeploy: true` for the app.
 
 ## Pagination
 
@@ -159,10 +159,12 @@ Most lists come whole, in one array. These come in pages:
 
 | Endpoint | Page size | Next page |
 |---|---|---|
+| `GET /api/browsers`, `GET /api/browser-profiles` | `limit`, 1 to 100, default 50 | `cursor` = the last `nextCursor` |
+| `GET /api/domains/search` | 30 after the featured ones | `offset=0`, then `offset` = the last `nextOffset` |
 | `GET /api/billing/transactions` | `limit`, 1 to 100, default 20 | `cursor` = the last `nextCursor`. `null` means the end |
 | `GET /api/apps/:id/logs/history` | `limit`, up to 2000, default 200 | `before` = the last `oldest` |
 | `GET /api/builds/:id/log-chunk` | `size`, 1000 to 200000 characters, default 20000 | `before` = the last `start` |
-| `GET /api/sandboxes/:id/events` | `limit`, up to 9999, default 200 | `after` = the last `next` |
+| `GET /api/sandboxes/:id/events` | `limit`, up to 1000, default 200 | `after` = the last `next` |
 
 ## Streaming
 
