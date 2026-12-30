@@ -1,0 +1,234 @@
+---
+title: "lizard gha: GitHub Actions runners from the CLI"
+description: "Reference for lizard gha: check the setup of GitHub Actions runners, connect an organization, move workflows, list jobs and check free room, with every flag."
+---
+
+# lizard gha
+
+Set up and check [GitHub Actions runners](/ci) for a repository. Run `lizard gha` inside the repository, do the one thing it says, then run it again. It never waits for a browser, and you can repeat it at any time.
+
+```bash
+lizard gha [flags]
+lizard gha connect [flags]
+lizard gha project [project] [flags]
+lizard gha migrate [flags]
+lizard gha jobs [flags]
+lizard gha capacity [flags]
+```
+
+**Which repository.** The CLI uses the GitHub remote of the folder you are in: `origin` first, then any other. Pass `--repo owner/name` for another one. A `--repo` right after `lizard gha` counts for the subcommand too.
+
+**Sign in.** Use your own login from [`lizard login`](/cli#lizard-login). An API key works only with `lizard gha capacity`. The other commands stop with exit code `2`.
+
+## `lizard gha`
+
+Shows where the setup stands and the next step. Once the repository is connected, it also reads the workflow files in this folder and lists the jobs that would move, the jobs already on Lizard and the jobs that stay.
+
+```bash
+lizard gha [--repo <owner/name>] [--require-ready]
+```
+
+| Flag | What it does |
+| --- | --- |
+| `--repo <owner/name>` | The GitHub repository |
+| `--require-ready` | Exit `1` unless the verdict is `READY` |
+
+The exit code is `0` whenever the state is known, ready or not. The command reads up to 50 `.yml` and `.yaml` files in `.github/workflows`. It fetches the branch first and tells you to run `git pull` when your workflow files are older than GitHub's.
+
+Each answer has a verdict: `READY`, `NOT_READY` (a step is left) or `BLOCKED` (trying again does not help). See [States](#states) for the full list.
+
+## `lizard gha connect`
+
+Connects the repository's organization, or your own GitHub account, to your Lizard account. Your account then pays for its runner jobs. The GitHub App has to be installed first; `lizard gha` prints its link.
+
+```bash
+lizard gha connect [--repo <owner/name>] [--project <project>]
+```
+
+| Flag | What it does |
+| --- | --- |
+| `--repo <owner/name>` | The GitHub repository |
+| `--project <project>` | Bill this repository's jobs to a project, by name or ID. It must be in a workspace you own |
+
+If something else has to happen first, the command prints that step instead.
+
+## `lizard gha project`
+
+Sets the Lizard project that pays for this repository's jobs. Its runs then show in that project too.
+
+```bash
+lizard gha project [project] [--repo <owner/name>] [--default]
+```
+
+| Argument or flag | What it does |
+| --- | --- |
+| `project` | Project name or ID. Without it, the CLI takes the project this folder is [linked](/cli/projects#lizard-link) to |
+| `--repo <owner/name>` | The GitHub repository |
+| `--default` | Go back to your account's default project |
+
+```bash
+lizard gha project my-project
+```
+
+## `lizard gha migrate`
+
+Changes `runs-on` to Lizard runners in the workflow files of this folder. It edits files and nothing else: commit and push them to apply the change. Comments and layout stay.
+
+```bash
+lizard gha migrate [--size <size>] [--job <job=size...>] [--cache] [--docker]
+                   [--dry-run] [--force] [--repo <owner/name>]
+```
+
+| Flag | What it does |
+| --- | --- |
+| `--size <size>` | `small`, `medium` or `large` for every job that moves. Without it, the CPU count in the old label decides, else `medium` |
+| `--job <job=size...>` | Size of one job, by its ID in the workflow. Repeat it for more jobs |
+| `--cache` | Use Lizard's checkout and cache actions |
+| `--docker` | Use Lizard's two Docker build actions |
+| `--dry-run` | Show the changes and write nothing |
+| `--force` | Edit the files even if the setup is not ready or the folder is behind GitHub |
+| `--repo <owner/name>` | The GitHub repository. The folder must be a checkout of it |
+
+Preview a change, then write it with one larger job and the cached actions:
+
+```bash
+lizard gha migrate --dry-run
+lizard gha migrate --job build=large --cache --docker
+```
+
+- Until the repository is ready, the command changes nothing and prints the missing step. Jobs moved too early would wait for a runner.
+- A job already on Lizard changes size only when you name it with `--job`.
+- For Big runners, write `runs-on: lizard-big-ubuntu-2404` in the file yourself.
+- During the trial, a job gets a smaller size when the trial's jobs of its size are used up.
+
+[Which jobs move](/ci/quickstart#which-jobs-move) and [what the cached actions do](/ci/cache) are on their own pages.
+
+## `lizard gha jobs`
+
+Lists recent jobs on Lizard runners, newest first: when, workflow, job, result and branch. If a runner failed to start, the reason is below the table.
+
+```bash
+lizard gha jobs [--repo <owner/name>] [--all] [--limit <n>]
+```
+
+| Flag | What it does |
+| --- | --- |
+| `--repo <owner/name>` | The GitHub repository |
+| `--all` | Jobs of every repository you connected |
+| `--limit <n>` | How many jobs, 1 to 200. Default 20 |
+
+## `lizard gha capacity`
+
+Shows how many more jobs of each size would start now. A script can use it to choose a `runs-on` label before GitHub sends the job.
+
+This command is not open to every account yet. Without access it says `Not found` and exits with code `3`.
+
+```bash
+lizard gha capacity [--size <size>] [--check]
+```
+
+| Flag | What it does |
+| --- | --- |
+| `--size <size>` | Only `small`, `medium`, `large` or `big`, or its `runs-on` label |
+| `--check` | Exit `1` when no job of that size would start now. Needs `--size` |
+
+Each row has the label, your running and queued jobs, the oldest wait, how many can start now, and what limits them:
+
+| `limited by` | `limitedBy` in JSON | Meaning |
+| --- | --- | --- |
+| `your account's job limit` | `account-jobs` | You are at the number of jobs your account may run at once |
+| `your account's vCPU limit` | `account-vcpu` | You are at [your plan's vCPU](/ci/limits) |
+| `runner pool full` | `pool` | Every runner is busy |
+| `trial jobs used up` | `trial` | The trial has no jobs of this size left |
+| `not set up` | `not-enabled` | The account has no access to runners |
+
+The number is an estimate and reserves nothing. An API key works here if it has no scopes. The same data comes from the REST API:
+
+```bash
+curl https://lizard.build/api/gha/capacity \
+  -H "Authorization: Bearer $LIZARD_API_KEY"
+```
+
+In Lizard SDK, call `lizard.githubActions.capacity()` in TypeScript or `lizard.github_actions.capacity()` in Python.
+
+## JSON output
+
+Add `--json` to any of these commands. `lizard gha`, `connect` and `project` print `state`, `verdict`, `message`, `next`, `repo`, `lizardAccount`, `installationId`, `billedTo`, `trial`, `sizes`, `recentJobs` and `howToUse`. Once the repository is ready there is also `workflows`.
+
+`next` is the step to do, written so a script or an agent can act on it:
+
+| Field | Meaning |
+| --- | --- |
+| `actor` | Who does it: `user`, `org_owner`, `agent` (the command can run it) or `none` |
+| `say` | What to do, in words |
+| `url` | The page to open |
+| `command` | The command to run, or to run after the page |
+| `confirm` | `true` when the user should agree first |
+
+| Command | Fields |
+| --- | --- |
+| `lizard gha migrate` | `repo`, `dryRun`, `filesChanged`, `moves`, `kept`, `errors`, `trial`, `next`, `howToUse` |
+| `lizard gha jobs` | `repo`, `jobs`. Each job has `id`, `repo`, `workflow`, `job`, `status`, `conclusion`, `branch`, `url`, `runner`, `createdAt`, `finishedAt`, `error` |
+
+[JSON output](/cli/json) has the rules for all commands.
+
+## States
+
+`state` in the JSON says what `lizard gha` found.
+
+| State | Meaning |
+| --- | --- |
+| `GITHUB_NOT_LINKED` | Your Lizard account has no GitHub account connected |
+| `APP_NOT_INSTALLED` | The Lizard GitHub App is not on the organization |
+| `PERSONAL_APP_NOT_INSTALLED` | Lizard Personal Runners is not on your own account |
+| `REPO_NOT_IN_INSTALLATION` | The app has no access to this repository |
+| `INSTALLATION_SUSPENDED` | The app is suspended on GitHub |
+| `PERMISSIONS_PENDING` | An owner has not accepted the app's new permissions |
+| `NOT_CONNECTED` | The app is installed, and no Lizard account is connected |
+| `NOT_ORG_OWNER` | Only an owner of the organization can connect it |
+| `CONNECTED_TO_OTHER_ACCOUNT` | Another Lizard account is connected |
+| `PERSONAL_NOT_YOURS` | The repository is in someone else's own GitHub account |
+| `OWNER_NOT_FOUND`, `REPO_NOT_FOUND` | GitHub has no such owner or repository, or the app cannot see it |
+| `NOT_AVAILABLE` | The account has no access to runners |
+| `READY` | The repository is connected |
+
+Once it is connected, the workflow files in this folder decide:
+
+| State | Meaning |
+| --- | --- |
+| `CHECKOUT_OUT_OF_DATE` | Your workflow files are older than GitHub's. Run `git pull` |
+| `NO_WORKFLOWS` | There are no files in `.github/workflows` |
+| `UNKNOWN_LABEL` | A job asks for a `lizard-` label that does not exist. Correct it by hand |
+| `NEEDS_MIGRATION` | Some jobs can still move. Run `lizard gha migrate --dry-run` |
+| `NOT_PUSHED` | The files use Lizard runners and are not committed |
+| `WAITING_FOR_FIRST_RUN` | The files use Lizard runners and no job has run yet |
+| `ACTIVE` | Jobs run on Lizard |
+| `NOTHING_TO_MOVE` | No job in the files can move |
+
+## Error codes
+
+| Code | What happened |
+| --- | --- |
+| `NOT_A_REPO` | This folder is not a git repository. Pass `--repo` |
+| `NO_GITHUB_REMOTE` | The repository has no remote on GitHub |
+| `BAD_REPO` | `--repo` is not in the form `owner/name` |
+| `API_KEY_NOT_ALLOWED` | The command needs your own login. Run `lizard login` and unset `LIZARD_TOKEN` |
+| `SCOPED_KEY_NOT_ALLOWED` | The API key is limited to a project or workspace |
+| `NOT_CONNECTED` | Connect the organization before you set a project |
+| `PROJECT_REQUIRED` | Name a project, or pass `--default` |
+| `PROJECT_NOT_FOUND` | No project has this name or ID |
+| `SET_PROJECT_FAILED` | Lizard refused the project. The message says why |
+| `BAD_SIZE`, `BAD_JOB_SIZE` | The size is unknown, or `--job` is not in the form `build=large` |
+| `NOT_IN_CHECKOUT` | `migrate` has to run in a checkout of the repository |
+| `CHECKOUT_OUT_OF_DATE` | Run `git pull`, or pass `--force` |
+| `NO_WORKFLOWS` | There are no workflow files to change |
+| `BAD_ARGS` | Two options exclude each other, or `--check` has no `--size` |
+
+`lizard gha` commands exit with `0` on success, `1` on an error, `2` when the login is missing or not allowed and `3` when something is not found.
+
+## Related
+
+- [Move your first workflow](/ci/quickstart): the whole setup, step by step.
+- [Runner sizes and prices](/ci/runners): every `runs-on` label.
+- [Fix a stuck job](/ci/troubleshooting): a job that waits or stops.
+- [JSON output](/cli/json): use the CLI from scripts and agents.

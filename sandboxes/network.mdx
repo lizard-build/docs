@@ -1,0 +1,156 @@
+---
+title: "Sandbox network access: no internet, allowed hosts, proxy"
+description: "Create a Lizard sandbox with no internet, allow only the hosts you name, or send its traffic through your own proxy. Also: traffic limits and closed mail ports."
+---
+
+# Network access
+
+A sandbox can reach the internet unless you say otherwise. For code you do not trust, turn the internet off or allow only the hosts it needs. Lizard blocks the traffic outside the sandbox, so code that runs as `root` inside cannot turn it back on.
+
+You choose this when you create the sandbox and cannot change it later. A pause, a resume and a fork keep it. A snapshot does not save it: a sandbox that you start from a snapshot has internet unless you turn it off again with `lizard sandbox create --snapshot <id> --no-internet`.
+
+## Turn the internet off
+
+```ts
+const sandbox = await Sandbox.create('interpreter', {
+  project: 'my-project',
+  internetAccess: false,
+});
+```
+
+```python
+sandbox = Sandbox.create(
+    "interpreter",
+    project="my-project",
+    internet_access=False,
+)
+```
+
+```bash
+lizard sandbox create -t interpreter -p my-project --no-internet
+```
+
+```bash tab=rest
+curl -X POST https://lizard.build/api/sandboxes \
+  -H "Authorization: Bearer $LIZARD_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{"template": "interpreter", "projectId": "proj_123",
+       "internetAccess": false}'
+```
+
+The sandbox then opens no connection to the outside, DNS included. Commands, files and the CLI shell still work, because Lizard reaches the sandbox from outside. [Preview URLs](/sandboxes/preview-urls) and the [desktop](/sandboxes/desktop) do not work.
+
+## Allow only some hosts
+
+Name the hosts the sandbox may reach, and everything else is closed. This example lets `pip` install packages:
+
+```ts
+const sandbox = await Sandbox.create('interpreter', {
+  project: 'my-project',
+  allowedHosts: ['pypi.org', 'files.pythonhosted.org'],
+});
+```
+
+```python
+sandbox = Sandbox.create(
+    "interpreter",
+    project="my-project",
+    allowed_hosts=["pypi.org", "files.pythonhosted.org"],
+)
+```
+
+```bash
+lizard sandbox create -t interpreter -p my-project \
+  --allow-host pypi.org --allow-host files.pythonhosted.org
+```
+
+```bash tab=rest
+curl -X POST https://lizard.build/api/sandboxes \
+  -H "Authorization: Bearer $LIZARD_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{"template": "interpreter", "projectId": "proj_123",
+       "allowedHosts": ["pypi.org", "files.pythonhosted.org"]}'
+```
+
+| You write | It opens |
+|---|---|
+| `pypi.org` | This host on ports 80 and 443 |
+| `*.pythonhosted.org` | Every subdomain on ports 80 and 443, but not `pythonhosted.org` itself |
+| `140.82.112.3` | This IPv4 address on every port |
+| `140.82.112.0/20` | Every address in the range on every port |
+
+- The list takes up to 50 entries.
+- Leave out ports and IPv6 addresses. A range can be no wider than `/8`.
+- Private addresses such as `10.0.0.0/8` are refused.
+- A coding agent also needs the hosts of its model's API.
+
+With a host name on the list, the sandbox can use the DNS server `8.8.8.8`, which answers for any name. Code in the sandbox could send small amounts of data out in DNS requests. If that matters, list IPv4 addresses only: DNS then stays closed.
+
+`lizard sandbox create` prints `Internet: off` or `Internet: only` with the list. In code, read `internetAccess` and `allowedHosts` from `getInfo()` (Python: `internet_access` and `allowed_hosts` from `get_info()`).
+
+## Send the traffic through your own proxy
+
+Give the sandbox a proxy, and its TCP connections go through it. Programs in the sandbox need no setup. Not every account has this yet, and Lizard SDK has no option for it: use the CLI or the REST API.
+
+```bash
+lizard sandbox create -p my-project \
+  --proxy http://user:password@proxy.example.com:8080
+```
+
+```bash tab=rest
+curl -X POST https://lizard.build/api/sandboxes \
+  -H "Authorization: Bearer $LIZARD_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{"template": "base", "projectId": "proj_123",
+       "proxy": "http://user:password@proxy.example.com:8080"}'
+```
+
+The address starts with `http://`, `https://` or `socks5://` and must have a port.
+
+Change or remove the proxy while the sandbox runs:
+
+```bash
+lizard sandbox proxy $SB socks5://user:password@proxy.example.com:1080
+lizard sandbox proxy $SB         # show it, without the password
+lizard sandbox proxy $SB --off
+```
+
+```bash tab=rest
+curl -X PUT https://lizard.build/api/sandboxes/$SB/proxy \
+  -H "Authorization: Bearer $LIZARD_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{"proxy": "socks5://user:password@proxy.example.com:1080"}'
+curl -X DELETE https://lizard.build/api/sandboxes/$SB/proxy \
+  -H "Authorization: Bearer $LIZARD_API_KEY"
+```
+
+- New connections use the change at once. Open connections stay on their old route.
+- DNS and other UDP traffic goes out directly, not through the proxy.
+- If the proxy fails, connections fail. They never go out directly instead.
+- A pause and a fork keep the proxy.
+
+## What are the traffic limits?
+
+- **Outgoing traffic.** Your sandboxes can send 2 TB in any 30 days, all of them together, at no extra cost. Above that, they lose outgoing internet until the total falls below 2 TB. See [Limits](/platform/limits).
+- **Mail ports.** In US regions, ports 25, 465, 587 and 2525 are closed. Send mail through your provider's HTTPS API.
+- **Connections.** In US regions, one sandbox can hold 1,024 connections at a time, open 200 new TCP connections a second and send 2,000 UDP packets a second. Lizard drops what goes above.
+
+## If something goes wrong
+
+| You see | Do this |
+|---|---|
+| 400 `INVALID_ALLOWED_HOSTS` | The message names the wrong entry. Check it against the table above, and do not send `internetAccess: true` with a list. |
+| 400 `INTERNET_ACCESS_UNSUPPORTED` | This volume or snapshot cannot start without internet. Create the sandbox without it. |
+| 403 `NO_INTERNET_SANDBOX` | You asked for a preview URL or a desktop. Create a sandbox with internet for that. |
+| 400 `INVALID_PROXY` | Check the start of the address and the port. |
+| 400 `PROXY_UNSUPPORTED` | This sandbox or its region cannot use a proxy. Create a sandbox in another region. |
+| 403 `PROXY_NOT_AVAILABLE` | Your account does not have proxies yet. |
+| 409 `SANDBOX_NOT_RUNNING` | Resume the sandbox, then change the proxy. |
+
+## Related
+
+- [Isolation and security](/sandboxes/security): what else code in a sandbox can reach.
+- [Code interpreter](/sandboxes/code-interpreter): run code that a model wrote.
+- [Environments](/sandboxes/environments): which secrets a sandbox gets.
+- [Limits](/platform/limits): traffic for each account.
+- [CLI reference](/cli/sandbox) and [REST API](/rest-api/sandboxes).

@@ -1,71 +1,95 @@
 ---
-description: "Deploy a React app built with Vite on Lizard. Build dist, serve it on port 80, configure client routes and public API variables, and check the deployed app."
+title: "Deploy a React or Vue app built with Vite"
+description: "Host a React or Vue app built with Vite: Lizard builds dist and serves it with nginx over HTTPS. Covers client routes, API calls and VITE_ variables."
 ---
 
-# Deploy React with Vite on Lizard
+# React and Vue, with Vite
 
-Lizard builds a React app that uses Vite and serves its `dist/` directory through nginx on port `80`. This guide covers a browser-rendered app. For React pages that need a server, follow the [Next.js guide](/framework-guides/nextjs) or provide a production server for your chosen React framework.
+Host a React or Vue app that runs in the browser. Lizard finds `vite` in `package.json`, runs your `build` script and serves the `dist` folder with nginx, so there is no start command to write.
 
-## Prepare the build
+## Deploy
 
-Use an existing React and Vite project with a committed lockfile. Its `package.json` needs a production build script:
+You need [Lizard CLI](/install) and a Lizard account on Pro or the 7-day trial. Run this in the folder with `package.json`:
 
-```json
+```bash
+lizard up --service web
+```
+
+Lizard uploads the folder, builds it and prints the address of the app. To deploy on every push instead, connect the repository from [GitHub](/deploy/github):
+
+```bash
+lizard add -r your-org/your-app -n web
+```
+
+## What the project needs
+
+A project from `npm create vite@latest` works as it is:
+
+```json filename="package.json"
 {
   "scripts": {
-    "dev": "vite",
-    "build": "vite build",
-    "preview": "vite preview"
+    "build": "vite build"
+  },
+  "devDependencies": {
+    "vite": "^8.2.2"
   }
 }
 ```
 
-If your scaffold runs TypeScript checks before `vite build`, keep those checks. Keep Vite's default `dist` output directory. A custom `build.outDir` needs a matching Dockerfile because the standard detection path copies `dist`.
+- **Build script:** it may do more, such as `tsc -b && vite build`.
+- **Output folder:** keep Vite's default, `dist`. Another `build.outDir` needs your own [Dockerfile](/deploy/dockerfile).
+- **Lock file:** commit `package-lock.json` or `yarn.lock`. For pnpm and Bun, see [package managers](/framework-guides/nodejs#package-managers).
+- **Node.js:** version 22, or the major version in `.nvmrc`.
 
-| Setting | Value |
+An app built with Create React App works too: Lizard finds `react-scripts` and serves `build`.
+
+## Client routes
+
+React Router and Vue Router need the server to answer `/account` with `index.html`. Lizard's nginx does this for every path that is not a file, so a reload on an inner page works.
+
+The answer for an unknown path is also `index.html` with status 200. Show a "not found" view in the app. If search engines must get a real 404, build the pages ahead of time and see [routes and 404s](/framework-guides/static-sites#routes).
+
+## Vue [#vue]
+
+The steps are the same for Vue. With history mode, give the router the base path from Vite:
+
+```ts filename="src/router/index.ts"
+import { createRouter, createWebHistory } from 'vue-router';
+
+export const router = createRouter({
+  history: createWebHistory(import.meta.env.BASE_URL),
+  routes: [
+    { path: '/', component: () => import('../views/HomeView.vue') },
+    { path: '/:path(.*)*', component: () => import('../views/NotFound.vue') },
+  ],
+});
+```
+
+For pages rendered on a server, use [Nuxt](/framework-guides/nuxt) for Vue or [Next.js](/framework-guides/nextjs) for React.
+
+## Set variables and call an API
+
+Vite writes `VITE_*` values into the browser code during the build. Read them with `import.meta.env.VITE_API_URL`. Anyone who opens the app can see them, so never put a password or a private key there.
+
+- **GitHub service:** run `lizard secrets set VITE_API_URL=https://api.example.com --service web`. Lizard passes the value to the build and builds again when it changes.
+- **`lizard up`:** put the values in `.env.production` and commit the file. Outside a git repository, `lizard up` leaves `.env` files out. After a change, run `lizard up` again.
+
+The browser calls the API at its public HTTPS address. A private name such as `api.lizard.internal` works only between services. If the API is on another domain, allow the app's address in its CORS settings.
+
+## If something goes wrong
+
+| You see | Do this |
 |---|---|
-| Detection | `vite` in dependencies or dev dependencies |
-| Build | `npm run build` |
-| Output | `dist/` |
-| Production server | nginx; no Node start script needed |
-| Service port | `80` |
+| A blank page, and a script that returns HTML | Set Vite's `base` to `/`, or to the path where the app lives |
+| `import.meta.env.VITE_API_URL` is `undefined` | The value was missing during the build. Set it as shown above and deploy again |
+| The app calls `localhost` | The build used a development value. Set `VITE_API_URL` for production |
+| `Welcome to nginx!` | The build wrote to another folder than `dist`. Remove `build.outDir` from the Vite config |
+| `pnpm: not found` or `bun: not found` | Follow [package managers](/framework-guides/nodejs#package-managers) |
+| The app never becomes healthy | The service has a start command such as `vite preview`. Clear it with `lizard service set web --set startCommand=`, then run `lizard redeploy web` |
 
-## Test locally
+## Related
 
-```bash
-npm ci
-npm run build
-npm run preview
-```
-
-Open the local preview URL and test a page that calls your API. The preview command checks the build locally; do not set `vite preview` as the production start command. See [Vite deployment](https://vite.dev/guide/static-deploy.html).
-
-## Deploy the source
-
-After [CLI setup](/framework-guides#prepare-the-project), run from the directory containing `package.json`:
-
-```bash
-lizard init --name react-app
-lizard add --service web
-lizard up --service web --port 80
-lizard logs --build --service web --json
-lizard ps --json
-```
-
-Upload source and the lockfile, excluding `node_modules/`, `dist/`, and secrets. Leave service build/start overrides unset to use the static detection path. The nginx container listens on port 80, the port passed with `--port`, even though the development and preview servers use other ports.
-
-## Connect an API
-
-Use a public variable such as `VITE_API_URL` for the API's browser-reachable HTTPS address. Read it as `import.meta.env.VITE_API_URL`. With `lizard up`, Lizard passes no variables to the build: commit the value in `.env.production` (check that `.gitignore` does not exclude it) and upload again when it changes. On a [GitHub service](/deploy/github), set it through [variables and secrets](/variables) and the change rebuilds the app. See [build-time variables](/concepts/build-pipeline#build-time-variables). Never expose a database URL, API credential, or internal-only service address through a `VITE_*` variable.
-
-For an API on another origin, configure its allowed origins to include the frontend URL. A private service hostname that works between backend services will not resolve in a visitor's browser.
-
-## Verify routing
-
-Open the live app, follow a client route, then reload that URL directly. The default static server falls back to `index.html` so the client router can render an inner route. Add a route for unknown paths in the React app too. That fallback still returns HTTP 200; use [static routes and 404s](/framework-guides/static-routing) to choose a server policy for pages that need real HTTP 404 responses.
-
-If an asset returns HTML or the page goes blank, check Vite's `base`, the requested asset URL, and the output directory. If the app never becomes healthy, check that the service port is `80` and that an old start-command override has not selected a different build path.
-
-For pages meant to appear in search, inspect the initial HTML response. A browser-rendered shell may not contain the text you expect a search engine or answer engine to read. Choose prerendering or a server framework when you need that text in the response.
-
-See [tested versions and cloud results](/framework-guides/validation) for the September 9, 2026 deployment checks and their limits.
+- [Node.js](/framework-guides/nodejs): deploy the API behind the app
+- [Networking and domains](/networking): use your own domain
+- [Variables](/variables)
+- [Tested versions](/framework-guides/validation)

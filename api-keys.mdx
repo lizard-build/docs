@@ -1,0 +1,176 @@
+---
+title: "API keys: create, limit and delete a Lizard key"
+description: "Create a Lizard API key for the SDK, the CLI in CI, the REST API or MCP, limit it to a project or workspace, and give a sandbox a key of its own."
+---
+
+# API keys
+
+An API key signs a program in to Lizard where nobody can open a browser: your code, a CI job, a server, a sandbox. Every key starts with `liz_`.
+
+## Create a key [#create]
+
+In the dashboard, open **Settings → API Keys**, choose **New API key**, name it, and pick **Full account access** or **Restricted**. Or create one from code or a terminal. This key reaches one project:
+
+```ts
+import { Lizard } from '@lizard-build/sdk';
+
+const lizard = new Lizard({});
+const key = await lizard.apiKeys.create({
+  name: 'github-actions',
+  projects: ['proj_123'],
+});
+console.log(key.key);
+```
+
+```python
+from lizard import Lizard
+
+lizard = Lizard()
+key = lizard.api_keys.create(name="github-actions", projects=["proj_123"])
+print(key.key)
+```
+
+```bash
+lizard keys create github-actions --project my-project
+```
+
+```bash tab=rest
+curl -X POST https://lizard.build/api/account/api-keys \
+  -H "Authorization: Bearer $LIZARD_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{"name": "github-actions", "scopes": [{"type": "project", "id": "proj_123"}]}'
+```
+
+This is the same key in the dashboard:
+
+![New API key form: name github-actions, access Restricted, project my-project selected, and the Create key button](/images/api-key-new.webp)
+
+Copy the key when Lizard shows it. Lizard keeps only a hash and can't show the key again.
+
+> A key without a project or workspace can do almost everything you can, in every workspace you belong to. Keep it out of repositories, logs and sandboxes.
+
+## Use a key [#use]
+
+| Where | How |
+|---|---|
+| Lizard SDK | Set `LIZARD_API_KEY`, or pass `apiKey` (Python `api_key`) |
+| Lizard CLI | Set `LIZARD_TOKEN` or `LIZARD_API_KEY`. If both are set, `LIZARD_TOKEN` wins |
+| REST API | Send `Authorization: Bearer liz_...` or `X-API-Key: liz_...` |
+| [Lizard MCP](/mcp) | Send `Authorization: Bearer liz_...` |
+
+On your own computer you rarely need one. `lizard login` signs in Lizard CLI, and Lizard SDK uses the same sign-in when `LIZARD_API_KEY` is not set.
+
+## What can a key reach? [#scopes]
+
+| Key | Reaches |
+|---|---|
+| Full account access | All your workspaces and projects, now and later |
+| Limited to workspaces | Everything in these workspaces, new projects included |
+| Limited to projects | The apps, databases, secrets and sandboxes of these projects |
+
+One key can have several projects and workspaces: repeat `--project` and `--workspace`. You can't change what a key reaches. Create a new one and delete the old one.
+
+A limited key can't:
+
+- see cards, invoices or usage of the whole account, or change the plan
+- create, list or delete API keys
+- create a workspace, rename or delete one, or change its limits
+- see or change members
+- connect GitHub, list your repositories or deploy a private one that no app in its reach uses yet
+- manage the credentials that `lizard agents` keeps, or schedule prompts
+
+These calls answer 403, most of them with `ACCOUNT_SCOPE_REQUIRED`. Anything outside the key's reach answers 404, as if it did not exist.
+
+No key, limited or not, can set up GitHub Actions runners. Use the dashboard, or `lizard gha` after `lizard login`.
+
+`lizard whoami` with a limited key shows what the key reaches, not whose account it is.
+
+## Give a sandbox its own key [#sandbox]
+
+Create the sandbox like this, and `lizard` inside it is signed in. An agent there can deploy an app or start more sandboxes.
+
+```ts
+import { Sandbox } from '@lizard-build/sdk';
+
+const sandbox = await Sandbox.create('claude', {
+  project: 'my-project',
+  lizardToken: process.env.LIZARD_API_KEY,
+});
+```
+
+```python
+import os
+from lizard import Sandbox
+
+sandbox = Sandbox.create(
+    "claude",
+    project="my-project",
+    lizard_token=os.environ["LIZARD_API_KEY"],
+)
+```
+
+```bash
+lizard sandbox create -t claude --with-token --timeout 1h
+```
+
+```bash tab=rest
+curl -X POST https://lizard.build/api/sandboxes \
+  -H "Authorization: Bearer $LIZARD_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{"template": "claude", "projectId": "proj_123", "withSessionKey": true}'
+```
+
+Lizard makes a new key for this sandbox. Your own key or sign-in never enters it: `lizardToken` in the SDK only asks for the new one. Every template has Lizard CLI.
+
+| Question | For the sandbox's own key |
+|---|---|
+| What it reaches | This sandbox, the sandboxes it starts, and the project's apps, databases and secrets |
+| What it can't reach | Other sandboxes of the project: they answer 404 |
+| What it can't do | What no limited key can do. Also create, delete, attach or detach a [Shared Volume](/sandboxes/shared-volumes) (403, `SHARED_VOLUME_SANDBOX_KEY`) |
+| When it ends | With the sandbox, within about a minute. A pause keeps it |
+| Its name in the key list | `sandbox-session:brave-otter-k3f9` |
+
+- **Everything in the sandbox can read the key.** For code you don't trust, create the sandbox without one.
+- **A sandbox started from inside** gets a key only if you ask for one there too. Its key does not reach the sandbox that started it.
+- **A fork** has the same key as its source, because it copies the files.
+- **Sandboxes it started** go on after the key ends, until their own lifetime is over.
+
+### Let one sandbox manage the others [#orchestrator]
+
+The sandbox's own key can't reach the project's other sandboxes. Create a project key outside and set it in the sandbox as `LIZARD_TOKEN`:
+
+```bash
+lizard keys create orchestrator --project my-project
+```
+
+This key reaches every sandbox of the project and works until you delete it.
+
+## Delete a key [#delete]
+
+Choose **Revoke key** in **Settings → API Keys**, or run:
+
+```bash
+lizard keys list
+lizard keys rm github-actions
+```
+
+The key stops working at once. The list shows when each key was last used. It does not show the start of the key, so tell keys apart by name.
+
+To replace a key without a gap: create the new one, put it where the old one is used, check that **Last used** of the old one no longer changes, then delete it.
+
+## If something goes wrong
+
+| You see | Do this |
+|---|---|
+| 401 `Unauthorized` | The key is wrong or deleted. Check for spaces and quotes around it |
+| `NOT_AUTHENTICATED` from Lizard CLI in CI | Set `LIZARD_TOKEN` in the job's environment |
+| 403 `ACCOUNT_SCOPE_REQUIRED` | The call needs a key with full account access, or you signed in |
+| 404 for a thing that exists | The key does not reach its project or workspace |
+| 403 `SESSION_REQUIRED` | An app you signed in to with OAuth asked for this. Use an API key or the dashboard |
+
+## Related
+
+- [`lizard keys`](/cli/account#lizard-keys): every command and flag
+- [REST API](/rest-api): headers, errors and IDs
+- [Team](/platform/team): give people access instead of keys
+- [Environments](/sandboxes/environments): put your own secrets in a sandbox

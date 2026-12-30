@@ -1,0 +1,164 @@
+---
+title: "Build an app builder with live preview sandboxes"
+description: "Build an app builder like Lovable or Bolt: one sandbox for each project, a Vite dev server with hot reload in an iframe, pause on exit and a ready snapshot."
+---
+
+# App builder
+
+To build an app builder like Lovable or Bolt, give each user project its own sandbox: start it from a snapshot with your starter app, run the dev server in it and show its preview URL in an `iframe`. Your server writes the files the model returns into the sandbox, and hot reload shows the change. When the user leaves, pause the sandbox. It keeps the files and comes back at the same address.
+
+You need an account on Pro, the package `@lizard-build/sdk` and an [API key](/api-keys) in `LIZARD_API_KEY`. Run the code on your server, not in the browser, so nobody sees the key. Python has the [same methods](/sandboxes/sdk-reference).
+
+## 1. Prepare a starter snapshot
+
+Install the starter once and save the machine. New projects then start with their packages in place. The `claude` template has Node.js 22 and npm.
+
+```ts filename="prepare.ts"
+import { Lizard } from '@lizard-build/sdk';
+
+const lizard = new Lizard({ project: 'my-project' });
+const machine = await lizard.create('claude', { size: 'small' });
+const setup = await machine.process.exec(
+  'npm create vite@latest app -- --template react-ts --no-interactive' +
+    ' && cd app && npm install',
+  { workdir: '/workspace' },
+);
+if (setup.exitCode !== 0) throw new Error(setup.stderr);
+
+await machine.fs.write(
+  '/workspace/app/vite.config.ts',
+  `import { defineConfig } from 'vite';
+import react from '@vitejs/plugin-react';
+
+export default defineConfig({
+  plugins: [react()],
+  server: { host: '0.0.0.0', port: 5173, allowedHosts: true },
+});`,
+);
+const snapshot = await machine.snapshot('vite-starter');
+console.log(snapshot.id);
+await machine.kill();
+```
+
+Vite answers only host names it knows. `allowedHosts: true` lets it answer at the preview URL, and Lizard still asks for the access token.
+
+## 2. Start a sandbox for a project
+
+```ts filename="projects.ts"
+import { Lizard, type Sandbox } from '@lizard-build/sdk';
+
+const lizard = new Lizard({ project: 'my-project' });
+const STARTER = process.env.STARTER_SNAPSHOT!; // the ID from step 1
+const APP = '/workspace/app';
+const IDLE = 30 * 60 * 1000;
+
+export async function createProject() {
+  const sandbox = await lizard.create('claude', {
+    snapshotId: STARTER,
+    size: 'small',
+    timeoutMs: IDLE,
+    onTimeout: 'pause',
+  });
+  return { sandboxId: sandbox.sandboxId, url: await startPreview(sandbox) };
+}
+
+async function startPreview(sandbox: Sandbox) {
+  await sandbox.process.exec(
+    'nohup npm run dev >/tmp/dev.log 2>&1 </dev/null &',
+    { workdir: APP },
+  );
+  const ready = await sandbox.process.exec(
+    'for i in $(seq 60); do curl -sf localhost:5173 >/dev/null && exit 0;' +
+      ' sleep 0.5; done; cat /tmp/dev.log; exit 1',
+  );
+  if (ready.exitCode !== 0) throw new Error(ready.stdout);
+  return (await sandbox.exposePort(5173)).url;
+}
+```
+
+Save `sandboxId` with the project in your database. The sandbox pauses after 30 minutes and keeps its files, so a user who closes the laptop costs you half an hour at most. While the project is open in a browser, call `sandbox.setTimeout(IDLE)` every few minutes to start the 30 minutes again.
+
+## 3. Show the preview in an iframe
+
+```tsx
+<iframe src={url} sandbox="allow-scripts allow-same-origin allow-forms" />
+```
+
+The page, its scripts and the WebSocket for hot reload all work in the frame. What makes this possible:
+
+- **Access.** The URL holds a token. The first request turns it into a cookie that works only for this preview inside your site.
+- **`allow-same-origin`.** If you set the `sandbox` attribute, keep this value. Without it, the browser blocks the scripts of the preview and the frame stays empty.
+- **Browsers.** The frame works in Chrome and Edge 114, Firefox 141, Safari 26.2 and newer. An older Safari shows a 401 there, so add a link that opens the same URL in a tab.
+- **Frame rules.** Lizard adds no `X-Frame-Options`. If your own site sends a `Content-Security-Policy`, allow `frame-src https://*.onlizard.com`.
+
+Whoever has the URL can open every exposed port of this sandbox. Send it only to the owner of the project.
+
+## 4. Write the files the model returns
+
+Ask your model for whole files with paths such as `src/App.tsx`, and add this to `projects.ts`:
+
+```ts
+type Files = Record<string, string>;
+
+export async function applyFiles(sandboxId: string, files: Files) {
+  const sandbox = await lizard.connect(sandboxId);
+  await sandbox.setTimeout(IDLE); // 30 minutes from now
+  for (const [path, text] of Object.entries(files)) {
+    await sandbox.fs.write(`${APP}/${path}`, text);
+  }
+  const check = await sandbox.process.exec(
+    files['package.json'] ? 'npm install && npx tsc -b' : 'npx tsc -b',
+    { workdir: APP, timeoutMs: 300_000 },
+  );
+  return check.exitCode === 0 ? null : check.stdout + check.stderr;
+}
+```
+
+The preview changes without a reload as soon as a file is written. The function returns `null` or the type errors. Send those back to the model and ask for a fix.
+
+## 5. Pause when the user leaves, resume when they return
+
+When the user closes the project, call `sandbox.pause()`. When they open it again, call this:
+
+```ts
+export async function openProject(sandboxId: string) {
+  const sandbox = await lizard.connect(sandboxId);
+  const { status } = await sandbox.getInfo();
+  if (status === 'running') return (await sandbox.exposePort(5173)).url;
+  if (status === 'pausing') await sandbox.waitForStatus('paused');
+  await sandbox.resume();
+  await sandbox.waitForStatus('running');
+  await sandbox.setTimeout(IDLE);
+  return startPreview(sandbox);
+}
+```
+
+A pause ends the dev server, so `openProject` starts it again. The URL stays the same. If the user deletes the project, call `sandbox.kill()`.
+
+## What does it cost?
+
+A Small sandbox costs $0.0162 an hour while it runs. Paused projects and the snapshot cost $0.14 per GB-month of the disk they use. See [Prices](/sandboxes/pricing).
+
+## Use Next.js
+
+In step 1, create the app with `npx -y create-next-app@latest app --yes`. Start it with `npm run dev -- -H 0.0.0.0 -p 3000` and open port 3000. Next.js blocks hot reload from host names it does not know, so add `allowedDevOrigins: ['*.sandbox.us-east-1.onlizard.com']` to `next.config.ts`.
+
+## If something goes wrong
+
+| You see | Do this |
+|---|---|
+| 401 in the frame | The browser is an older Safari. Open the URL in a tab. |
+| An empty frame | Add `allow-same-origin` to the `sandbox` attribute. |
+| `Blocked request. This host (…) is not allowed.` | Set `allowedHosts: true` in the Vite config. |
+| The Next.js page opens but does not change | Set `allowedDevOrigins` and start the dev server again. |
+| `No running sandbox` in the frame | The sandbox is paused. Call `openProject` and load the frame again. |
+| `port is not open` | The dev server stopped. Read `/tmp/dev.log`. |
+| 403 `TRIAL_ON_TIMEOUT_PAUSE` | The trial cannot pause at the end of the lifetime. Leave `onTimeout` out. |
+| 429 `SANDBOX_LIMIT_REACHED` | Too many projects are open for your [plan](/platform/limits). Pause some. |
+
+## Related
+
+- [Preview URLs](/sandboxes/preview-urls): tokens, headers and webhooks.
+- [Pause, snapshot, fork](/sandboxes/pause-snapshot-fork): what each one keeps.
+- [Vercel AI SDK](/sandboxes/vercel-ai-sdk): let the model write files through tools.
+- [Deploy from a folder](/deploy/upload): put the finished app online.

@@ -1,54 +1,99 @@
 ---
-description: "Choose storage for application data and sandbox files. Understand attachments, host failure, exports, and recovery before deleting or replacing a resource."
+title: "Back up and restore databases, apps and projects"
+description: "Back up Managed Postgres, buckets and volumes on Lizard, restore a dump, and bring back a deleted database, app or project from the trash within three days."
 ---
 
-# Storage and recovery
+# Backups and recovery
 
-Choose storage based on whether your data must survive a process restart, a new deployment, or a host failure. Each requires different protection. Persistent storage does not by itself provide a backup, a restore point, or high availability.
+Lizard keeps your data when an app or a database restarts, sleeps or is paused. It has no backups that you can restore yourself, and no point-in-time recovery. A copy you made is the only way back from deleted rows or a bad migration.
 
-| Data | Where to keep it | Boundary |
+## What does Lizard keep?
+
+| Data | After a restart or a deploy | After you delete it |
 |---|---|---|
-| Application records | Managed Postgres or another database | A restart is different from restoring deleted or corrupt data. Test a separate export and restore path. |
-| Cache and queue data | Managed Redis | Decide whether the workload can rebuild its state or needs its own recovery plan. Managed Redis has no eviction policy and no append-only file: if it runs out of memory, it restarts and recent writes can be lost. Keep data you cannot lose in Managed Postgres. |
-| Files shared by applications | Managed Object Storage | The automatically created `default` bucket is private. Make a bucket public from the bucket browser in the dashboard only if anyone may read its files. |
+| Managed Postgres | Kept | 3 days in the trash |
+| Managed Redis | Kept up to the last snapshot; [newer writes can be lost](/addons/redis#what-happens-when-memory-is-full) | 3 days in the trash |
+| Managed Object Storage | Kept | The storage: 3 days in the trash. Single files: gone |
+| App volume | Kept | No restore |
+| Other files an app writes | Lost | |
+| App deployed with `lizard up` | | 3 days in the trash |
+| App deployed from GitHub | | Gone at once. Deploy the repository again |
+| Project | | 3 days in the trash |
+| Workspace | | Gone at once |
+| Sandboxes, their volumes and snapshots | [See sandboxes](/sandboxes/pause-snapshot-fork) | Gone at once |
 
-Sandbox files follow other rules: only files on an attached Persistent Volume at `/workspace`, or in a snapshot you took, outlive a sandbox. See [storage and billing](/sandboxes#storage-and-billing).
+## Back up Postgres
 
-## Keep files after a sandbox ends
+Run `pg_dump` on your computer with the database's variables:
 
-The **Volumes** page in the dashboard manages named volumes and their attachments. Attach a volume when creating the sandbox and write to `/workspace`. Stop the current sandbox before attaching the volume to another.
+```bash
+lizard run --service postgres -- \
+  sh -c 'pg_dump "$DATABASE_URL" > backup.sql'
+```
 
-[Persistent Volumes](/sandboxes/volumes)
+You need `pg_dump` of the same version as the database or newer. New databases from the CLI run PostgreSQL 18. Keep the file somewhere other than the database, for example in another account's storage.
 
-To keep a sandbox's whole disk, save it with `lizard sandbox snapshot <id>` and start a copy later with `lizard sandbox restore <snapshot-id>`. A snapshot keeps files only, not memory or running processes, and costs $0.14 per GB-month of used disk space until you delete it; see [snapshots](/sandboxes/quickstart#pause-and-resume).
+For regular backups, run this command on a schedule in your CI. Set `LIZARD_API_KEY` there and add `-p my-project` to `lizard run`.
 
-## Restore a deleted resource
+## Restore Postgres
 
-A deleted project stays in the trash for 3 days with its apps and databases, and so does a deleted database. Restore them in that time from **Danger zone** in the workspace or project settings; after that Lizard deletes them for good.
+Restore into a new database first and check the data. The old one stays as it is.
 
-- An app you delete on its own goes to the trash only if you deployed it from files with `lizard up`; restoring it rebuilds it from that upload. An app deployed from GitHub is deleted at once.
-- Sandboxes, their volumes and snapshots have no trash. Deleting them, or the project they belong to, removes them at once.
-- Deleting a workspace has no trash either.
+```bash
+lizard add postgres -n restored
+lizard run --service restored -- \
+  sh -c 'psql "$DATABASE_URL" -v ON_ERROR_STOP=1 < backup.sql'
+```
 
-## Plan a database restore
+Look at the data, then point the app at the new database:
 
-Before a migration or release that changes data:
+```bash
+lizard secrets set DATABASE_URL='${{restored.DATABASE_PRIVATE_URL}}' \
+  --service web
+```
 
-1. Choose an export method for the database and version in use.
-2. Store the export separately from the resource being changed.
-3. Restore into a separate test database and verify the application can read it.
-4. Record the restore duration and the latest data included in the export.
+Do this once before you need it, and write down how long it takes.
 
-Do not assume scheduled backups, point-in-time recovery, multi-node replication, or a restore-time guarantee from a database being managed. Confirm the current service agreement and available controls for your resource.
+## Back up buckets, volumes and Redis
 
-## Environment references
+- **Buckets:** copy the files with any S3 client, using the [endpoint and keys](/addons/storage#2-connect-your-app) of the storage and path-style addresses.
+- **App volumes:** have the app upload its files to [Managed Object Storage](/addons/storage). For SQLite, make the copy with the database's own `.backup` command, so that you do not copy a file in the middle of a write.
+- **Redis:** store only data you can build again.
 
-An application should read its database connection from an environment reference. A connection string is a credential; avoid printing it to verify an update. A connection check such as `SELECT 1` proves more than seeing the variable in a shell.
+## Restore a deleted database or app
 
-## Related guides
+1. Open the project in the dashboard and go to its settings.
+2. Under **Danger zone**, find it in **Recently deleted**.
+3. Press **Restore**.
 
-- [Managed Postgres](/addons/postgres)
-- [Managed Redis](/addons/redis)
-- [Managed Object Storage](/addons/storage)
-- [Persistent Volumes](/sandboxes/volumes)
-- [Deployment recovery](/concepts/deployments#failed-releases-and-recovery)
+A database comes back with its data, name, password and address. An app comes back through a new build of its last upload. After three days, Lizard deletes them for good.
+
+## Restore a deleted project
+
+The owner of the workspace finds it in the workspace settings, under **Danger zone**. Lizard builds the apps again from their code.
+
+> The databases of a restored project keep their data, but they come back stopped. Write to [Support](/platform/support) to have them started.
+
+Sandboxes, their volumes and their snapshots do not come back with a project.
+
+## Before a risky change
+
+1. Export the database and restore the file into a second one.
+2. Write migrations that work with the old and the new version of the app. During a deploy, both can run at once.
+3. Deploy, then check the app and its data.
+4. If the app is broken but the data is fine, [go back to an older version](/concepts/build-pipeline#go-back-to-an-older-version).
+
+## If something goes wrong
+
+| You see | Do this |
+|---|---|
+| `server version mismatch` from `pg_dump` | Install a newer `pg_dump`. |
+| The new database gets another name than you expect | A deleted database keeps its name while it is in the trash. Use the new name in your [references](/variables#references). |
+| The deleted app is not in the list | It was deployed from GitHub. Run `lizard add -r your-org/your-app` and set its variables again. |
+
+## Related
+
+- [Managed Postgres](/addons/postgres), [Managed Redis](/addons/redis) and [Managed Object Storage](/addons/storage).
+- [App volumes](/deploy/volumes): files on a disk.
+- [Persistent Volumes](/sandboxes/volumes): files of sandboxes.
+- [Pause, snapshot, fork](/sandboxes/pause-snapshot-fork): copies of a sandbox.

@@ -1,0 +1,138 @@
+---
+title: "LangChain sandbox for Deep Agents and LangGraph tools"
+description: "Run the shell, file and Python tools of a LangChain agent in a Lizard sandbox: langchain-lizard for Deep Agents, one tool on Lizard SDK for LangGraph."
+---
+
+# LangChain
+
+Give a LangChain agent its own Linux machine for commands, files and Python. Your process calls the model, and the agent's tools run in a Lizard sandbox, away from your computer and your keys.
+
+| You build with | Use |
+|---|---|
+| [Deep Agents](#deep-agents), `create_deep_agent` | The package `langchain-lizard`. All shell and file tools of the agent work in the sandbox |
+| [LangChain or LangGraph](#langgraph), `create_agent` or your own graph | One tool on Lizard SDK that runs Python from the model |
+
+You need a Lizard account on Pro or the 7-day trial, an [API key](/api-keys), Python 3.11 or later, and a key for your model.
+
+## Deep Agents in a sandbox [#deep-agents]
+
+Install the package and set your keys. This example uses Claude:
+
+```bash
+pip install langchain-lizard
+export LIZARD_API_KEY="liz_..."
+export ANTHROPIC_API_KEY="sk-ant-..."
+```
+
+You create the sandbox, wrap it in `LizardSandbox`, and pass that as the `backend`:
+
+```python filename="agent.py"
+from deepagents import create_deep_agent
+from langchain_lizard import LizardSandbox
+from lizard import Sandbox
+
+task = "Write /workspace/fib.py that prints ten Fibonacci numbers. Run it."
+
+with Sandbox.create(
+    "interpreter",
+    project="my-project",
+    size="small",
+    timeout_ms=600_000,
+) as sandbox:
+    agent = create_deep_agent(
+        model="anthropic:claude-sonnet-5-6",
+        backend=LizardSandbox(sandbox),
+    )
+    result = agent.invoke({"messages": [{"role": "user", "content": task}]})
+    print(result["messages"][-1].text)
+```
+
+`execute`, `read_file`, `write_file`, `edit_file`, `delete`, `ls`, `glob` and `grep` now act on the sandbox's disk, for the agent and its subagents. The `with` block deletes the sandbox at its end, also after an error.
+
+### Which versions does langchain-lizard accept?
+
+It takes `deepagents` from 0.7.24 up to, but not including, 0.8. It also needs Lizard SDK below 0.2, while other pages here use SDK 1.0. pip cannot install both, so give this agent its own virtual environment. Options such as `on_timeout` and `idle_timeout_ms` are not in the older SDK.
+
+### Options
+
+| Option | Default | What it sets |
+|---|---|---|
+| `LizardSandbox(sandbox, timeout=…)` | `60` | Seconds one command may run, from 1 to 600. The agent can ask for another time per command |
+| `Sandbox.create("…")` | `"base"` | The [template](/sandboxes/templates). Take `interpreter` or `claude`: on `base`, the agent's `grep` finds nothing |
+| `size` | Medium, or Small on the trial | vCPU, memory and disk of the sandbox |
+| `timeout_ms` | `300_000` | How long the sandbox lives. Commands do not extend it |
+| `project` | none, required | Name, slug or ID of your project |
+
+### Keep the sandbox for the next run
+
+`LizardSandbox` never deletes a sandbox. Without the `with` block, it lives until its `timeout_ms` ends or you call `sandbox.kill()`. Save `sandbox.sandbox_id`, and connect to it later from any process:
+
+```python
+sandbox = Sandbox.connect("brave-otter-k3f9")
+backend = LizardSandbox(sandbox, timeout=300)
+
+backend.upload_files([("/workspace/data.csv", b"a,b\n1,2\n")])
+[report] = backend.download_files(["/workspace/report.md"])
+print(report.content or report.error)
+```
+
+Paths must be absolute. A missing file gives `file_not_found` in `error`, not an exception.
+
+## LangChain and LangGraph with one tool [#langgraph]
+
+Without Deep Agents you need no extra package. A tool on [Lizard SDK](/sandboxes/code-interpreter) runs the model's Python, and variables stay between calls:
+
+```bash
+pip install langchain langchain-anthropic lizard-sdk
+```
+
+```python filename="tool_agent.py"
+from langchain.agents import create_agent
+from langchain.tools import tool
+from lizard import CodeSandbox
+
+with CodeSandbox.create(
+    project="my-project", size="small", timeout_ms=600_000
+) as sandbox:
+
+    @tool
+    def run_python(code: str) -> str:
+        """Run Python in a sandbox. Variables stay between calls."""
+        run = sandbox.run_code(code, timeout_ms=30_000)
+        if run.error:
+            return f"{run.error.name}: {run.error.message}"
+        values = [r.data for r in run.results if r.mime.startswith("text/")]
+        return "\n".join(filter(None, [run.stdout, *values]))
+
+    agent = create_agent("anthropic:claude-sonnet-5-6", tools=[run_python])
+    question = "Use pandas to get the mean of 3, 5 and 10."
+    result = agent.invoke({"messages": [{"role": "user", "content": question}]})
+    print(result["messages"][-1].text)
+```
+
+In a graph of your own, pass the same function to `ToolNode([run_python])` from `langgraph.prebuilt`.
+
+## Limits
+
+- One command of a Deep Agent runs for 600 seconds at most. Start longer work in the background with `nohup` and `&`.
+- A command returns at most 512 KiB of stdout and as much of stderr. The rest is cut, so write large output to a file.
+- stderr comes after stdout, not mixed in as in a terminal.
+- How many sandboxes run at once depends on your plan: see [Limits](/platform/limits).
+
+## If something goes wrong
+
+| You see | Do this |
+|---|---|
+| `httpx.ReadTimeout`, and the run ends | A command ran past its time. Raise `timeout` of `LizardSandbox`, or start the work in the background |
+| `Lizard API key is required` | Set `LIZARD_API_KEY`, or pass `api_key=` to `Sandbox.create` |
+| `Project "…" not found` | Pick one of the projects that the message lists |
+| `NotFoundError` that says the sandbox was not found | Its lifetime has ended. Create it with a longer `timeout_ms` |
+| `grep` always answers `No matches found` | The sandbox runs `base`. Create it from `interpreter` |
+| pip reports a conflict over `lizard-sdk` | Install `langchain-lizard` in its own virtual environment |
+
+## Related
+
+- [Code interpreter](/sandboxes/code-interpreter): results, charts and contexts of `run_code`
+- [Claude Agent SDK](/sandboxes/claude-agent-sdk) and [Pydantic AI](/sandboxes/pydantic-ai): the same with another framework
+- [Source of langchain-lizard](https://github.com/lizard-build/langchain-lizard) on GitHub
+- [langchain-lizard on PyPI](https://pypi.org/project/langchain-lizard/)

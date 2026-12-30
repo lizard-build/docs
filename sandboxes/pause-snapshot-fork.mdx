@@ -1,0 +1,246 @@
+---
+title: "Pause, snapshot and fork a sandbox"
+description: "Pause a Lizard sandbox and resume it later, save its files as a snapshot to start new ones, or fork it into up to 100 copies. What each keeps and what it costs."
+---
+
+# Pause, snapshot, fork
+
+Pause a sandbox to stop paying for its CPU and memory, take a snapshot to start new sandboxes from its files, or fork it to get copies now. All three keep the files on the disk. None keeps memory or running programs. Do not leave work in `/tmp`: some templates, such as `claude`, empty it on every start.
+
+## Which one do you need?
+
+| | Pause | Snapshot | Fork |
+|---|---|---|---|
+| You get | The same sandbox later | A saved copy of the files | 1 to 100 new sandboxes now |
+| The first sandbox | Stops | Goes on running | Goes on running |
+| Sandbox ID | Stays | New for each restore | New for each copy |
+| Variables and network rules | Kept | Not saved | Copied |
+| Preview URLs | Kept | Open them again | Open them again |
+| Works with a volume attached | Yes | Yes, with a copy of its files | No |
+| Cost | $0.14 per GB-month | $0.14 per GB-month | Each copy costs what the first one costs |
+
+Storage is billed for the disk space in use, not for the size of the disk. A running sandbox has the [hourly price of its size](/sandboxes/templates#sizes).
+
+## Pause and resume [#pause]
+
+A pause takes about a second and keeps the ID, the files and the time left of the [lifetime](/sandboxes#lifetime).
+
+```ts
+await sandbox.pause();
+await sandbox.waitForStatus('paused');
+
+await sandbox.resume();
+await sandbox.waitForStatus('running');
+```
+
+```python
+sandbox.pause()
+sandbox.wait_for_status("paused")
+
+sandbox.resume()
+sandbox.wait_for_status("running")
+```
+
+```bash
+lizard sandbox pause $SB
+lizard sandbox resume $SB
+```
+
+```bash tab=rest
+curl -X POST https://lizard.build/api/sandboxes/$SB/pause \
+  -H "Authorization: Bearer $LIZARD_API_KEY"
+curl -X POST https://lizard.build/api/sandboxes/$SB/resume \
+  -H "Authorization: Bearer $LIZARD_API_KEY"
+```
+
+Lizard CLI waits until the sandbox is paused or running. With the REST API, read `status` from `GET /api/sandboxes/$SB`.
+
+After a resume, start your servers again. A paused sandbox does not count toward the vCPU of your plan, but a resume needs that room. To resume from another program, connect by ID first:
+
+```ts
+const sandbox = await Sandbox.connect('brave-otter-k3f9');
+await sandbox.resume();
+```
+
+```python
+sandbox = Sandbox.connect("brave-otter-k3f9")
+sandbox.resume()
+```
+
+To pause on its own, a sandbox can use [an idle time](/sandboxes#pause-when-idle) or pause at the end of its lifetime.
+
+## Take a snapshot [#snapshot]
+
+Install what you need once, take a snapshot, and start every later sandbox from it. The sandbox must be running, and it goes on running. This one is from the `interpreter` template, which has `pip`.
+
+```ts
+await sandbox.process.exec('pip install polars');
+const snapshot = await sandbox.snapshot('ready-env');
+console.log(snapshot.id);
+```
+
+```python
+sandbox.process.exec_("pip install polars")
+snapshot = sandbox.snapshot("ready-env")
+print(snapshot["id"])
+```
+
+```bash
+lizard sandbox exec $SB -- pip install polars
+lizard sandbox snapshot $SB --name ready-env
+SNAP=snap-...   # the ID it prints
+```
+
+```bash tab=rest
+curl -X POST https://lizard.build/api/sandboxes/$SB/snapshot \
+  -H "Authorization: Bearer $LIZARD_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{"name": "ready-env"}'
+```
+
+> Do not leave keys or sign-ins on the disk when you take a snapshot. Everyone who can restore it can read them.
+
+## Start a sandbox from a snapshot [#restore]
+
+The new sandbox has the size of the first one unless you choose another. From the SDK and the CLI it lives for five minutes by default.
+
+```ts
+const copy = await Sandbox.restore(snapshot.id, {
+  size: 'large',
+  timeoutMs: 600_000,
+});
+```
+
+```python
+copy = Sandbox.restore(
+    snapshot["id"],
+    size="large",
+    timeout_ms=600_000,
+)
+```
+
+```bash
+lizard sandbox restore $SNAP -s large --timeout 10m
+```
+
+```bash tab=rest
+curl -X POST https://lizard.build/api/sandboxes \
+  -H "Authorization: Bearer $LIZARD_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{"snapshotId": "snap-...", "projectId": "proj_123",
+       "size": "large", "timeoutMs": 600000}'
+```
+
+A snapshot from before 11 November 2026 starts only at its own size.
+
+A snapshot saves files and nothing else. The new sandbox gets the project's [environment](/sandboxes/environments) and full internet. To restore without internet, use `lizard sandbox create --snapshot $SNAP --no-internet`.
+
+### Who can restore a snapshot?
+
+Every member of the project can list, restore and delete its snapshots. A snapshot works in its own project and region.
+
+An account-wide snapshot works in every project of every workspace with the same owner, in the same region. Only the person who took it or the owner of the workspace can turn this on or off. Not every account has it yet.
+
+```ts
+await Sandbox.setSnapshotAccountWide(snapshot.id, true);
+```
+
+```python
+Sandbox.set_snapshot_account_wide(snapshot["id"], True)
+```
+
+```bash
+lizard sandbox snapshot-update $SNAP --account-wide
+```
+
+```bash tab=rest
+curl -X PATCH https://lizard.build/api/sandbox-snapshots/snap-... \
+  -H "Authorization: Bearer $LIZARD_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{"accountWide": true}'
+```
+
+### List and delete snapshots
+
+A snapshot costs money until you delete it. Sandboxes that you started from it stay.
+
+```ts
+const mine = await Sandbox.mySnapshots();
+await Sandbox.deleteSnapshot(snapshot.id);
+```
+
+```python
+mine = Sandbox.my_snapshots()
+Sandbox.delete_snapshot(snapshot["id"])
+```
+
+```bash
+lizard sandbox snapshots -p my-project
+lizard sandbox snapshot-rm $SNAP
+```
+
+```bash tab=rest
+curl https://lizard.build/api/projects/proj_123/snapshots \
+  -H "Authorization: Bearer $LIZARD_API_KEY"
+curl -X DELETE https://lizard.build/api/sandbox-snapshots/snap-... \
+  -H "Authorization: Bearer $LIZARD_API_KEY"
+```
+
+### What about a volume?
+
+A snapshot of a sandbox with a [Persistent Volume](/sandboxes/volumes) holds a copy of the volume's files. Each restore gets that copy, not the volume itself, and cannot attach another volume. If the sandbox had no volume, you can attach one at the restore with `volumeId` (Python: `volume_id`) or `--volume`.
+
+## Fork a running sandbox [#fork]
+
+A fork copies a running sandbox into new ones. Use it to try several answers from one prepared state.
+
+```ts
+const forks = await sandbox.fork({ count: 4, timeoutMs: 600_000 });
+for (const fork of forks) {
+  if (fork.sandbox) console.log(fork.sandbox.sandboxId);
+  else console.error(fork.error);
+}
+```
+
+```python
+for fork in sandbox.fork(count=4, timeout_ms=600_000):
+    if fork.sandbox:
+        print(fork.sandbox.sandbox_id)
+    else:
+        print(fork.error)
+```
+
+```bash
+lizard sandbox fork $SB -n 4 --timeout 600000   # milliseconds
+```
+
+```bash tab=rest
+curl -X POST https://lizard.build/api/sandboxes/$SB/fork \
+  -H "Authorization: Bearer $LIZARD_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{"count": 4, "timeoutMs": 600000}'
+```
+
+- **Copied:** files, size, variables, network rules and the idle time.
+- **Not copied:** running programs and the pause at the end of the lifetime. A copy is deleted when its lifetime ends.
+- **Lifetime:** without a time of your own, each copy gets the lifetime that you set for the first sandbox, counted from its own start.
+- **Limits:** each copy counts as a start and toward the vCPU of your plan. If there is room for only some, you get those, and an error in place of each other one.
+
+## If something goes wrong
+
+| You see | Do this |
+|---|---|
+| 409 `Sandbox is paused; resume it first` | Commands and files need a running sandbox. Resume it. |
+| 409 `The source sandbox must be running` | Resume the sandbox, then take the snapshot. |
+| 409 `Only a running sandbox can be forked` | Resume the sandbox, then fork it. |
+| 409 `A sandbox with a volume attached cannot be forked` | Take a snapshot and restore it as many times as you need. |
+| 403 `SNAPSHOT_SCOPE` | Restore in the snapshot's own project, or make it account-wide. |
+| 403 `ACCOUNT_SNAPSHOTS_NOT_ALLOWED` | Your account does not have account-wide snapshots, or your key is limited to a project. |
+| 429 `SANDBOX_LIMIT_REACHED` | Pause or delete a sandbox to free vCPU. See [Limits](/platform/limits). |
+
+## Related
+
+- [Persistent Volumes](/sandboxes/volumes): files that outlive every sandbox.
+- [Schedules](/sandboxes/schedules): wake a paused sandbox on a timer.
+- [Templates and sizes](/sandboxes/templates): what you can start from.
+- [SDK reference](/sandboxes/sdk-reference) and [CLI reference](/cli/sandbox).

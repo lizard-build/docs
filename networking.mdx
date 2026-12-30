@@ -1,79 +1,127 @@
 ---
-title: "Networking: private networking, domains and ports"
-description: "Private networking between services at <name>.lizard.internal, generated onlizard.com domains with TLS, custom domains, DNS checks and container ports."
+title: "Custom domains, DNS, ports and private networking"
+description: "Add your own domain to an app on Lizard: the DNS records to set, HTTPS certificates, ports, HTTPS redirects and private addresses between services."
 ---
 
-# Networking
+# Domains and networking
 
-On Lizard, services in the same project and region reach each other over a private network at `<service>.lizard.internal`, on any port, with no public domain. Every web service also gets a generated `*.onlizard.com` domain with automatic TLS when it deploys. You can also attach your own hostname. Managed Postgres and Managed Redis join the same private network. Jump to [private networking](#private-networking), [custom domains](#attach-a-custom-domain) or [ports](#change-the-port-your-service-listens-on).
-
-## Generated domains
-
-Lizard creates a default domain for each service in the form `<name>-<suffix>.onlizard.com`. Older services keep `<words>.<region>.onlizard.com`. Show it:
+Every app with a port gets an address on `onlizard.com` with HTTPS on its first deploy. You can add your own domains, and services in one project can call each other without going over the internet.
 
 ```bash
-lizard domain                    # show the service's current domain
-lizard domain generate           # claim a *.onlizard.com subdomain if the service has none
+lizard domain --service web
 ```
 
-`lizard domain generate` returns the existing generated domain when there is one, and fails while the service has a custom domain. Files served from [Managed Object Storage](/addons/storage) use a gateway host instead: `s3-eu-west-1.onlizard.com` or `s3-us-east-1.onlizard.com`.
+This prints the app's address, such as `https://web-k3x9.onlizard.com`. The part after the name is random.
 
-## Attach a custom domain
+## Add your own domain
 
-Pass the hostname as a positional argument. There is no `add` subcommand:
+### 1. Attach the domain
 
 ```bash
 lizard domain app.example.com --service web
 ```
 
-Lizard returns the DNS records to create (a `CNAME` for the hostname and a `TXT` record for verification). Add them at your DNS provider.
+The CLI prints two DNS records.
 
-## Verify
+### 2. Add the records at your DNS provider
 
-Once DNS has propagated, activate the domain:
+| Type | Name | Value |
+|---|---|---|
+| `TXT` | `_lizard-verify` | `lizard-verify=…`, as printed |
+| `CNAME` | `app` | `us.cname.onlizard.com` for apps in `us-east-1`, `eu.cname.onlizard.com` for apps in `eu-west-lim-a` |
+
+The `TXT` record proves that the domain is yours. It covers every name under it, so you add it once for `example.com`. Keep it: without it the proof ends after 30 days.
+
+For the bare domain, `example.com`, most DNS providers do not allow a `CNAME`. Use their `ALIAS`, `ANAME` or "CNAME flattening" record with the same value.
+
+### 3. Verify
 
 ```bash
 lizard domain verify app.example.com --service web
 ```
 
-Lizard checks the `TXT` record, activates the domain and provisions TLS.
+When the domain is `verified and active`, Lizard gets a Let's Encrypt certificate and renews it. The certificate comes only after the `CNAME` points at Lizard, so give DNS a few minutes.
 
-## Remove a domain
+In the dashboard, do all of this under **Settings → Networking** of the service, with **Add** and **Check verification**.
+
+## Remove or move a domain
 
 ```bash
-lizard domain delete app.example.com --service web
-lizard domain rm app.example.com --service web --yes   # alias, skip confirmation
+lizard domain rm app.example.com --service web
 ```
 
-## Change the port your service listens on
+To move a domain to another of your services, attach it there with `--force`. `lizard domain list` shows what is attached. Wildcards such as `*.example.com` are not supported: add each name.
 
-Domains route to the service's container port. If your service listens on another port, change the container port and redeploy:
+## Buy a domain on Lizard
+
+Search and buy at [lizard.build/domains](https://lizard.build/domains). You pay for one year by card. The domain does not renew by itself.
+
+> After a purchase, the registrar emails you to confirm your address. Confirm it within 15 days, or the domain stops working.
+
+Lizard sets the DNS of a bought domain for you, so one command puts it on an app:
 
 ```bash
+lizard domain example.com --service web
+```
+
+It covers `example.com` and `www.example.com`. If the domain already has other records for those names, the CLI asks before it replaces them. `lizard domain owned` lists your domains, and `lizard domain dns` shows and edits their records:
+
+```bash
+lizard domain dns example.com
+lizard domain dns example.com set @ MX mail.example.net --priority 10
+```
+
+Editing DNS needs `lizard login`; an API key can only read it. See [`lizard domain`](/cli/domain) for the record types.
+
+## Which port should my app use?
+
+Listen on `0.0.0.0` and on the port in the `PORT` variable. Lizard always sets it. To see or change the port:
+
+```bash
+lizard port --service web        # container port: 3000
 lizard port 8080 --service web
-lizard redeploy --service web
+lizard redeploy --service web    # the new port applies on the next deploy
 ```
 
-## Worker services
+[Which port does Lizard use?](/deploy/dockerfile#which-port-does-lizard-use) has the rules for images. Port `0` makes the service a [worker](/deploy/workers) with no public address.
 
-A [worker-mode service](/deploy/workers) (`containerPort=0`) may still show a generated domain, but it serves nothing: there's no listener and no load-balancer route. Don't attach a custom domain to a worker.
+## How do requests reach the app?
 
-## Private networking
+- Lizard ends HTTPS and sends plain HTTP to your port. `http://` requests get a redirect to `https://`.
+- The visitor's address is in `X-Forwarded-For` and `X-Real-IP`, the original host in `X-Forwarded-Host`.
+- A request has no time limit. WebSockets and streamed answers stay open; Lizard closes a connection that sends nothing for an hour.
+- Lizard drops request headers with an underscore in the name.
 
-Services in the same project reach each other at `<service>.lizard.internal`, on any port the service listens on, without a public domain. Reference the hostname as `${{api.LIZARD_PRIVATE_DOMAIN}}`. Managed Postgres and Managed Redis expose `DATABASE_PRIVATE_URL` and `REDIS_PRIVATE_URL` on the same network; see the [Postgres connection string](/addons/postgres#postgres-connection-string). These names resolve only inside the project, and services in other projects cannot reach these addresses. Traffic stays inside Lizard's network, so plain `http://` is fine between services.
+## Private network
 
-Private names work only between services and databases in the same region. Across regions, use the public URL. Lizard sets the name once, from the service name in lowercase with other characters turned into `-`, adding `-2`, `-3` on a clash. A rename does not change it, so reference `${{api.LIZARD_PRIVATE_DOMAIN}}` rather than typing the name.
+Services and databases in the same project and region reach each other at `<name>.lizard.internal`, on any port. Nothing outside the project can use these addresses.
 
 ```bash
-lizard secrets set API_URL='http://${{api.LIZARD_PRIVATE_DOMAIN}}:8080' --service web
+lizard secrets set \
+  API_URL='http://${{api.LIZARD_PRIVATE_DOMAIN}}:8080' \
+  --service web
 ```
 
-## Manage in the dashboard
+`${{api.LIZARD_PRIVATE_DOMAIN}}` is the private address of the service `api`. The address is set once and stays the same when you rename the service, so use the [reference](/variables#references) instead of guessing it. Add the port, because the private network does not go through port 443. Use `http://`: traffic stays inside Lizard's network and has no certificate.
 
-Open a service in the dashboard (`lizard open`) and go to **Settings → Networking**. It shows each domain's verification and DNS status and lets you add or remove hostnames.
+[Managed Postgres](/addons/postgres) and [Managed Redis](/addons/redis) give their private address in `DATABASE_PRIVATE_URL` and `REDIS_PRIVATE_URL`. Managed Object Storage has only a public endpoint. Between two regions, use the public URL.
 
-## See also
+## If something goes wrong
 
-- [`lizard domain`](/cli/domain): the full command reference.
-- [Regions](/deploy/regions): co-locating services and addons for latency.
-- [From prototype to a SaaS people pay for](https://lizard.build/blog/google-antigravity-how-to-deploy-your-app-to-production#verify-a-real-production-flow): checks for a generated app before accepting customers.
+| You see | Do this |
+|---|---|
+| `Not verified yet.` and `TXT record not found` | Check the name and value at your DNS provider and wait. Some providers add the domain to the name for you, so enter `_lizard-verify` alone. |
+| The dashboard says `DNS not configured` | The `CNAME` does not point at Lizard. Remove other `A` records of that name. |
+| The browser warns about the certificate | The certificate comes a few minutes after the `CNAME` is right. If you use a proxy in front, such as Cloudflare, turn it off until then. |
+| `This domain is already in use by your app` | Attach it again with `--force` to move it. |
+| `This domain is already in use by another app` | Another account has it. The `TXT` record proves it is yours, then you can move it. |
+| `App already has a custom domain` | Remove the custom domain before you run `lizard domain generate`. |
+| `Cannot add .onlizard.com domains as custom domains` | Those addresses are made by Lizard: `lizard domain generate`. |
+| A private address does not answer | Check that both services are in the same project and region, that the app listens on `0.0.0.0`, and that the URL has the port. |
+
+## Related
+
+- [`lizard domain`](/cli/domain): every command and option.
+- [Variables](/variables): connect services with references.
+- [Scaling and regions](/deploy/scaling#regions): where an app runs.
+- [Fix a failed deploy](/deploy/troubleshooting): when the app does not answer.

@@ -1,108 +1,160 @@
 ---
-description: "Mount a named volume at /workspace to keep files between sandbox runs. Size limits, storage pricing, and examples for TypeScript, Python and the CLI."
+title: "Persistent Volumes: keep sandbox files between runs"
+description: "Create a named volume, attach it to a Lizard sandbox at /workspace, and find the same files in the next sandbox. Sizes, price, resize, limits and backups."
 ---
 
 # Persistent Volumes
 
-Persistent Volumes keep data after a sandbox stops. Each volume mounts at **`/workspace`** and attaches to **one sandbox at a time**. The sandbox runs on the same node as its volume.
+A Persistent Volume is a named disk that outlives a sandbox. Attach it to a new sandbox and its files are in `/workspace`. When the sandbox is deleted, the volume stays, and the next sandbox finds the same files.
 
-To use one disk in several running sandboxes at the same time, see [Shared Volumes](/sandboxes/shared-volumes).
+A volume is attached to one sandbox at a time. To use one disk in several running sandboxes, see [Shared Volumes](/sandboxes/shared-volumes). If you only stop work for a while, a [pause](/sandboxes/pause-snapshot-fork) keeps the files without a volume.
 
-## Create and attach by name
-
-Names are unique within a project. Use lowercase letters, digits and dashes, starting and ending with a letter or digit, up to 64 characters.
-
-Use `getOrCreate` to reuse a named volume. Its size applies only when creating a new volume; it never resizes an existing one. `Volume.create` returns a conflict if the name is taken.
+## 1. Create a volume and attach it
 
 ```ts
-import { Sandbox, Volume } from '@lizard-build/sdk';
+import { Lizard } from '@lizard-build/sdk';
 
-await Volume.getOrCreate('proj_123', 'agent-workdir', { sizeGb: 10 });
-const sandbox = await Sandbox.create('base', {
-  projectId: 'proj_123', volumeName: 'agent-workdir',
-});
-try {
-  await sandbox.fs.write('/workspace/state.json', JSON.stringify({ step: 1 }));
-} finally {
-  await sandbox.kill();
-}
+const lizard = new Lizard({ project: 'my-project' });
+await lizard.volumes.getOrCreate('agent-workdir', { sizeGb: 10 });
 
-// A later sandbox mounts the same data by name.
-const next = await Sandbox.create('base', {
-  projectId: 'proj_123', volumeName: 'agent-workdir',
+const sandbox = await lizard.create('base', {
+  volumeName: 'agent-workdir',
 });
-try {
-  console.log(await next.fs.read('/workspace/state.json'));
-} finally {
-  await next.kill();
-}
 ```
 
 ```python
-from lizard import Sandbox, Volume
+from lizard import Lizard
 
-Volume.get_or_create("proj_123", "agent-workdir", size_gb=10)
-sandbox = Sandbox.create("base", project_id="proj_123", volume_name="agent-workdir")
-try:
-    sandbox.process.exec_("echo hello > /workspace/state.txt")
-finally:
-    sandbox.kill()
+lizard = Lizard(project="my-project")
+lizard.volumes.get_or_create("agent-workdir", size_gb=10)
+
+sandbox = lizard.create("base", volume_name="agent-workdir")
 ```
-
-## Size and price
-
-New volumes allow **1 to 50 GB**, in whole GB, with **5 GB** as the default. The server can override the maximum through `VOLUME_MAX_SIZE_GB`; the dashboard and CLI read the current limits and storage price from `GET /api/projects/:projectId/volume-limits`.
-
-You pay for **used space**, not the full allocation. Existing volumes larger than the new maximum keep their size and remain accessible. The volumes of one workspace can add up to **200 GB** of allocated size; a create or resize past that returns `403` with code `volume_quota_exceeded`. On paid Pro 5x, Pro 10x and Pro 25x plans, a volume can be up to **1 TB** (1,000 GB), and a workspace's volumes can add up to at least 1 TB.
-
-## Manage volumes
-
-```ts
-await Volume.list('proj_123');
-const volume = await Volume.get('proj_123', 'agent-workdir');
-await volume.getInfo('proj_123');
-await Volume.resize('proj_123', 'agent-workdir', 20);
-await Volume.delete('proj_123', 'agent-workdir'); // detach first
-```
-
-| TypeScript | Python | Purpose |
-|---|---|---|
-| `Volume.getOrCreate(projectId, name, options)` | `Volume.get_or_create(project_id, name, size_gb=5)` | Reuse a volume or create it |
-| `Volume.create(projectId, name, options)` | `Volume.create(project_id, name, size_gb=5)` | Create; fail if the name is taken |
-| `Volume.list(projectId)` | `Volume.list(project_id)` | List the project's volumes |
-| `Volume.get(projectId, nameOrId)` | `Volume.get(project_id, name_or_id)` | Look up a volume |
-| `Volume.resize(projectId, nameOrId, sizeGb)` | `Volume.resize(project_id, name_or_id, size_gb)` | Change the size |
-| `Volume.delete(projectId, nameOrId)` | `Volume.remove(project_id, name_or_id)` | Delete a detached volume |
-
-Generated IDs and the `volumeId` / `volume_id` fields still work for existing callers. Use names in new code.
-
-`Volume.resize` grows a volume in place. A sandbox that has the volume attached keeps running but still sees the old size; the next sandbox that attaches the volume sees the new one. A volume can only grow. Some volumes created before October 2026 can also shrink if at least 10% of the new size stays free.
-
-## CLI
 
 ```bash
-lizard volume create agent-workdir --size 10 --project proj_123
-lizard volume list --project proj_123
-lizard sandbox create --volume agent-workdir --project proj_123
-lizard volume resize agent-workdir --size 20 --project proj_123
-# After stopping the sandbox:
-lizard volume rm agent-workdir --project proj_123
+lizard volume create agent-workdir --size 10 -p my-project
+lizard sandbox create -p my-project --volume agent-workdir
+SB=brave-otter-k3f9   # the ID it prints
 ```
 
-`--size` accepts whole GB and checks the current server limit before creating a volume. `volume list` shows names; use `--json` when you need IDs.
+```bash tab=rest
+curl -X POST https://lizard.build/api/projects/proj_123/volumes \
+  -H "Authorization: Bearer $LIZARD_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{"name": "agent-workdir", "sizeGb": 10, "getOrCreate": true}'
+curl -X POST https://lizard.build/api/sandboxes \
+  -H "Authorization: Bearer $LIZARD_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{"template": "base", "projectId": "proj_123",
+       "volumeName": "agent-workdir"}'
+```
 
-## Dashboard
+- **Name.** Lowercase letters, digits and dashes, up to 64 characters. Each name is used once in a project.
+- **`getOrCreate`** takes the volume with this name or creates it. It never changes the size of a volume that exists. `create` fails if the name is taken.
+- **Attach at the start.** You can attach a volume only when you create or [restore](/sandboxes/pause-snapshot-fork) a sandbox, not later.
+- **Region.** The sandbox runs in the region of its volume.
 
-Create and attach volumes with the SDK or CLI. The **Volumes** page in the dashboard sidebar lists each volume's used and allocated space, status, and attached sandbox. From there you can browse files, resize, or delete a volume.
+## 2. Find the files in the next sandbox
 
-## Storage lifecycle
+Write a file, delete the sandbox, and read the file from a new one:
 
-- Killing or expiring a sandbox detaches its volume and keeps the data.
-- An attached volume cannot attach to another sandbox or be deleted.
-- Deleting a volume removes its data. Volumes use node-local storage; export data you need after a node failure. See [storage and recovery](/platform/storage-and-recovery).
+```ts
+await sandbox.fs.write('/workspace/state.txt', 'step 1');
+await sandbox.kill();
 
-- Without a volume, `/workspace` is part of the sandbox's disk: a pause or a snapshot keeps its files, and a kill or expiration deletes them.
-- A sandbox with a volume attached cannot be forked (HTTP 409).
-- A snapshot of a sandbox with a volume attached includes a copy of the volume's files as they were at capture. Every restore gets that copy, not the live volume, and cannot attach another volume. Anyone who can restore the snapshot can read those files; see [snapshots](/sandboxes/quickstart#pause-and-resume).
+const next = await lizard.create('base', { volumeName: 'agent-workdir' });
+console.log(await next.fs.read('/workspace/state.txt'));
+```
 
-See the [SDK reference](/sandboxes/sdk-reference) for sandbox options and [lifecycle](/sandboxes#lifecycle) for pause, snapshots and fork.
+```python
+sandbox.fs.write("/workspace/state.txt", "step 1")
+sandbox.kill()
+
+next_sandbox = lizard.create("base", volume_name="agent-workdir")
+print(next_sandbox.fs.read("/workspace/state.txt"))
+```
+
+```bash
+lizard sandbox exec $SB -- sh -c 'echo "step 1" > /workspace/state.txt'
+lizard sandbox rm $SB -y
+
+lizard sandbox create -p my-project --volume agent-workdir
+SB=quick-heron-x7d2   # the new ID
+lizard sandbox files cat $SB /workspace/state.txt
+```
+
+```output
+step 1
+```
+
+Only `/workspace` is on the volume. Files in other folders, such as installed packages, go with the sandbox.
+
+## 3. Resize or delete a volume
+
+A volume can grow while a sandbox uses it, and the sandbox gets the new space at once. A paused sandbox gets it at the resume.
+
+```ts
+await lizard.volumes.resize('agent-workdir', 20);
+await lizard.volumes.delete('agent-workdir');
+```
+
+```python
+lizard.volumes.resize("agent-workdir", 20)
+lizard.volumes.delete("agent-workdir")
+```
+
+```bash
+lizard volume list -p my-project
+lizard volume resize agent-workdir --size 20 -p my-project
+lizard volume rm agent-workdir -p my-project
+```
+
+```bash tab=rest
+curl -X PATCH \
+  https://lizard.build/api/projects/proj_123/volumes/agent-workdir \
+  -H "Authorization: Bearer $LIZARD_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{"sizeGb": 20}'
+curl -X DELETE \
+  https://lizard.build/api/projects/proj_123/volumes/agent-workdir \
+  -H "Authorization: Bearer $LIZARD_API_KEY"
+```
+
+Before you delete a volume, delete the sandbox that uses it. A paused sandbox keeps its volume too. A volume cannot shrink: to pay for less, create a smaller one and copy the files.
+
+The **Volumes** tab in the dashboard shows each volume with its size and sandbox, and can resize and delete it:
+
+![Volumes tab: three volumes with used and allocated space, the sandbox they are attached to and their status](/images/sandbox-volumes.webp)
+
+> Deleting a volume deletes its files for good.
+
+## What does a volume cost?
+
+A volume costs $0.14 per GB-month for the size you choose, from the day you create it until you delete it, used or not. Some older volumes are billed for the space they use instead.
+
+| Limit | Pro | Pro 5x, 10x and 25x |
+|---|---|---|
+| Smallest and default size | 1 GB, 5 GB | 1 GB, 5 GB |
+| Biggest volume | 50 GB | 1,000 GB |
+| All volumes of a workspace | 200 GB | 1,000 GB or more |
+
+## Is a volume a backup?
+
+No. A volume is on one machine, so a failure of that machine can lose its files. Copy what you cannot make again to another place, such as a Git repository or a bucket. See [Storage and recovery](/platform/storage-and-recovery).
+
+## If something goes wrong
+
+| You see | Do this |
+|---|---|
+| 409 `volume_attached` | Another sandbox uses the volume, maybe a paused one. Delete that sandbox. |
+| 409 when you create a volume | The name is taken. Use `getOrCreate` or another name. |
+| 400 `volume_too_large` | Your plan has a smaller biggest size. See the table above. |
+| 403 `volume_quota_exceeded` | Your workspace is at its total. Delete a volume or take a bigger plan. |
+| 400 `volume_shrink_unsupported` | A volume only grows. |
+| 409 when you fork a sandbox | A sandbox with a volume cannot be forked. [Take a snapshot](/sandboxes/pause-snapshot-fork) in its place: it holds a copy of the volume's files. |
+
+## Related
+
+- [Shared Volumes](/sandboxes/shared-volumes): one disk in several running sandboxes.
+- [Pause, snapshot, fork](/sandboxes/pause-snapshot-fork): keep or copy a whole sandbox.
+- [CLI: storage](/cli/storage) and [SDK reference](/sandboxes/sdk-reference).

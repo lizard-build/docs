@@ -1,0 +1,184 @@
+---
+title: "GitHub Actions cache: Docker layers and dependencies"
+description: "Keep Docker layers, dependencies, tools and git history between GitHub Actions jobs on Lizard runners. See what is kept, which jobs write it, limits and price."
+---
+
+# Cache
+
+Lizard keeps a cache disk for each private repository, on the machines that run its jobs. A new runner starts with the Docker layers and tools of earlier jobs already on its disk. Workflows that use GitHub's cache keep working as they are.
+
+## What is cached, and where?
+
+| What | Where it is kept | What you do |
+| --- | --- | --- |
+| Docker images and layers from `docker build` | Lizard's cache disk | Nothing |
+| Docker layers from Docker's own actions | Lizard's cache disk | [Swap two actions](#docker-layers) |
+| Tools that `setup-*` actions download | Lizard's cache disk | Nothing |
+| `actions/cache`, and `cache:` in `setup-*` actions | GitHub's cache | Nothing, or [swap `actions/cache`](#dependencies) to keep files on Lizard |
+| Git history | Lizard's cache disk | [Swap `actions/checkout`](#checkout) |
+
+Lizard's four actions take the same inputs and give the same outputs as the originals. On any other runner they run the original action, so you can change `runs-on` back without touching them.
+
+| Original | On Lizard |
+| --- | --- |
+| `actions/checkout` | `lizard-build/checkout@v1` |
+| `actions/cache` | `lizard-build/cache@v1` |
+| `docker/setup-buildx-action` | `lizard-build/setup-docker-builder@v1` |
+| `docker/build-push-action` | `lizard-build/build-push-action@v1` |
+
+The [migration wizard](/ci/quickstart) swaps them for you, and so does `lizard gha migrate --cache --docker`.
+
+## Cache dependencies [#dependencies]
+
+`lizard-build/cache` restores files from the runner's own disk instead of downloading them from GitHub:
+
+```yaml filename=".github/workflows/ci.yml"
+name: CI
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  test:
+    runs-on: lizard-medium-ubuntu-2404
+    steps:
+      - uses: lizard-build/checkout@v1
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 22
+      - uses: lizard-build/cache@v1
+        with:
+          path: ~/.npm
+          key: npm-${{ hashFiles('package-lock.json') }}
+          restore-keys: npm-
+      - run: npm ci
+      - run: npm test
+```
+
+The action saves files only when the job succeeds. A job on the default branch saves to Lizard's disk. A job on another branch or a pull request saves to GitHub's cache, and looks there too when the disk does not have the exact key.
+
+`actions/cache/restore` and `actions/cache/save` have no Lizard version. Leave them as they are and they use GitHub's cache.
+
+## Cache Docker layers [#docker-layers]
+
+A plain `docker build` on a Lizard runner reuses kept layers with no change. If the workflow uses Docker's actions, swap both:
+
+```yaml filename=".github/workflows/ci.yml"
+name: Image
+on:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+  packages: write
+
+jobs:
+  image:
+    runs-on: lizard-large-ubuntu-2404
+    steps:
+      - uses: lizard-build/checkout@v1
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - uses: lizard-build/setup-docker-builder@v1
+      - uses: lizard-build/build-push-action@v1
+        with:
+          context: .
+          push: true
+          tags: ghcr.io/your-org/your-app:latest
+```
+
+These two build with the runner's own Docker, where the layers are. You can drop `cache-from` and `cache-to`: Lizard's action ignores them on a Lizard runner.
+
+For an image for several platforms, such as `linux/amd64,linux/arm64`, keep Docker's own actions. The runner's Docker builds for one platform at a time.
+
+## Cache the checkout [#checkout]
+
+`lizard-build/checkout` keeps a copy of the repository on the cache disk and fetches only new commits from GitHub. It helps most with a long history or `fetch-depth: 0`. With the `ssh-key` input it does a normal checkout.
+
+## Which jobs read and write the cache? [#who-writes]
+
+Every job from the repository itself reads it. Only jobs on the default branch write to it, so a pull request cannot change what `main` builds with.
+
+| Job | Reads | Its changes are kept |
+| --- | --- | --- |
+| Default branch: `push`, `schedule`, `workflow_dispatch`, `repository_dispatch` | Yes | Yes |
+| Another branch, a tag or a pull request | Yes | No |
+| A pull request from a fork | No | No |
+
+The first run after you move a workflow fills the cache once it runs on the default branch. Until then every job starts empty.
+
+## Which repositories get a cache disk?
+
+Private repositories in an organization on a paid GitHub plan, and private repositories in [your own account](/ci/personal-repositories). In the cases below each job gets an empty disk that is deleted with the runner:
+
+- Public repositories.
+- Organizations on GitHub Free. They cannot have a runner group for each repository, which Lizard uses to keep the disks apart.
+- A repository that has ever run a job from a fork.
+
+Lizard's actions still work there and use GitHub's cache or a normal fetch.
+
+## Limits and price
+
+| Limit | Value |
+| --- | --- |
+| Cache disk | 24 GB, or 64 GB on Big |
+| Space kept for the next job | 20 GB. A job that finds more starts with an empty cache |
+| `lizard-build/cache` entries | 10 GB for each repository. The ones unused longest go first |
+| Unused cache | Deleted after 7 days, or sooner when a machine needs the space |
+
+Space in use costs about $0.14 per GB a month, billed by the second. A repository can have a copy on more than one machine, and each copy counts. An empty disk costs nothing.
+
+After each job Lizard removes containers, Docker volumes and networks. Images and layers stay.
+
+Persistent Volumes and Shared Volumes attach to apps and sandboxes, not to runners. There is no disk that a workflow can mount by name.
+
+## See and clear the cache [#clear]
+
+Use the REST API with an [API key](/api-keys). `lizard gha --json` prints the project's ID as `billedTo.projectId`. List the caches of the project:
+
+```bash
+curl https://lizard.build/api/projects/proj_123/build-cache \
+  -H "Authorization: Bearer $LIZARD_API_KEY"
+```
+
+Each entry in `caches` has a `key`, a `name`, a `type` (`gha` for runners), its size in `bytes` and its `monthlyCost`. Clear one by its key:
+
+```bash
+curl -X POST https://lizard.build/api/projects/proj_123/build-cache/clear \
+  -H "Authorization: Bearer $LIZARD_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{"keys": ["gha-123456789-i98765432"]}'
+```
+
+Without `keys`, the call clears every build cache in the project, those of your apps included.
+
+To keep the project's build caches for less time, set `retentionHours` to `6`, `24`, `72` or `168`. `0` deletes a cache within about ten minutes of the job, and `null` goes back to the default:
+
+```bash
+curl -X PUT https://lizard.build/api/projects/proj_123/build-cache/settings \
+  -H "Authorization: Bearer $LIZARD_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{"retentionHours": 24}'
+```
+
+## If something goes wrong
+
+| You see | Do this |
+| --- | --- |
+| Every job starts empty | Check that the repository may have a cache disk and that the workflow has run on the default branch |
+| Docker rebuilds every layer | Use `docker build` or Lizard's two Docker actions. Docker's own `setup-buildx-action` makes a new builder with no layers |
+| Layers rebuild after one step | A file copied before that step changed. Copy lock files and install dependencies before the rest of the code |
+| The cache was there and is gone | It passed 20 GB, or nothing used it for 7 days. Remove old images in a job on the default branch |
+| `No space left on device` | See [Disk full](/ci/troubleshooting#disk-full) |
+
+## Related
+
+- [Move your first workflow](/ci/quickstart): the wizard swaps the actions in one pull request.
+- [Runner sizes and prices](/ci/runners): disks and memory of each size.
+- [`lizard gha migrate`](/cli/gha#lizard-gha-migrate): swap the actions from a terminal.
+- [Plans and billing](/platform/billing): included usage and the spending cap.

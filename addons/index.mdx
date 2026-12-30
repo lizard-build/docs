@@ -1,76 +1,92 @@
 ---
-title: "Managed Addons: Postgres, Redis and Object Storage"
-description: "Provision managed Postgres, Redis, and S3-compatible storage with one lizard add command, then wire them into services by reference."
+title: "Managed databases: Postgres, Redis and object storage"
+description: "Add Managed Postgres, Managed Redis or S3-compatible object storage to a Lizard project with one command and connect it to your app with a reference."
 ---
 
-# Managed Addons
+# Databases
 
-Lizard runs three managed addons in your project: Managed Postgres, Managed Redis, and S3-compatible Managed Object Storage. `lizard add postgres redis s3` creates all three in one command. Each addon exposes a fixed set of environment variables, such as `DATABASE_URL`, and your services read them through [references](/concepts/architecture#cross-resource-references) such as `${{postgres.DATABASE_URL}}`. Use them when an app needs data that outlives a deploy or a restart.
-
-## Provision an addon
+Lizard runs Postgres, Redis and S3-compatible object storage for you. Add one with a command, and your app gets the connection string from a variable.
 
 ```bash
-lizard add postgres            # one addon
-lizard add postgres redis s3   # several at once
-lizard add --list              # show available types
+lizard add postgres
+lizard secrets set DATABASE_URL='${{postgres.DATABASE_PRIVATE_URL}}' \
+  --service web
 ```
 
-## Naming
+The second command connects the app `web` and restarts it. In the dashboard, use **Database** or **Managed Object Storage** in the menu for a new service.
 
-The first addon of each type uses the type as its name, so `${{postgres.DATABASE_URL}}` works without extra setup. Additional addons of the same type get a generated name like `postgres-autumn-bear`. A deleted addon keeps its name in the trash for 3 days, so a new addon added in that window gets a generated name; restore the old one or point references at the new name.
+## Which one do I need?
 
-There's no type-alias fallback: a reference must use the addon's **current** name. Renaming an addon breaks references to the old name, so update them after a rename:
+| You store | Use | Command |
+|---|---|---|
+| Records you cannot lose: users, orders, content | [Managed Postgres](/addons/postgres) | `lizard add postgres` |
+| Cache, queues, rate limits, sessions | [Managed Redis](/addons/redis) | `lizard add redis` |
+| Uploads, images, exports and backups | [Managed Object Storage](/addons/storage) | `lizard add s3` |
+| Files that one app reads and writes on disk | [App volume](/deploy/volumes) | `lizard volume create` |
+
+`lizard add postgres redis s3` adds all three at once. Add `--region` to put a database in the [region](/deploy/scaling#regions) of your app.
+
+## What do I get?
+
+| | Managed Postgres | Managed Redis | Managed Object Storage |
+|---|---|---|---|
+| Version | 18 from the CLI | 8 from the CLI | |
+| CPU and memory, at most | 4 vCPU, 4 GB | 1 vCPU, 4 GB | |
+| Space at first | 1 GB | 1 GB | Up to 16 GiB |
+| Main variable | `DATABASE_PRIVATE_URL` | `REDIS_PRIVATE_URL` | `S3_ENDPOINT` |
+| In the dashboard | SQL and table editor | Key browser | File browser |
+
+You pay for the CPU, memory and space they use. See the [rates](/platform/billing#resource-rates).
+
+## Names and references
+
+The first database takes its type as its name: `postgres`, `redis` or `s3`. The next one of the same type gets a name such as `postgres-autumn-bear`. Choose your own with `-n`:
 
 ```bash
-lizard service rename main-db --service postgres   # addons rename through the same command
-lizard secrets set DATABASE_URL='${{main-db.DATABASE_URL}}' --service api
+lizard add postgres -n main-db
 ```
 
-## Consuming an addon
+The name is what you write in a reference: `${{main-db.DATABASE_PRIVATE_URL}}`. After you rename a database, change the references to it. A deleted database keeps its name for three days, until it leaves the trash. See [References](/variables#references).
 
-Reference an addon's variables from any service. The reference resolves at deploy time, so the service picks up the addon's current values on its next deploy:
+## Private or public address?
+
+- **Private:** `DATABASE_PRIVATE_URL` and `REDIS_PRIVATE_URL` work from services in the same project and region. Use them in your apps.
+- **Public:** `DATABASE_URL` and `REDIS_URL` work from anywhere: your computer, CI or another region. Every service in the project gets them without a reference.
+
+Some older databases have no private address. If `lizard secrets list --ref` does not show one, use the public address.
+
+## Use a database from your computer
 
 ```bash
-lizard secrets set DATABASE_URL='${{postgres.DATABASE_URL}}' --service api
-lizard redeploy --service api
+lizard run --service postgres -- sh -c 'psql "$DATABASE_URL"'
 ```
 
-Lizard also injects `DATABASE_URL` and `REDIS_URL` from every running Postgres and Redis addon into every service in the project, at the lowest precedence. An explicit reference overrides them and picks a specific addon. For services in the same project and region, prefer the private URL:
+`lizard run` starts a program on your computer with the variables of the database. You need the program, here `psql`, installed.
+
+## Change the size
 
 ```bash
-lizard secrets set DATABASE_URL='${{postgres.DATABASE_PRIVATE_URL}}' --service api
+lizard scale --service postgres --storage 4096
+lizard scale --service postgres --cpu 2 --memory 8192
 ```
 
-See [Secret scoping](/variables#scoping).
+`--storage` takes 2048, 4096, 8192 or 16384 MB. A disk can grow but never shrink. The database is offline while Lizard copies its data to the bigger disk. During the trial, disks cannot grow.
 
-## Variables by type
+A database can also [sleep when idle](/deploy/scaling#sleep-when-idle) or be [paused](/deploy/scaling#pause-an-app).
 
-| Addon | Variables |
-|-------|-----------|
-| **postgres** | `DATABASE_URL`, `DATABASE_PRIVATE_URL`, `PGHOST`, `PGPORT`, `PGUSER`, `PGPASSWORD`, `PGDATABASE`, `POSTGRES_USER`, `POSTGRES_DB`, `POSTGRES_PASSWORD` |
-| **redis** | `REDIS_URL`, `REDIS_PRIVATE_URL` |
-| **s3** | `S3_ENDPOINT`, `S3_DEFAULT_BUCKET`, `S3_ACCESS_KEY_ID`, `S3_SECRET_ACCESS_KEY`, `S3_REGION` |
+> Lizard has no database backups that you can restore yourself. Make your own copies: see [Backups and recovery](/platform/storage-and-recovery).
 
-`DATABASE_URL` and `REDIS_URL` use the public endpoint. `DATABASE_PRIVATE_URL` and `REDIS_PRIVATE_URL` use `<name>.lizard.internal` on the [private network](/networking#private-networking) and work only from services in the same project and the same region. A service in another region must use `DATABASE_URL` or `REDIS_URL`; to give it the private URL, create the addon in its region, for example `lizard add postgres --region <code>`. `<name>` is the name the addon had when it got its private address, and a rename does not change it.
+## If something goes wrong
 
-## Dashboard browsers
+| You see | Do this |
+|---|---|
+| `Storage resize must grow the volume` | Choose a bigger size. A new database already has 1 GB, so start with 2048. |
+| `is paused: resume it before changing its size` | `lizard resume postgres`, then resize. |
+| HTTP 402 with `TRIAL_ADDON_LIMIT` | The trial allows four databases and buckets and no bigger disks. See [Limits](/platform/limits). |
+| The app has an empty connection string | See [The value is empty or old](/variables#reference-not-applied). |
 
-Inspect and edit addon data in the [dashboard](/dashboard). It has a SQL/table editor for Managed Postgres, a key browser for Managed Redis, and a bucket/object browser for Managed Object Storage.
+## Related
 
-## Storage
-
-Postgres and Redis data volumes are **grow-only**. Increase capacity with:
-
-```bash
-lizard scale --service postgres --storage 8192
-```
-
-Sizes are 512, 1024, 2048, 4096, 8192 or 16384 MB. Growing the volume stops the database while Lizard copies its data to a bigger volume, then starts it again, so expect a short outage. Resume a paused database with [`lizard resume`](/cli/pause) before you resize it.
-
-## Per-type guides
-
-- [Managed Postgres](/addons/postgres)
-- [Managed Redis](/addons/redis)
-- [Managed Object Storage](/addons/storage)
-
-For help choosing data services and setting their variables, see [make data and configuration explicit](https://lizard.build/blog/google-antigravity-how-to-deploy-your-app-to-production#make-data-and-configuration-explicit).
+- [Managed Postgres](/addons/postgres), [Managed Redis](/addons/redis) and [Managed Object Storage](/addons/storage).
+- [`lizard add`](/cli/apps#lizard-add): every option.
+- [Backups and recovery](/platform/storage-and-recovery): copies, the trash and restores.

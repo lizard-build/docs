@@ -1,0 +1,149 @@
+---
+title: "Deploy a PHP or Laravel app"
+description: "Host PHP 8.4 on Apache with one command, or Laravel with a ready Dockerfile: Vite assets, Managed Postgres, migrations, HTTPS links and queue workers."
+---
+
+# PHP
+
+Host a plain PHP app or a Laravel app. For plain PHP, Lizard finds `composer.json` or a `.php` file, installs the Composer packages and serves the folder with Apache and PHP 8.4. Laravel needs a [Dockerfile](#laravel).
+
+## Deploy
+
+You need [Lizard CLI](/install) and a Lizard account on Pro or the 7-day trial. Run this in the folder with `index.php`:
+
+```bash
+lizard up --service web --port 80
+```
+
+Lizard uploads the folder, builds it and prints the address of the app. Apache listens on port 80, so pass `--port 80` when `lizard up` creates the service. To deploy on every push instead, connect the repository from [GitHub](/deploy/github), and Lizard sets the port itself:
+
+```bash
+lizard add -r your-org/your-app -n web
+```
+
+## What the project needs
+
+One file is a complete app:
+
+```php filename="index.php"
+<?php
+echo "Hello from Lizard\n";
+```
+
+- **PHP version:** 8.4, also when `composer.json` asks for another one.
+- **Extensions:** those of the official PHP image, such as `curl`, `mbstring`, `openssl` and `pdo_sqlite`. For `pdo_pgsql`, `pdo_mysql`, `intl`, `gd` or `zip`, add a Dockerfile.
+- **Clean URLs:** `.htaccess` files work, and `mod_rewrite` is on.
+- **No `package.json` in the root:** with one, Lizard builds a Node.js app.
+
+> Apache serves every file in the folder. Keep database dumps and private files out of it, and set secrets as [variables](/variables).
+
+## Connect plain PHP to Postgres
+
+Add the driver with a Dockerfile. Lizard uses it instead of its own build and takes the port from `EXPOSE`:
+
+```dockerfile filename="Dockerfile"
+FROM php:8.4-apache
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends libpq-dev \
+ && docker-php-ext-install pdo_pgsql \
+ && a2enmod rewrite \
+ && rm -rf /var/lib/apt/lists/*
+COPY . /var/www/html/
+EXPOSE 80
+```
+
+```bash
+lizard add postgres
+lizard secrets set DATABASE_URL='${{postgres.DATABASE_PRIVATE_URL}}' --service web
+```
+
+Keep the single quotes: Lizard, not your shell, fills in the [reference](/variables#references). PDO wants the parts of the address:
+
+```php filename="db.php"
+<?php
+$url = parse_url(getenv('DATABASE_URL'));
+$db = new PDO(
+    "pgsql:host={$url['host']};port={$url['port']};dbname=" . ltrim($url['path'], '/'),
+    $url['user'],
+    $url['pass'],
+);
+```
+
+Run `lizard up --service web` again to deploy both files.
+
+## Laravel [#laravel]
+
+This file builds the Vite assets, installs the packages and the Postgres driver, and serves `public/`. It migrates the database each time the app starts.
+
+```dockerfile filename="Dockerfile"
+FROM node:22-slim AS assets
+WORKDIR /app
+COPY package.json package-lock.json ./
+RUN npm ci
+COPY . .
+RUN npm run build
+
+FROM php:8.4-apache
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends libpq-dev unzip \
+ && docker-php-ext-install pdo_pgsql \
+ && a2enmod rewrite \
+ && rm -rf /var/lib/apt/lists/*
+RUN sed -i 's!/var/www/html!/var/www/html/public!g' \
+  /etc/apache2/sites-available/000-default.conf
+COPY --from=composer:2 /usr/bin/composer /usr/bin/composer
+WORKDIR /var/www/html
+COPY . .
+COPY --from=assets /app/public/build public/build
+RUN composer install --no-dev --optimize-autoloader --no-interaction \
+ && chown -R www-data:www-data storage bootstrap/cache
+EXPOSE 80
+CMD ["sh", "-c", "php artisan migrate --force && exec apache2-foreground"]
+```
+
+```text filename=".dockerignore"
+.git
+.env
+node_modules
+vendor
+public/build
+```
+
+A new Laravel project has no `package-lock.json`: run `npm install` once and commit the file. HTTPS ends at Lizard, so tell Laravel to trust the address it passes on. Otherwise the links to your CSS start with `http://`, and browsers block them:
+
+```php filename="bootstrap/app.php"
+->withMiddleware(function (Middleware $middleware): void {
+    $middleware->trustProxies(at: '*');
+})
+```
+
+Create the service and the database, set the variables and deploy. `.env` stays on your computer:
+
+```bash
+lizard add --service web
+lizard add postgres
+lizard secrets set APP_KEY="base64:$(openssl rand -base64 32)" \
+  DB_CONNECTION=pgsql DB_URL='${{postgres.DATABASE_PRIVATE_URL}}' \
+  LOG_CHANNEL=stderr --service web
+lizard up --service web
+```
+
+Sessions, cache and queue use the same database. Keep `APP_KEY`: with a new one, Laravel cannot read what it encrypted before. To run queued jobs, add a [worker](/deploy/workers) with `dockerfilePath=Dockerfile`, `startCommand="php artisan queue:work"` and the same variables.
+
+## If something goes wrong
+
+| You see | Do this |
+|---|---|
+| The app never becomes healthy | Set the port: `lizard port 80 --service web`, then `lizard redeploy web` |
+| `Welcome to nginx!` instead of Laravel | Lizard built the `package.json`. Add the Dockerfile above |
+| `could not find driver` | The image has no driver for your database. Use a Dockerfile with `docker-php-ext-install` |
+| `No application encryption key has been specified` | Set `APP_KEY` |
+| Laravel pages without styles | Add `trustProxies` as above |
+| Uploaded files disappear after a deploy | Keep them in [Managed Object Storage](/addons/storage), which is S3-compatible |
+
+## Related
+
+- [Deploy from a Dockerfile](/deploy/dockerfile)
+- [Managed Postgres](/addons/postgres): connection strings and backups
+- [Networking and domains](/networking): put the app on your own domain
+- [Tested versions](/framework-guides/validation)

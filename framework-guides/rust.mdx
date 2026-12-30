@@ -1,0 +1,123 @@
+---
+title: "Deploy a Rust app with a Dockerfile"
+description: "Host a Rust web server built with axum, Actix or Rocket: a short Dockerfile, the port, Managed Postgres with sqlx migrations, variables and fixes for errors."
+---
+
+# Rust
+
+Host a Rust web server such as axum, Actix Web or Rocket. Add the Dockerfile below to your project, and Lizard builds a release binary and runs it on Debian.
+
+## Deploy
+
+You need [Lizard CLI](/install) and a Lizard account on Pro or the 7-day trial. Put this file next to `Cargo.toml`, and replace `hello` with the name of your package:
+
+```dockerfile filename="Dockerfile"
+FROM rust:1-slim-bookworm AS build
+WORKDIR /app
+COPY . .
+RUN cargo build --release --locked
+
+FROM debian:bookworm-slim
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends ca-certificates \
+ && rm -rf /var/lib/apt/lists/*
+COPY --from=build /app/target/release/hello /usr/local/bin/hello
+EXPOSE 8080
+CMD ["hello"]
+```
+
+```bash
+lizard up --service web
+```
+
+Lizard uploads the folder, builds it and prints the address of the app. To deploy on every push instead, connect the repository from [GitHub](/deploy/github):
+
+```bash
+lizard add -r your-org/your-app -n web
+```
+
+## What the project needs
+
+The app must listen on `0.0.0.0` and on the port in `PORT`, which Lizard sets. This is a complete app:
+
+```rust filename="src/main.rs"
+use axum::{Router, routing::get};
+
+#[tokio::main]
+async fn main() {
+    let port = std::env::var("PORT").unwrap_or_else(|_| "8080".to_string());
+    let app = Router::new().route("/", get(|| async { "Hello from Lizard\n" }));
+
+    let listener = tokio::net::TcpListener::bind(format!("0.0.0.0:{port}"))
+        .await
+        .unwrap();
+    println!("Listening on {port}");
+    axum::serve(listener, app).await.unwrap();
+}
+```
+
+```toml filename="Cargo.toml"
+[package]
+name = "hello"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+axum = "0.8"
+tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
+```
+
+- **Lock file:** commit `Cargo.lock`. `--locked` stops the build when it is missing or out of date.
+- **Build folder:** add `target` to `.gitignore` and to `.dockerignore`, or the upload gets very large.
+- **Rust version:** the newest stable one. To fix it, write for example `rust:1.101-slim-bookworm` in the first line.
+- **Files:** the image holds only the program. Build templates and assets into it with `include_str!`, or add a `COPY` line to the second stage.
+- **Workspace:** put the Dockerfile in the root and add `-p hello` to `cargo build`.
+- **Rocket:** it does not read `PORT`. Set `ROCKET_ADDRESS=0.0.0.0` and `ROCKET_PORT=8080` as [variables](/variables).
+
+## Add a database
+
+When `lizard ps` shows the database as `running`, give the service its address:
+
+```bash
+lizard add postgres
+lizard secrets set DATABASE_URL='${{postgres.DATABASE_PRIVATE_URL}}' --service web
+```
+
+Keep the single quotes: Lizard, not your shell, fills in the [reference](/variables#references). With sqlx, connect and run the files in `migrations/` when the app starts:
+
+```bash
+cargo add sqlx --features runtime-tokio,postgres
+```
+
+```rust
+let url = std::env::var("DATABASE_URL").expect("DATABASE_URL is not set");
+let pool = sqlx::PgPool::connect(&url).await.unwrap();
+sqlx::migrate!().run(&pool).await.unwrap();
+```
+
+`migrate!` puts the files into the program at build time. With several replicas, sqlx takes a lock, so only one of them migrates.
+
+## Set variables
+
+```bash
+lizard secrets set RUST_LOG=info API_KEY=... --service web
+```
+
+Read them with `std::env::var`. A change restarts the service without a new build. The build itself gets none of them, so `env!("API_KEY")` does not work.
+
+## If something goes wrong
+
+| You see | Do this |
+|---|---|
+| `"/app/target/release/hello": not found` | Write the name of your package, or of your `[[bin]]`, in the Dockerfile |
+| The build ends at `openssl-sys` | Add `RUN apt-get update && apt-get install -y pkg-config libssl-dev` before `cargo build`, and `libssl3` to the packages of the second stage |
+| `sqlx::query!` asks for `DATABASE_URL` during the build | Run `cargo sqlx prepare` on your computer and commit the `.sqlx` folder |
+| `/app/hello: no such file or directory` | Lizard found no Dockerfile. Put it next to `Cargo.toml` |
+| The app never becomes healthy | Listen on `0.0.0.0` and `PORT`. See [Never healthy](/deploy/troubleshooting#never-healthy) |
+
+## Related
+
+- [Deploy from a Dockerfile](/deploy/dockerfile): ports, build cache and monorepos
+- [Workers](/deploy/workers): a Rust process without a port
+- [Managed Postgres](/addons/postgres)
+- [Tested versions](/framework-guides/validation)

@@ -1,0 +1,138 @@
+---
+title: "Google ADK sandbox: run agent code in the cloud"
+description: "Give a Google ADK agent a Lizard sandbox with the lizard-adk plugin: four tools for shell, Python and files, a fresh sandbox per message, options and errors."
+---
+
+# Google ADK
+
+`lizard-adk` is a plugin for Google's Agent Development Kit in Python. It gives an agent four tools that run commands, Python and file work in a Lizard sandbox. ADK and the Gemini call stay in your process, and only the tools run in the sandbox.
+
+You need a Lizard account on Pro or the 7-day trial, an [API key](/api-keys), Python 3.11 or later, and a Gemini API key.
+
+## 1. Install the package
+
+```bash
+pip install lizard-adk
+```
+
+It takes `google-adk` from 2.12 up to, but not including, 3. It also needs Lizard SDK below 0.2, so use a separate virtual environment if other code of yours needs SDK 1.0.
+
+## 2. Set your keys
+
+```bash
+export LIZARD_API_KEY="liz_..."
+export LIZARD_PROJECT_ID="proj_123"
+export GOOGLE_API_KEY="..."
+```
+
+`LIZARD_PROJECT_ID` takes the ID of the project, not its name. [Lizard CLI](/install) prints it with `lizard project list --json`. No key goes into the sandbox.
+
+## 3. Run an agent
+
+Register the plugin twice: `get_tools()` gives the tools to the agent, and `plugins=[plugin]` lets it delete the sandbox after the run.
+
+```python filename="agent.py"
+import asyncio
+
+from google.adk.agents import Agent
+from google.adk.apps import App
+from google.adk.runners import InMemoryRunner
+from google.genai import types
+from lizard_adk import LizardPlugin
+
+
+def report_error(tool, args, tool_context, error):
+    return {"error": f"{type(error).__name__}: {error}"}
+
+
+plugin = LizardPlugin()
+root_agent = Agent(
+    name="sandbox_agent",
+    model="gemini-flash-latest",
+    instruction="Use the sandbox tools to run code and check your answer.",
+    tools=plugin.get_tools(),
+    on_tool_error_callback=report_error,
+)
+app = App(name="sandbox_agent", root_agent=root_agent, plugins=[plugin])
+
+
+async def main():
+    runner = InMemoryRunner(app=app, plugin_close_timeout=120)
+    try:
+        session = await runner.session_service.create_session(
+            app_name="sandbox_agent", user_id="user"
+        )
+        text = "Use Python to add the numbers from 1 to 100."
+        async for event in runner.run_async(
+            user_id="user",
+            session_id=session.id,
+            new_message=types.UserContent(text),
+        ):
+            if event.is_final_response() and event.content:
+                print(event.content.parts[0].text)
+    finally:
+        await runner.close()
+
+
+if __name__ == "__main__":
+    asyncio.run(main())
+```
+
+- **`report_error`** sends a tool's error to the model, which can then try something else. Without it, ADK ends the run when a tool fails, for example when the model reads a file that is not there.
+- **`runner.close()`** deletes sandboxes that a failed run left behind. `plugin_close_timeout` gives it more than ADK's 5 seconds.
+
+Because the app is called `app`, the same file works with `adk run` and `adk web`. Put it in a folder named `sandbox_agent`.
+
+## The tools
+
+| Tool | What the model gets back |
+|---|---|
+| `lizard_execute_command` | `stdout`, `stderr` and `exit_code` of a shell command. It starts in `/home/user` |
+| `lizard_execute_code` | Printed text, results such as charts, and the error of a piece of Python |
+| `lizard_read_file` | The text of a UTF-8 file, up to 1 MiB |
+| `lizard_write_file` | A confirmation. It writes up to 1 MiB of text and creates missing folders |
+
+## Options
+
+Pass these to `LizardPlugin`:
+
+| Option | Default | What it sets |
+|---|---|---|
+| `size` | `"small"` | `"small"`, `"medium"` or `"large"`. The trial has no Large |
+| `lifetime_ms` | `900_000` | How long one sandbox lives at most, 15 minutes by default |
+| `command_timeout_ms` | `60_000` | How long one command or piece of Python may run, up to `120_000` |
+| `project_id` | `LIZARD_PROJECT_ID` | The ID of your project |
+| `api_key` | `LIZARD_API_KEY` | Your API key |
+
+The sandbox always starts from the [`interpreter` template](/sandboxes/templates), which has Python with pandas and NumPy.
+
+## How long does the sandbox live?
+
+For one user message. The first tool call creates the sandbox, and the plugin deletes it when the agent has answered. Python variables and files stay between the tool calls of that message, but the next message starts in an empty sandbox. If your process dies, the sandbox is deleted when `lifetime_ms` ends.
+
+To keep files across messages, write your own tools on [Lizard SDK](/sandboxes/sdk-reference) and keep the sandbox ID in the session state.
+
+## Limits
+
+- The model cannot raise the time limit of a command. Start longer work in the background with `nohup` and `&`.
+- A command returns at most 512 KiB of stdout and as much of stderr. The rest is cut without a mark, so write large output to a file.
+- Charts come back to the model as base64 text, which uses many tokens. Have it save charts to a file instead.
+- Each user who talks to the agent at the same moment uses one sandbox. Your plan sets [how many can run at once](/platform/limits).
+
+## If something goes wrong
+
+| You see | Do this |
+|---|---|
+| `Set LIZARD_PROJECT_ID or pass project_id.` | Set the variable before you create the plugin |
+| `NotFoundError: Project … not found.` | `LIZARD_PROJECT_ID` must be the ID, not the name |
+| `NotFoundError: path '…' does not exist` | The model read a missing file. Set `on_tool_error_callback` as above |
+| `ReadTimeout: The read operation timed out` | A command ran past `command_timeout_ms`. Raise it |
+| `NotFoundError` that says the sandbox was not found | One run took longer than `lifetime_ms`. Raise it |
+| `Sandbox cleanup failed; close() can be retried` | Call `await plugin.close()` again |
+
+## Related
+
+- [Code interpreter](/sandboxes/code-interpreter): the part of Lizard SDK behind `lizard_execute_code`
+- [LangChain](/sandboxes/langchain) and [OpenAI Agents SDK](/sandboxes/openai-agents-sdk): the same with another framework
+- [Source of lizard-adk](https://github.com/lizard-build/integrations/tree/main/packages/lizard-adk) on GitHub
+- [lizard-adk on PyPI](https://pypi.org/project/lizard-adk/)

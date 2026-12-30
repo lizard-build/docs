@@ -1,87 +1,171 @@
 ---
-title: "Limits: app replicas, sandbox sizes and quotas"
-description: "App replica limits, sandbox sizes and hourly prices, how many vCPU of sandboxes each plan runs at once, start rates, egress, lifetimes and regions on Lizard."
+title: "Lizard limits: vCPU, sandboxes, replicas and trial"
+description: "How much you can run at once on each Lizard plan: vCPU of sandboxes and GitHub Actions jobs, app replicas, volumes, traffic, trial limits and error codes."
 ---
 
 # Limits
 
-On Lizard, an app runs up to 5 replicas per service after the first paid Pro invoice, and 1 during the trial. Sandbox limits count vCPU, not sandboxes: Pro runs up to 60 vCPU of sandboxes at once, Pro 5x 330, Pro 10x 660 and Pro 25x 1,800. Pro, Pro 5x, Pro 10x and Pro 25x have no limit on sandbox starts. The trial runs up to 4 vCPU of sandboxes at a time, only in US regions, and deletes each sandbox 1 hour after it starts at the latest. Sandbox sizes run from Nano (0.5 vCPU / 1 GB) to Big (16 vCPU / 32 GB), and sandbox egress is included up to 2 TB per account over a rolling 30 days. A workspace owner can also set [workspace limits](#workspace-limits) for one workspace. Limits depend on the resource, plan, and account: a per-replica setting is not the total available to a service or an account. Check your plan and the result of the create or scale request before choosing resources.
+Your plan sets how many vCPU you can run at once. Sandboxes and GitHub Actions jobs each have their own vCPU limit, and paid plans have no limit on starts.
 
-GitHub Actions runners have their own limit with the same numbers: Pro runs up to 60 vCPU of GitHub Actions jobs at once, Pro 5x 330, Pro 10x 660 and Pro 25x 1,800, with no limit on the number of jobs. A Small runner counts 2 vCPU, Medium 4, Large 8 and Big 16; more jobs wait in the queue. The trial runs up to 60 vCPU of jobs at once, with 50 Small, 20 Medium and 10 Large in all, each up to 2 hours.
+## Limits by plan [#plans]
 
-## Applications
-
-| Setting | Scope | What to check |
-|---|---|---|
-| CPU and memory | Each replica | Three replicas with a 2 vCPU / 2 GiB ceiling have a combined configured ceiling of 6 vCPU / 6 GiB. This is not a usage forecast. |
-| Replica count | Service and plan | Your plan sets the limit: 1 per app during the Pro trial, 5 on every paid plan after the first paid invoice and on Enterprise. The API accepts at most 10, which only an account override can reach. |
-| Account resource cap | Account owner | A second project does not necessarily create a second quota. Ask for the effective account cap before planning a large deployment. |
-| Worker mode | Service | `containerPort=0` runs without an HTTP listener or public load-balancer route. |
-| Custom domain | Hostname | Wildcard custom domains are not accepted. Use a specific hostname and complete ownership and DNS checks. |
-
-## Sandboxes
-
-[Sandboxes](/sandboxes) run commands and agent tasks in Firecracker microVMs; see [runtime and isolation](/sandboxes#runtime-and-templates). The limits below apply to every sandbox an account runs.
-
-<span id="sandbox-sizes" />
-
-### Sizes
-
-| Size | CPU and memory | Disk | Price while running |
+| Plan | Sandboxes at once | GitHub Actions at once | Replicas per app |
 |---|---|---|---|
-| Nano | 0.5 vCPU / 1 GB | 5 GB | $0.00405 per hour |
-| Mini | 1 vCPU / 2 GB | 10 GB | $0.0081 per hour |
-| Small | 2 vCPU / 4 GB | 20 GB | $0.0162 per hour |
-| Medium (default outside the trial) | 4 vCPU / 8 GB | 40 GB | $0.0324 per hour |
-| Large | 8 vCPU / 16 GB | 80 GB | $0.0648 per hour |
-| Big | 16 vCPU / 32 GB | 120 GB | $0.1296 per hour |
+| Trial | 4 vCPU | [Counted in jobs](#github-actions) | 1 |
+| Pro, $19 | 60 vCPU | 60 vCPU | 5 |
+| Pro 5x, $99 | 330 vCPU | 330 vCPU | 5 |
+| Pro 10x, $199 | 660 vCPU | 660 vCPU | 5 |
+| Pro 25x, $499 | 1,800 vCPU | 1,800 vCPU | 5 |
+| Enterprise | In your contract | In your contract | 5 |
 
-CPU, memory and disk are included in the price while the sandbox runs. A paused sandbox and each snapshot cost $0.14 per GB-month of used disk space; see [storage and billing](/sandboxes#storage-and-billing). Persistent Volumes bill separately. Nano is one vCPU held to half a core, so a CPU-bound job takes about twice as long as on Mini. Nano starts only from the `base`, `claude` and `codex` templates, Mini only from `base`, `claude`, `codex` and `interpreter`, and Big only from those four and `desktop`. Otherwise create returns HTTP 400 with `code` set to `SANDBOX_SIZE_NOT_ALLOWED`; for a template Nano does not support, the body lists the ones it does in `templates`. Big runs only on the paid plans. Since 18 November 2026, Big runs only in US East (`us-east-1`); in other regions, create and resize return HTTP 400 with `code` set to `SANDBOX_SIZE_NOT_ALLOWED`. During the trial, Small is the default size, an account runs up to 4 vCPU at a time, Large and Big unlock after the first paid invoice, sandboxes run only in US regions, and each sandbox is deleted 1 hour after it starts at the latest; see [Billing](/platform/billing#trial).
+Trial limits end with your first paid invoice, so **Start Pro now** on the Billing page lifts them at once. See [Plans and billing](/platform/billing#trial). If you need more than Pro 25x gives, [ask us about Enterprise](https://lizard.build/pricing).
 
-<span id="sandbox-account-limits" />
+## How are running sandboxes counted? [#sandbox-account-limits]
 
-### Account limits
+Lizard adds up the vCPU of every sandbox that is running or resuming. A new sandbox starts if the sum stays at or below your limit.
 
-These limits cap how much sandbox vCPU an account runs at once, the largest sandbox it can run and how fast it starts new ones. They follow the account owner's plan. Trial limits apply until the first paid invoice; see [Billing](/platform/billing#limits).
+- **One account, one limit.** It covers all workspaces you own. Sandboxes that members start in your workspaces count toward your limit.
+- **Browsers count as sandboxes.** See [their limits](/browsers#limits).
+- **Paused sandboxes use none.** To resume one, you need room for its vCPU.
+- **Sizes mix.** On Pro, 6 Large and 4 Small sandboxes use 56 of 60 vCPU. One more Medium fits, another Large does not.
+- **Enterprise limits are per workspace.** There, a crashed sandbox counts until you delete it.
 
-| Plan | vCPU at once | Largest size | Starts per minute | Per hour | Per day |
-|---|---|---|---|---|---|
-| Pro trial | 4 | Medium | 6 | 30 | 100 |
-| Pro | 60 | Big | Unlimited | Unlimited | Unlimited |
-| Pro 5x | 330 | Big | Unlimited | Unlimited | Unlimited |
-| Pro 10x | 660 | Big | Unlimited | Unlimited | Unlimited |
-| Pro 25x | 1,800 | Big | Unlimited | Unlimited | Unlimited |
-| Enterprise | Per workspace, set by your agreement | Big | No limit | No limit | No limit |
+The dashboard shows the vCPU in use next to **New Sandbox**. From code, read it with:
 
-During the trial, you can start 50 Medium, 50 Small, 100 Mini and 100 Nano sandboxes in total across all your workspaces. Creates and forks count, including deleted sandboxes; resumes do not. After a size reaches its allowance, new starts of that size return `TRIAL_STARTS_USED` until you start Pro.
+```bash
+curl https://lizard.build/api/sandboxes/limits \
+  -H "Authorization: Bearer $LIZARD_API_KEY"
+```
 
-A sandbox uses the vCPU of its size: Nano 0.5, Mini 1, Small 2, Medium 4, Large 8, Big 16. A new sandbox fits when what is already running plus the new sandbox is at or below your limit. Mix sizes as you like. This table shows how many sandboxes of one size fit at once:
+The answer has your `tier`, your limits in `limits`, the number of running sandboxes in `running` and their vCPU in `runningVcpu`. On the trial, `sizeLimits` says how many of each size fit. A key limited to a project or workspace gets the limits, but not what the whole account runs.
 
-| Plan | Nano | Mini | Small | Medium | Large | Big |
-|---|---|---|---|---|---|---|
-| Pro trial | 8 | 4 | 2 | 1 | Not available | Not available |
-| Pro | 120 | 60 | 30 | 15 | 7 | 3 |
-| Pro 5x | 660 | 330 | 165 | 82 | 41 | 20 |
-| Pro 10x | 1,320 | 660 | 330 | 165 | 82 | 41 |
-| Pro 25x | 3,600 | 1,800 | 900 | 450 | 225 | 112 |
+## How many sandboxes fit? [#sandbox-sizes]
 
-On Pro, 6 Large and 4 Small sandboxes use 56 of 60 vCPU, so one more Medium fits but another Large does not.
+These are the numbers when all sandboxes have the same size:
 
-- Lizard counts limits per account owner, across all of the owner's workspaces. A second workspace does not add a second allowance.
-- On the trial and the paid plans, running means running or resuming. A paused sandbox uses no vCPU; resuming one needs room for its vCPU.
-- A start is a new sandbox. A resume is not a start. A create that fails on Lizard's side does not count.
-- Over a limit, create and resume return HTTP 429 with `code` set to `SANDBOX_LIMIT_REACHED` (vCPU at once) or `SANDBOX_RATE_LIMITED` (starts). A start-rate refusal includes a `Retry-After` header.
-- During the trial, a sandbox that would go over 4 vCPU, whether you create, fork or resume it, returns HTTP 403 with `code` set to `TRIAL_SIZE_RUNNING`; the body has `size`, `vcpuLimit`, `runningVcpu` and `neededVcpu`. Pause or delete one first. A Large or Big sandbox returns HTTP 403 with `SANDBOX_SIZE_NOT_ALLOWED`, and a region outside the US returns HTTP 403 with `TRIAL_SANDBOX_REGION`.
-- During the trial, a create or fork with a lifetime over 1 hour returns HTTP 403 with `code` set to `TRIAL_SANDBOX_LIFETIME` and `maxTimeoutMs: 3600000`; see [Lifetime](#sandbox-lifetime).
-- `GET /api/sandboxes/limits` returns your limits and what is running now, with `running` (sandboxes) and `runningVcpu`. During the trial it also returns `sizeLimits` (`{"small": 2, "mini": 4, "nano": 8, "medium": 1}`) and `runningBySize`.
-- Enterprise has no fixed limit on sandboxes running at once. Each customer's agreement sets the limit per workspace. Running, paused and crashed sandboxes all count toward it. Over it, create and fork return HTTP 429 with `code` set to `SANDBOX_LIMIT_REACHED`.
-- The dashboard shows the vCPU in use and your vCPU limit next to **New Sandbox**. For more than 1,800 vCPU at once, contact us about Enterprise.
+| Size | vCPU | Trial | Pro | Pro 5x | Pro 10x | Pro 25x |
+|---|---:|---:|---:|---:|---:|---:|
+| Nano | 0.5 | 8 | 120 | 660 | 1,320 | 3,600 |
+| Mini | 1 | 4 | 60 | 330 | 660 | 1,800 |
+| Small | 2 | 2 | 30 | 165 | 330 | 900 |
+| Medium | 4 | 1 | 15 | 82 | 165 | 450 |
+| Large | 8 | No | 7 | 41 | 82 | 225 |
+| Big | 16 | No | 3 | 20 | 41 | 112 |
 
-A `SANDBOX_LIMIT_REACHED` refusal says how much you run and how much the new sandbox needs. `unit` is `vcpu`, `limit` and `running` are in vCPU, and `needed` is the vCPU of the sandbox you asked for:
+Memory, disk, price and the templates each size works with are on [Templates and sizes](/sandboxes/templates).
+
+## How long can a sandbox live? [#sandbox-lifetime]
+
+On a paid plan, as long as you want. During the trial, one hour at most.
+
+| Where you create it | Lifetime if you set none |
+|---|---|
+| Lizard SDK, Lizard CLI, Lizard MCP | 5 minutes |
+| REST API, dashboard | No end |
+| Anywhere, during the trial | At most 1 hour |
+
+- **Range:** `timeoutMs` takes whole milliseconds from 0 to 2147483647, about 24 days. `0` means no end. To change the lifetime of a running sandbox, send at least 1000.
+- **It is a deadline, not an idle timer.** Running commands does not move it.
+- **At the end, Lizard deletes the sandbox with its files.** With `onTimeout: "pause"` it pauses the sandbox and keeps the files. After a resume, the sandbox has no end until you set one. A crashed sandbox is still deleted.
+
+[Pause, snapshot, fork](/sandboxes/pause-snapshot-fork) shows the ways to keep files longer.
+
+## How much traffic can sandboxes send? [#sandbox-egress]
+
+2 TB in any 30 days, for all sandboxes of the account together. It costs nothing extra.
+
+Past 2 TB, your sandboxes can't open connections to the internet until the 30-day sum is below 2 TB again. Requests to their open ports still get answers. If your work needs more, [write to us](/platform/support) first.
+
+Outgoing traffic of apps and databases has no limit and is [billed per GB](/platform/billing#resource-rates).
+
+## Trial limits [#trial]
+
+These apply until your first paid invoice, on top of the 4 vCPU at once.
+
+| What | Trial limit |
+|---|---|
+| Sandbox sizes | Nano, Mini, Small, Medium. Small if you name none |
+| Sandbox regions | US only |
+| Sandbox lifetime | 1 hour after creation, then deleted |
+| Sandbox starts | 6 a minute, 30 an hour, 100 a day |
+| Sandbox starts in total | 100 Nano, 100 Mini, 50 Small, 50 Medium |
+| Apps | 5 services, 2 vCPU and 4 GB each, 8 vCPU and 16 GB together |
+| Databases and buckets | 4, and a database can't grow |
+
+Starts in total count creates and forks in all your workspaces, deleted sandboxes included. Resumes don't count. A new app that asks for more than 2 vCPU and 4 GB gets 2 vCPU and 4 GB.
+
+## GitHub Actions [#github-actions]
+
+On a paid plan, a job starts when its vCPU fit under your limit, and waits in the queue until then. A Small runner uses 2 vCPU, Medium 4, Large 8 and Big 16. The number of jobs has no limit. Sandboxes don't count here, and jobs don't count toward sandboxes.
+
+The trial includes 50 Small, 20 Medium and 10 Large jobs in total. Each runs for up to 120 minutes. Big runners need a paid plan. See [Limits and queue](/ci/limits).
+
+## Apps and volumes [#applications]
+
+| What | Limit |
+|---|---|
+| Size of an app replica | Up to 4 vCPU and 8 GB. A new app gets 4 vCPU and 4 GB |
+| Replicas | 5 on paid plans, 1 on the trial. Each replica has the full size |
+| Custom domains | Full names such as `app.example.com`. Wildcards don't work |
+| Persistent Volume, Pro and trial | 50 GB each, 200 GB in one workspace |
+| Persistent Volume, Pro 5x and up | 1,000 GB each, 1,000 GB in one workspace |
+
+Change replicas and size with [`lizard scale`](/deploy/scaling). For volumes in sandboxes, see [Persistent Volumes](/sandboxes/volumes).
+
+## Workspace limits [#workspace-limits]
+
+The owner can cap one workspace, for example one that a customer reaches with a limited API key. The caps come on top of the plan and hold for everyone in the workspace.
+
+```bash
+lizard workspace limits my-workspace \
+  --sandboxes 5 --cpu 2 --memory 4GB --disk 20GB
+lizard workspace limits my-workspace             # show limits and current use
+lizard workspace limits my-workspace --cpu none  # remove one limit
+```
+
+| Flag | What it counts | At the limit, Lizard refuses |
+|---|---|---|
+| `--sandboxes` | Sandboxes running or resuming | Create, fork and resume of sandboxes |
+| `--cpu` | vCPU that apps and databases use now | Deploy, redeploy, restart, scale up, new databases, resume |
+| `--memory` | Memory that apps and databases use now | The same as `--cpu` |
+| `--disk` | Data in databases and volumes, not the sandboxes' own disks | New volumes, larger volumes, new databases, template deploys |
+
+What already runs keeps running, and data stays. Only the owner can set limits, signed in through the browser or with an [API key](/api-keys) that has full access. Every member can read them.
+
+## Regions [#regions]
+
+| Region | Code |
+|---|---|
+| US East (Virginia) | `us-east-1` |
+| EU West (Limburg) | `eu-west-lim-a` |
+
+`lizard regions` lists the regions open to your account. Without a choice, Lizard uses `us-east-1`. Not every sandbox template and size runs in every region: see [Templates and sizes](/sandboxes/templates). For apps, see [Scaling and regions](/deploy/scaling#regions).
+
+## Errors when you reach a limit [#errors]
+
+| Code | HTTP | What to do |
+|---|---|---|
+| `SANDBOX_LIMIT_REACHED` | 429 | Pause or delete a sandbox, use a smaller size or take a bigger plan |
+| `SANDBOX_RATE_LIMITED` | 429 | Too many starts on the trial. Wait for the seconds in `Retry-After` |
+| `SANDBOX_SIZE_NOT_ALLOWED` | 403 | Large and Big need a paid plan |
+| `SANDBOX_SIZE_NOT_ALLOWED` | 400 | The size doesn't run with this template or in this region |
+| `TRIAL_SIZE_RUNNING` | 403 | The sandbox would pass 4 vCPU. Pause or delete one first |
+| `TRIAL_STARTS_USED` | 403 | All trial starts of this size are used. Take another size or start Pro |
+| `TRIAL_SANDBOX_REGION` | 403 | Use a US region |
+| `TRIAL_SANDBOX_LIFETIME` | 403 | Set one hour or less, counted from the sandbox's creation |
+| `TRIAL_ON_TIMEOUT_PAUSE` | 403 | `onTimeout: "pause"` needs a paid plan |
+| `TRIAL_APP_LIMIT` | 402 | Delete or shrink a service, or start Pro |
+| `TRIAL_ADDON_LIMIT` | 402 | Delete a database or bucket, or start Pro |
+| `WORKSPACE_SANDBOX_LIMIT` | 429 | Pause a sandbox or ask the owner to raise the workspace limit |
+| `WORKSPACE_USAGE_LIMIT` | 429 | Scale something down or ask the owner to raise the workspace limit |
+| `volume_too_large` | 400 | Choose a size within your plan's limit |
+| `volume_quota_exceeded` | 403 | Delete a volume in this workspace first |
+
+A `SANDBOX_LIMIT_REACHED` answer says how much runs and how much the new sandbox needs, in vCPU:
 
 ```json
 {
-  "error": "Your plan runs up to 60 vCPU of Sandboxes at once. 58 are in use and this sandbox needs 4. Stop or pause a sandbox, or move to a higher Pro tier.",
+  "error": "Your plan runs up to 60 vCPU of Sandboxes at once. 58 are in use …",
   "code": "SANDBOX_LIMIT_REACHED",
   "tier": "pro",
   "unit": "vcpu",
@@ -91,69 +175,8 @@ A `SANDBOX_LIMIT_REACHED` refusal says how much you run and how much the new san
 }
 ```
 
-A `SANDBOX_SIZE_NOT_ALLOWED` refusal names your limit tier and, in vCPU, the largest sandbox it allows:
+## Related
 
-```json
-{
-  "error": "Large and Big Sandboxes start after your first Pro payment. Start Pro now in Billing to use them.",
-  "message": "Large and Big Sandboxes start after your first Pro payment. Start Pro now in Billing to use them.",
-  "code": "SANDBOX_SIZE_NOT_ALLOWED",
-  "tier": "trial",
-  "maxSandboxCpus": 4
-}
-```
-
-To run more, stop or pause a sandbox, use a smaller size, or move to a bigger plan; see [changing plans](/platform/billing#changing-plans).
-
-<span id="sandbox-egress" />
-
-### Network egress
-
-Sandbox egress has no separate per-GB charge. The included allowance is 2 TB per account over a rolling 30 days, shared across the account's sandboxes. If your workload needs more, contact us before running it.
-
-<span id="sandbox-lifetime" />
-
-### Lifetime
-
-| Setting | Current create API |
-|---|---|
-| Templates | `base`, `interpreter`, `codex`, `desktop`, `claude`; `desktop-camoufox` in US East only; `t3os` (US East only, Medium or larger) |
-| Raw API default lifetime | `timeoutMs: 0`, no expiration |
-| Lizard SDK default lifetime | 300000 ms, five minutes |
-| Explicit lifetime range | Integer milliseconds from 0 to 2147483647 |
-| Updating a lifetime | At least 1000 ms; it is not an idle timer |
-| Trial lifetime | At most 1 hour (3600000 ms) after the sandbox starts; no lifetime gets 1 hour |
-| End of the lifetime | Deletes the sandbox; with `onTimeout: "pause"`, pauses it with its files (not during the trial) |
-| Persistent volume attachment | One sandbox at a time, on the volume's node |
-
-The CLI also defaults to five minutes; the dashboard defaults to no expiration. Commands do not reset the deadline. For pause, snapshots, fork and what each one keeps, see the sandbox [lifecycle](/sandboxes#lifecycle).
-
-During the trial, every sandbox is deleted 1 hour after it starts at the latest. A create or fork that sets no lifetime (`timeoutMs` `0`, absent, or Never) gets 1 hour; a longer lifetime returns HTTP 403 with `code` set to `TRIAL_SANDBOX_LIFETIME` and `maxTimeoutMs: 3600000`. `POST /api/sandboxes/{id}/timeout` cannot move a trial sandbox's deadline past 1 hour after it was created; that 403 also has `latestExpiresAt`. Sandboxes created before 2026-11-10 keep no expiration. Longer lifetimes unlock after the first paid invoice.
-
-A sandbox created with `onTimeout: "pause"`, or given it by `POST /api/sandboxes/{id}/timeout`, is paused with its files when its lifetime ends instead of being deleted; a resume runs with no lifetime until one is set again. A sandbox that crashed is still deleted. Firecracker sandboxes only; not during the trial (HTTP 403 with `TRIAL_ON_TIMEOUT_PAUSE`).
-
-## Workspace limits
-
-A workspace owner can cap one workspace, for example one that a customer reaches with a scoped API key. These caps apply on top of the account limits above, to everyone who works in the workspace.
-
-| Limit | What counts | Flag |
-|---|---|---|
-| Sandboxes | Sandboxes running or resuming at once; paused ones don't count | `--sandboxes <n>` |
-| CPU | vCPU the workspace's apps and databases use now, as measured | `--cpu <vcpus>` |
-| Memory | Memory the workspace's apps and databases use now, as measured | `--memory <size>` |
-| Disk | Data written to the workspace's databases and volumes | `--disk <size>` |
-
-Only the owner sets them, with [`lizard workspace limits`](/cli/workspace#lizard-workspace-limits-name-or-id), signed in with the browser or an API key with no scopes. Any member, and any key that reaches the workspace, can read them with the current use.
-
-- At the sandbox cap, create, fork and resume return HTTP 429 with `code` set to `WORKSPACE_SANDBOX_LIMIT`.
-- While apps and databases use as much CPU or memory as allowed, deploy, redeploy, restart, scale up, new databases and resuming a paused app or database return HTTP 429 with `code` set to `WORKSPACE_USAGE_LIMIT`. Running services keep running.
-- While data fills the disk cap, new volumes, volume growth, new databases and template deploys return the same `WORKSPACE_USAGE_LIMIT`. Data already written stays.
-- A sandbox's own disk does not count toward the disk cap.
-
-## Regions
-
-The current configured regions include US East (Virginia), `us-east-1`, and EU West (Limburg), `eu-west-lim-a`. A region in the catalog does not guarantee available capacity for every resource. Check region choices when creating the resource; a sandbox using an existing volume must run on that volume's node. [`lizard regions`](/cli/regions) lists the regions open to your account; see [regions](/deploy/regions).
-
-## Before increasing scale
-
-Check the active plan, per-replica settings, account cap, workspace limits, database connection limit, and storage growth together. Use [scaling](/deploy/scaling), [metrics](/observability/metrics), and [pricing](https://lizard.build/pricing) to compare configured capacity with measured usage. Rates for every resource are on the [billing page](/platform/billing#resource-rates).
+- [Plans and billing](/platform/billing): what each plan costs and includes
+- [Templates and sizes](/sandboxes/templates): memory, disk and price of each sandbox size
+- [Limits and queue](/ci/limits): why a GitHub Actions job waits

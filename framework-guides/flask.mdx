@@ -1,0 +1,108 @@
+---
+title: "Deploy a Flask app with Gunicorn"
+description: "Host a Flask app with one command: requirements.txt, a Procfile that starts Gunicorn, app factories, worker processes, Managed Postgres and common errors."
+---
+
+# Flask
+
+Host a Flask app on Gunicorn. Lizard finds `requirements.txt`, installs the packages on Python 3.13 and starts the server from your `Procfile`.
+
+## Deploy
+
+The project needs these three files:
+
+```python filename="app.py"
+from flask import Flask
+
+app = Flask(__name__)
+
+
+@app.get("/")
+def index():
+    return "Hello from Lizard\n"
+```
+
+```text filename="requirements.txt"
+flask
+gunicorn
+```
+
+```text filename="Procfile"
+web: gunicorn --bind 0.0.0.0:$PORT app:app
+```
+
+You need [Lizard CLI](/install) and a Lizard account on Pro or the 7-day trial. Run this in the folder with `requirements.txt`:
+
+```bash
+lizard up --service web
+```
+
+Lizard uploads the folder, builds it and prints the address of the app. To deploy on every push instead, connect the repository from [GitHub](/deploy/github):
+
+```bash
+lizard add -r your-org/your-app -n web
+```
+
+## What the project needs
+
+- **Start command:** in `app:app`, the first word is the file and the second is the Flask object. For an app factory, use single quotes: `gunicorn --bind 0.0.0.0:$PORT 'app:create_app()'`.
+- **Port:** Lizard sets `PORT`. Without a `Procfile`, Lizard starts Gunicorn on port 8000, so deploy with `lizard up --service web --port 8000`.
+- **Python version:** put `3.12` or another version in `.python-version`.
+- **Versions:** pin the packages you tested, for example with `pip freeze > requirements.txt`.
+- **uv, Poetry or Pipenv:** see [package managers](/framework-guides/python#package-managers).
+
+`flask run` and `app.run()` start a development server. Use them only on your computer.
+
+## Add a database
+
+When `lizard ps` shows the database as `running`, give the service its address:
+
+```bash
+lizard add postgres
+lizard secrets set DATABASE_URL='${{postgres.DATABASE_PRIVATE_URL}}' --service web
+```
+
+Keep the single quotes: Lizard, not your shell, fills in the [reference](/variables#references). Add `flask-sqlalchemy` and `psycopg[binary]` to `requirements.txt`. SQLAlchemy needs the driver in the address:
+
+```python filename="config.py"
+import os
+
+SQLALCHEMY_DATABASE_URI = os.environ["DATABASE_URL"].replace(
+    "postgresql://", "postgresql+psycopg://", 1
+)
+```
+
+Run migrations from your computer, for example with Flask-Migrate:
+
+```bash
+lizard run --service postgres -- flask db upgrade
+```
+
+`lizard run` gives the command a `DATABASE_URL` that works from outside Lizard.
+
+## Set variables
+
+```bash
+lizard secrets set SECRET_KEY="$(openssl rand -hex 32)" WEB_CONCURRENCY=2 --service web
+```
+
+Read them with `os.environ["SECRET_KEY"]`. A change restarts the app without a new build. Gunicorn reads `WEB_CONCURRENCY` itself: it is the number of worker processes, one by default.
+
+## If something goes wrong
+
+| You see | Do this |
+|---|---|
+| The app never becomes healthy | The port or the host is fixed. Use `--bind 0.0.0.0:$PORT` in the `Procfile`. See [Never healthy](/deploy/troubleshooting#never-healthy) |
+| `Running on http://127.0.0.1:5000` in the log | Lizard started the file itself. Add the `Procfile` |
+| `gunicorn: not found` | Add `gunicorn` to `requirements.txt` |
+| `Failed to find attribute 'app' in 'app'` | The Flask object has another name, or comes from a factory. Change the `Procfile` |
+| `Syntax error: "(" unexpected` | The `Procfile` line has double quotes. Use single quotes |
+| `url_for(..., _external=True)` gives `http://` links | Wrap the app in Werkzeug's `ProxyFix(app.wsgi_app, x_proto=1, x_host=1)` |
+| Uploaded files disappear after a deploy | The container's disk starts empty each time. Keep files in [Managed Object Storage](/addons/storage) |
+
+## Related
+
+- [Managed Postgres](/addons/postgres)
+- [Workers](/deploy/workers): run background jobs
+- [Python scripts](/framework-guides/python): every rule for Python projects
+- [FastAPI](/framework-guides/fastapi) and [Django](/framework-guides/django)
