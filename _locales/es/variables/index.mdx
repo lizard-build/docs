@@ -1,125 +1,123 @@
 ---
-description: "Configura secrets con alcance de servicio o de proyecto, conoce la precedencia de combinación y ve qué valores llegan a una compilación frente al contenedor en ejecución."
+title: "Variables de entorno y secretos"
+description: "Define variables de entorno y secretos de apps en Lizard, compártelos en el proyecto, conecta servicios a su base de datos con referencias y corrige valores vacíos."
 ---
 
-<span id="variables--secrets" />
+# Variables
 
-# Variables y secrets
-
-Lizard almacena la configuración como **secrets**. Vienen en dos alcances: **servicio** (el predeterminado) y **proyecto** (`--global`), y se combinan en el entorno de tu app con un orden de precedencia definido. No hay un alcance global a nivel de workspace.
-
-<span id="setting-variables" />
-
-## Configurar variables
-
-`lizard secrets set` es variádico: configura una o varias a la vez. De forma predeterminada escribe en el **servicio vinculado**:
+Tu app lee sus ajustes de las variables de entorno. Defínelas en Lizard, y la app las recibe cada vez que se inicia. Los secretos y los ajustes normales funcionan igual.
 
 ```bash
-lizard secrets set DATABASE_URL=postgres://… LOG_LEVEL=info
-lizard secrets set API_KEY=sk_live_… --service api
+lizard secrets set STRIPE_KEY=sk_live_... LOG_LEVEL=info --service web
 ```
 
-Añade `--global` para escribir en el alcance de **proyecto** (todos los servicios del proyecto lo verán):
+Un servicio en ejecución se reinicia con los valores nuevos. No necesitas `lizard redeploy`.
+
+## Define, consulta y elimina [#set-list-and-delete]
 
 ```bash
-lizard secrets set NODE_ENV=production --global
+lizard secrets list --service web          # values hidden
+lizard secrets list --show --service web   # with values
+lizard secrets delete LOG_LEVEL --service web
+lizard secrets import --service web < .env
 ```
 
-<span id="listing-deleting-importing" />
+Sin `--service`, los comandos usan el servicio vinculado a la carpeta. `import` lee líneas `KEY=value`, omite los comentarios y quita las comillas que rodean un valor.
 
-## Listar, eliminar, importar
+En el panel, abre la pestaña **Secrets** del servicio. **Nueva variable** agrega una; **Editor sin formato** acepta un archivo `.env` completo.
+
+![Pestaña Secrets del servicio web: ocho variables, DATABASE_URL muestra una referencia a postgres; Editor sin formato y Nueva variable](/images/service-variables.webp)
+
+## Comparte un valor con todos los servicios [#share-a-value-with-every-service]
 
 ```bash
-lizard secrets list                       # current scope
-lizard secrets list --show                # reveal values
-lizard secrets delete OLD_KEY ANOTHER_KEY # variadic; add -y in scripts
-cat .env | lizard secrets import          # KEY=value lines from stdin
+lizard secrets set LOG_LEVEL=info --global
 ```
 
-`secrets import` lee líneas simples `KEY=value` y conserva las comillas como parte del valor. `secrets delete` pide confirmación; pasa `-y` cuando se ejecuta fuera de una terminal.
+Lo reciben todos los servicios del proyecto. Si un servicio tiene su propio valor para el mismo nombre, prevalece ese. Usa `--global` solo para valores que puedan ver todos los servicios, y define cada secreto solo en el servicio que lo necesita.
 
-Consulta la [referencia de comandos de `lizard secrets`](/cli/secrets) para ver todas las opciones.
+## Referencias: usa un valor de otro servicio [#references]
 
-<span id="scoping" />
-
-## Alcances
-
-| Ámbito | Comando | Almacenado como | Visible para |
-|-------|---------|-----------|------------|
-| **Servicio** (predeterminado) | `lizard secrets set K=v --service <svc>` | `secrets.services[<svc>]` | solo ese servicio |
-| **Proyecto** (global) | `lizard secrets set K=v --global` | `secrets.shared` | todos los servicios del proyecto |
-
-**Usa por defecto el alcance de servicio.** Un servicio comprometido puede leer su propio entorno; un alcance más amplio significa más credenciales expuestas sin necesidad. Reserva `--global` para valores no secretos y demostrablemente públicos como `LOG_LEVEL`, `NODE_ENV`, feature flags o un frontend `SENTRY_DSN`. Si no estás seguro de si un valor es un secret, trátalo como tal y asígnalo al servicio.
-
-Cada servicio ya recibe un `DATABASE_URL` y un `REDIS_URL` de los addons de Postgres y Redis del proyecto (en marcha o en pausa), con la precedencia más baja. Si hay varios addons del mismo tipo, no está definido cuál recibes. Para elegir un addon concreto o usar su URL privada, vincúlalo por consumidor con una [referencia](/variables/references) en lugar de `--global`:
+Escribe `${{name.KEY}}` para tomar una variable de una base de datos o de otro servicio del mismo proyecto:
 
 ```bash
-lizard secrets set DATABASE_URL='${{postgres.DATABASE_PRIVATE_URL}}' --service api
-lizard secrets set DATABASE_URL='${{postgres.DATABASE_PRIVATE_URL}}' --service worker
+lizard secrets set DATABASE_URL='${{postgres.DATABASE_PRIVATE_URL}}' \
+  --service web
 ```
 
-Si los valores del addon cambian, cada consumidor recoge el valor nuevo en su siguiente deploy o cambio de variables.
+> Pon el valor entre comillas simples. Entre comillas dobles, tu shell lo cambia antes de que Lizard lo vea.
 
-<span id="precedence" />
+| Referencia | Qué obtienes |
+|---|---|
+| `${{postgres.DATABASE_PRIVATE_URL}}` | La cadena de conexión de la base de datos llamada `postgres` |
+| `${{redis.REDIS_PRIVATE_URL}}` | Lo mismo para `redis` |
+| `${{s3.S3_ENDPOINT}}` | Un valor del servicio de buckets llamado `s3` |
+| `${{api.LIZARD_PRIVATE_DOMAIN}}` | La dirección privada del servicio `api` |
+| `${{api.LIZARD_PUBLIC_DOMAIN}}` | Su dominio público |
+| `${{LOG_LEVEL}}` | Otra variable del mismo servicio |
 
-## Precedencia
+Puedes poner una referencia dentro de un valor más largo: `http://${{api.LIZARD_PRIVATE_DOMAIN}}:8080`. El nombre es el que ves en el panel y en `lizard ps`; da igual si usas mayúsculas o minúsculas. `lizard secrets list --ref --service web` muestra las referencias que Lizard crea para cada servicio y base de datos, sin las variables que defines tú.
 
-Cuando la misma clave se define en varios lugares, **la última escritura prevalece**:
+Si cambia un valor al que apunta una referencia, vuelve a desplegar el servicio que lo usa.
 
-```
-addon-issued env  <  project secrets  <  project env  <  app env  <  app secrets  <  platform vars
-```
+## El valor está vacío o es antiguo [#reference-not-applied]
 
-Así que **los secrets de la app anulan los secrets del proyecto**, y **las variables de la plataforma** (`PORT`, `LIZARD_SERVICE_NAME`, `LIZARD_PROJECT_ID`, `LIZARD_PUBLIC_DOMAIN`, `LIZARD_PRIVATE_DOMAIN`) se aplican al final y no se pueden sobrescribir. `PORT` solo se define cuando el servicio tiene un puerto HTTP. Una variable `PORT` que definas tú solo cambia el puerto al que Lizard dirige el tráfico en un servicio cuyo puerto nunca se fijó. Un servicio creado por `lizard up`, o con un puerto fijado mediante `--port`, `lizard port`, `containerPort` o el panel, conserva ese puerto, y Lizard sobrescribe tu `PORT` con él. Para cambiar el puerto, ejecuta `lizard port <n>` y vuelve a desplegar. Consulta [a qué puerto envía Lizard el tráfico](/deploy/dockerfile#which-port-lizard-routes-to).
-
-<span id="build-time-vs-runtime" />
-
-## Tiempo de compilación vs. tiempo de ejecución
-
-La mayoría de los cambios de variables se aplican **sin recompilar**: el servicio se reinicia para recogerlos, lo que tarda unos segundos. Las excepciones son los valores de compilación integrados en la imagen:
-
-- Cambiar un valor `VITE_*` o `NEXT_PUBLIC_*` con `lizard secrets set` o en la configuración de un servicio inicia al momento una recompilación de los servicios en marcha afectados (todos los servicios en marcha si es `--global`). Un cambio en la página Secrets del proyecto en el panel solo los reinicia; ejecuta `lizard redeploy` después.
-- Lizard integra estos valores como líneas `ENV` en los servicios de GitHub (el Dockerfile que genera lizardpack, o el Dockerfile raíz del repositorio) y en los servicios Node compilados desde `buildCommand` / `startCommand`. Un servicio con un `dockerfilePath` personalizado, o uno subido con `lizard up` sin esos comandos, no recibe variables de Lizard en la compilación; ningún servicio recibe build args salvo `COMMIT_SHA`. Para valores públicos en esos casos, haz commit de ellos en `.env.production` o escríbelos como líneas `ENV` en tu Dockerfile. En una app Node subida sin Dockerfile propio, definir un comando de compilación también funciona.
-
-Consulta [Pipeline de compilación → desencadenantes de recompilación](/concepts/build-pipeline#what-triggers-a-rebuild).
-
-<span id="verifying" />
-
-## Verificación
-
-El acceso por shell a los servicios (`lizard ssh`) está desactivado, así que comprueba los valores de otra forma:
+Una referencia a un servicio o a una clave que no existe se convierte en una cadena vacía. Una referencia circular detiene el despliegue. El log de compilación dice por qué:
 
 ```bash
-lizard logs --build --service api          # warns about every empty ${{…}} reference
-lizard secrets list --service api --show   # stored values
-lizard secrets list --service api --ref    # addon keys and each service's LIZARD_* / PORT keys
+lizard logs --build --service web
 ```
 
-`--ref` no muestra las variables y los secrets propios de otro servicio. Las referencias a ellos funcionan; comprueba las claves con `lizard secrets list --service <target>`.
+| Qué ves | Qué hacer |
+|---|---|
+| `no service or addon named "db" in this project` | Usa el nombre exacto de `lizard ps`. Actualiza la referencia si renombras un servicio o una base de datos. |
+| `"postgres" is not running yet` | Espera a que la base de datos esté en ejecución y luego ejecuta `lizard redeploy --service web`. Un despliegue espera hasta dos minutos por su cuenta. |
+| `"api" has no variable named KEY` | `lizard secrets list --service api` muestra los nombres que definiste. Agrega `--ref` para ver los que crea Lizard. |
+| `circular variable reference` | Dos variables apuntan la una a la otra. Dale a una de ellas un valor literal. |
+| La app muestra el valor anterior | Ejecuta `lizard redeploy --service web`. |
+| La app muestra `${{…}}` como texto | Las referencias solo funcionan en variables definidas en Lizard, no en el archivo `.env` de la propia app. La clave solo puede tener letras, dígitos y guiones bajos. |
+| `undefined` en el código del navegador | `VITE_*` y `NEXT_PUBLIC_*` deben existir durante la compilación. Consulta [Variables de compilación](/concepts/build-pipeline#build-time-variables). |
 
-Si un valor que esperabas no está ahí, consulta [Resolución de problemas → un secret o una referencia no aparece](/variables/troubleshooting/reference-not-applied).
+## ¿Qué variables agrega Lizard? [#which-variables-does-lizard-add]
 
-<span id="local-development" />
+| Variable | Valor |
+|---|---|
+| `PORT` | El puerto en el que debe escuchar tu app. Un `PORT` tuyo solo cuenta si el servicio [no tiene un puerto definido](/deploy/dockerfile#which-port-does-lizard-use). Los workers no lo reciben. |
+| `LIZARD_PUBLIC_DOMAIN` | Los dominios públicos, separados por comas. No se define hasta que la app tiene uno: ejecuta [`lizard domain`](/cli/domain) antes del primer despliegue si la app lo necesita al iniciarse |
+| `LIZARD_PRIVATE_DOMAIN` | La dirección en la [red privada](/networking#private-network) |
+| `LIZARD_PROJECT_ID` | El ID del proyecto |
+| `LIZARD_SERVICE_NAME` | El nombre interno del servicio, como `app-3kq9x0v2mwze` |
+| `DATABASE_URL`, `REDIS_URL` | La cadena de conexión pública, si el proyecto tiene Postgres o Redis |
 
-## Desarrollo local
+`DATABASE_URL` y `REDIS_URL` llegan a todos los servicios del proyecto. Si tienes dos bases de datos Postgres, define una referencia en cada servicio para saber cuál recibe.
 
-Ejecuta un comando **localmente** con los secrets de proyecto y de servicio del servicio inyectados:
+Cuando un nombre está definido en más de un lugar, el orden, de mayor a menor prioridad, es: las variables que agrega Lizard (`PORT` y `LIZARD_*`), el servicio, el proyecto y la `DATABASE_URL` o `REDIS_URL` de la propia base de datos.
+
+## Usa las variables en tu máquina [#use-the-variables-on-your-computer]
 
 ```bash
-lizard run --service api -- node scripts/seed.js
+lizard run --service web -- npm run dev
 ```
 
-Los valores llegan tal como están guardados: las referencias `${{…}}` quedan como texto literal y las variables de la plataforma (`PORT`, `LIZARD_*`) no se inyectan. Para un script que necesita la base de datos, ejecútalo con los valores de conexión reales del addon:
+Esto ejecuta un comando con las variables del servicio y del proyecto, excepto las que definiste con `lizard add -v`. Las referencias como `${{postgres.DATABASE_URL}}` se quedan como texto. Para una base de datos, ejecuta el comando con las variables de la propia base de datos:
 
 ```bash
-lizard run --service postgres -- node scripts/seed.js
+lizard run --service postgres -- sh -c 'psql "$DATABASE_URL"'
 ```
 
-Consulta [qué inyecta `lizard run`](/cli/run#what-run-injects).
+## Si algo sale mal [#if-something-goes-wrong]
 
-<span id="see-also" />
+| Qué ves | Qué hacer |
+|---|---|
+| `No service linked` | Agrega `--service <name>`, o `--global` para todo el proyecto. |
+| `Secret(s) not found` | El nombre no está definido ahí. Comprueba si está en el proyecto: `lizard secrets list --global`. |
+| `Use -y to confirm in non-interactive mode` | Agrega `-y` a `delete` en un script. |
+| `Expected KEY=value, got line …` | Corrige esa línea del archivo que importas. |
+| Un valor que definiste con `lizard add -v` no está en la lista | Está en el servicio, y la app lo recibe. Define el mismo nombre con `lizard secrets set` para cambiarlo. |
 
-## Ver también
+## Consulta también [#related]
 
-- [Referencias entre servicios](/variables/references): lee los valores de un servicio desde otro sin copiar y pegar credenciales.
-- [`lizard secrets`](/cli/secrets): la referencia completa de comandos.
+- [`lizard secrets`](/cli/secrets): todas las opciones.
+- [Managed Postgres](/addons/postgres): las variables de una base de datos.
+- [Dominios y redes](/networking): direcciones privadas.
+- [Cómo funcionan las compilaciones](/concepts/build-pipeline): qué puede leer la compilación.

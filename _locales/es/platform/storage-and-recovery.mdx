@@ -1,66 +1,99 @@
 ---
-description: "Elige el almacenamiento para los datos de la aplicación y los archivos del sandbox. Comprende los adjuntos, los fallos del host, las exportaciones y la recuperación antes de eliminar o reemplazar un recurso."
+title: "Copias de seguridad de bases de datos, apps y proyectos"
+description: "Haz copias de Managed Postgres, buckets y volúmenes en Lizard, restaura un volcado y recupera de la papelera una base de datos, app o proyecto antes de tres días."
 ---
 
-<span id="storage-and-recovery" />
+# Copias de seguridad y recuperación
 
-# Almacenamiento y recuperación
+Lizard conserva tus bases de datos, buckets y volúmenes cuando una app o una base de datos se reinicia, duerme o está en pausa. No tiene copias de seguridad que puedas restaurar tú, ni recuperación a un punto en el tiempo. Una copia que hayas hecho tú es la única forma de recuperar filas eliminadas o de deshacer una mala migración.
 
-Elige el almacenamiento según los datos que deben sobrevivir a un reinicio del proceso, un nuevo despliegue o un fallo del host. Son eventos diferentes. El almacenamiento persistente no proporciona por sí solo una copia de seguridad, un punto de restauración ni alta disponibilidad.
+## ¿Qué conserva Lizard? [#what-does-lizard-keep]
 
-| Datos | Dónde mantenerla | Límite |
+| Datos | Tras un reinicio o un despliegue | Después de eliminarlos |
 |---|---|---|
-| Registros de la aplicación | Managed Postgres u otra base de datos | Un reinicio es distinto de restaurar datos eliminados o dañados. Prueba una ruta independiente de exportación y restauración. |
-| Datos de caché y cola | Managed Redis | Decide si la carga de trabajo puede reconstruir su estado o necesita su propio plan de recuperación. Managed Redis no tiene política de expulsión ni archivo append-only: si se queda sin memoria, se reinicia y pueden perderse las escrituras recientes. Guarda en Managed Postgres los datos que no puedas perder. |
-| Archivos compartidos por aplicaciones | Managed Object Storage | El bucket `default` creado automáticamente es privado. Haz público un bucket desde el navegador de buckets del dashboard solo si cualquiera puede leer sus archivos. |
+| Managed Postgres | Se conservan | 3 días en la papelera |
+| Managed Redis | Se conservan hasta el último snapshot; [las escrituras posteriores se pueden perder](/addons/redis#what-happens-when-memory-is-full) | 3 días en la papelera |
+| Managed Object Storage | Se conservan | El almacenamiento: 3 días en la papelera. Archivos sueltos: desaparecen |
+| Volumen de app | Se conservan | No se puede restaurar |
+| Otros archivos que escribe una app | Se pierden | |
+| App desplegada con `lizard up` | | 3 días en la papelera |
+| App desplegada desde GitHub | | Desaparece de inmediato. Vuelve a desplegar el repositorio |
+| Proyecto | | 3 días en la papelera |
+| Espacio de trabajo | | Desaparece de inmediato |
+| Sandboxes, Persistent Volumes y snapshots de sandboxes | [Consulta los sandboxes](/sandboxes/pause-snapshot-fork) | Desaparecen de inmediato |
 
-Los archivos de un sandbox siguen otras reglas: solo los archivos de un volumen de Persistent Volumes adjunto en `/workspace`, o de un snapshot que hayas tomado, sobreviven a un sandbox. Consulta [almacenamiento y facturación](/sandboxes#storage-and-billing).
+## Haz una copia de seguridad de Postgres [#back-up-postgres]
 
-<span id="keep-files-after-a-sandbox-ends" />
+Ejecuta `pg_dump` en tu máquina con las variables de la base de datos:
 
-## Conservar archivos después de que termine un sandbox
+```bash
+lizard run --service postgres -- \
+  sh -c 'pg_dump "$DATABASE_URL" > backup.sql'
+```
 
-La página **Volúmenes** del panel permite gestionar volúmenes con nombre y sus conexiones. Adjunta un volumen al crear el sandbox y escribe en `/workspace`. Detén el sandbox actual antes de adjuntar el volumen a otro.
+Necesitas un `pg_dump` de la misma versión que la base de datos o más nuevo. Las bases de datos nuevas creadas con la CLI ejecutan PostgreSQL 18. Guarda el archivo en un lugar distinto de la base de datos, por ejemplo en el almacenamiento de otra cuenta.
 
-[Persistent Volumes](/sandboxes/volumes)
+Para hacer copias periódicas, ejecuta este comando de forma programada en tu CI. Define ahí `LIZARD_API_KEY` y agrega `-p my-project` a `lizard run`.
 
-Para conservar todo el disco de un sandbox, guárdalo con `lizard sandbox snapshot <id>` y arranca después una copia con `lizard sandbox restore <snapshot-id>`. Un snapshot conserva solo los archivos, no la memoria ni los procesos en ejecución, y cuesta $0.14 por GB-mes de espacio usado en disco hasta que lo elimines; consulta [snapshots](/sandboxes/quickstart#pause-and-resume).
+## Restaura Postgres [#restore-postgres]
 
-<span id="restore-a-deleted-resource" />
+Restaura primero en una base de datos nueva y comprueba los datos. La anterior queda como está.
 
-## Restaurar un recurso eliminado
+```bash
+lizard add postgres -n restored
+lizard run --service restored -- \
+  sh -c 'psql "$DATABASE_URL" -v ON_ERROR_STOP=1 < backup.sql'
+```
 
-Un proyecto eliminado queda 3 días en la papelera con sus apps y bases de datos, y lo mismo pasa con una base de datos eliminada. Restáuralos en ese plazo desde **Zona de peligro** en la configuración del workspace o del proyecto; después, Lizard los elimina para siempre.
+Revisa los datos y luego apunta la app a la base de datos nueva:
 
-- Una app que eliminas por separado solo va a la papelera si la desplegaste desde archivos con `lizard up`; al restaurarla, se vuelve a compilar desde esa subida. Una app desplegada desde GitHub se elimina al instante.
-- Los sandboxes, sus volúmenes y sus snapshots no tienen papelera. Si los eliminas a ellos o al proyecto al que pertenecen, desaparecen al instante.
-- Eliminar un workspace tampoco tiene papelera.
+```bash
+lizard secrets set DATABASE_URL='${{restored.DATABASE_PRIVATE_URL}}' \
+  --service web
+```
 
-<span id="plan-a-database-restore" />
+Hazlo una vez antes de necesitarlo y anota cuánto tarda.
 
-## Planificar una restauración de base de datos
+## Haz copias de buckets, volúmenes y Redis [#back-up-buckets-volumes-and-redis]
 
-Antes de una migración o una versión que cambie datos:
+- **Buckets:** copia los archivos con cualquier cliente de S3, con el [endpoint y las claves](/addons/storage#2-connect-your-app) del almacenamiento y direcciones path-style.
+- **Volúmenes de apps:** haz que la app suba sus archivos a [Managed Object Storage](/addons/storage). Para SQLite, haz la copia con el comando `.backup` de la propia base de datos, para no copiar un archivo en mitad de una escritura.
+- **Redis:** guarda solo datos que puedas volver a generar.
 
-1. Elige un método de exportación para la base de datos y la versión en uso.
-2. Almacena la exportación por separado del recurso que se va a cambiar.
-3. Restaura en una base de datos de prueba independiente y verifica que la aplicación pueda leerla.
-4. Registra la duración de la restauración y los datos más recientes incluidos en la exportación.
+## Restaura una base de datos o una app eliminada [#restore-a-deleted-database-or-app]
 
-No asumas copias de seguridad programadas, recuperación a un momento dado, replicación multinodo ni una garantía de tiempo de restauración por el hecho de que la base de datos sea administrada. Confirma el acuerdo de servicio actual y los controles disponibles para tu recurso.
+1. Abre el proyecto en el panel y ve a su configuración.
+2. En **Zona de peligro**, búscala en **Eliminados recientemente**.
+3. Pulsa **Restaurar**.
 
-<span id="environment-references" />
+Una base de datos vuelve con sus datos, su nombre, su contraseña y su dirección. Una app vuelve mediante una compilación nueva de su última subida. Después de tres días, Lizard las elimina para siempre.
 
-## Referencias de entorno
+## Restaura un proyecto eliminado [#restore-a-deleted-project]
 
-Una aplicación debe leer su conexión a la base de datos desde una referencia de entorno. Una cadena de conexión es una credencial; evita imprimirla para verificar una actualización. Una comprobación de conexión como `SELECT 1` demuestra más que ver la variable en un shell.
+El propietario del espacio de trabajo lo encuentra en la configuración del espacio de trabajo, en **Zona de peligro**. Lizard vuelve a compilar las apps a partir de su código.
 
-<span id="related-guides" />
+> Las bases de datos de un proyecto restaurado conservan sus datos, pero vuelven detenidas. Escribe a [Soporte](/platform/support) para que las inicien.
 
-## Guías relacionadas
+Los Shared Volumes vuelven con el proyecto. Sandboxes, Persistent Volumes y snapshots de sandboxes no vuelven.
 
-- [Managed Postgres](/addons/postgres)
-- [Managed Redis](/addons/redis)
-- [Managed Object Storage](/addons/storage)
-- [Persistent Volumes](/sandboxes/volumes)
-- [Recuperación de despliegues](/concepts/deployments#failed-releases-and-recovery)
+## Antes de un cambio arriesgado [#before-a-risky-change]
+
+1. Exporta la base de datos y restaura el archivo en otra.
+2. Escribe migraciones que funcionen con la versión anterior y con la nueva de la app. Durante un despliegue, las dos pueden estar en ejecución a la vez.
+3. Despliega y luego comprueba la app y sus datos.
+4. Si la app está rota pero los datos están bien, [vuelve a una versión anterior](/concepts/build-pipeline#go-back-to-an-older-version).
+
+## Si algo sale mal [#if-something-goes-wrong]
+
+| Qué ves | Qué hacer |
+|---|---|
+| `server version mismatch` de `pg_dump` | Instala un `pg_dump` más nuevo. |
+| La base de datos nueva recibe un nombre distinto del que esperas | Una base de datos eliminada conserva su nombre mientras está en la papelera. Usa el nombre nuevo en tus [referencias](/variables#references). |
+| La app eliminada no está en la lista | Se desplegó desde GitHub, o ya pasaron sus tres días. [Despliégala de nuevo](/deploy) y define sus variables. |
+
+## Consulta también [#related]
+
+- [Managed Postgres](/addons/postgres), [Managed Redis](/addons/redis) y [Managed Object Storage](/addons/storage).
+- [Volúmenes de apps](/deploy/volumes): archivos en un disco.
+- [Persistent Volumes](/sandboxes/volumes): archivos de sandboxes.
+- [Pausa, snapshot y fork](/sandboxes/pause-snapshot-fork): copias de un sandbox.

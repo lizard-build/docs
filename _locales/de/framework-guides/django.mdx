@@ -1,43 +1,19 @@
 ---
-description: "Stelle Django auf Lizard mit Gunicorn, einem expliziten WSGI-Modul, Port 8000, Produktionseinstellungen, Datenbankmigrationen und einem Plan für statische sowie hochgeladene Dateien bereit."
+title: "Django-App mit Postgres deployen"
+description: "Django-App mit Gunicorn und Managed Postgres hosten: Einstellungen, statische Dateien mit WhiteNoise, Migrationen, Admin-Benutzer, HTTPS, CSRF und erlaubte Hosts."
 ---
 
-<span id="deploy-django-on-lizard" />
+# Django
 
-# Django auf Lizard bereitstellen
+Hosten Sie eine Django-App mit Gunicorn und Managed Postgres. Statische Dateien liefert WhiteNoise aus. Lizard findet `manage.py` und `requirements.txt`, installiert die Pakete unter Python 3.13 und startet die App über Ihr `Procfile`.
 
-Führe Django auf Lizard mit Gunicorn und dem WSGI-Modul deines Projekts auf Port `8000` aus. Bereite Produktionseinstellungen, Datenbankzugriff und die Bereitstellung statischer Dateien vor, bevor du dich auf die bereitgestellte App verlässt. `manage.py runserver` ist ein Entwicklungsserver.
+Sie brauchen [Lizard CLI](/install) und ein Lizard-Konto mit Pro oder in der 7-tägigen Testphase. Die Beispiele gehen davon aus, dass `settings.py` und `wsgi.py` in einem Ordner namens `config` liegen. Setzen Sie stattdessen Ihren Namen ein.
 
-<span id="set-the-start-command" />
+## 1. Projekt vorbereiten [#1-prepare-the-project]
 
-## Startbefehl festlegen
+Legen Sie neben `manage.py` zwei Dateien an:
 
-Diese Anleitung setzt `manage.py`, `requirements.txt` und ein Projektpaket namens `config` voraus, das `wsgi.py` enthält. Ersetze `config` durch deinen tatsächlichen Paketnamen.
-
-Nimm Django, Gunicorn und den Datenbanktreiber, den deine App verwendet, in deine getesteten Anforderungen auf. Füge ein `Procfile` hinzu:
-
-```text
-web: gunicorn config.wsgi:application --bind 0.0.0.0:8000
-```
-
-Das explizite Modul vermeidet Unklarheiten, wenn Einstellungen in verschachtelten Paketen liegen. Eine ASGI-App mit WebSockets benötigt einen ASGI-Server und einen anderen Startbefehl; diese Anleitung behandelt WSGI.
-
-| Einstellung | Wert |
-|---|---|
-| Installation | `pip install -r requirements.txt` |
-| Laufzeit | Gunicorn mit deinem WSGI-Modul |
-| Service-Port | `8000` |
-| Arbeitsverzeichnis | Verzeichnis, das `manage.py` enthält |
-
-<span id="prepare-production-settings" />
-
-## Produktionseinstellungen vorbereiten
-
-Django erwartet ein `DATABASES`-Wörterbuch in `settings.py`. Wenn du `DATABASE_URL` nur für den Service setzt, verbindet das Django nicht mit PostgreSQL. Die folgenden Schritte erstellen [Managed Postgres](/addons/postgres), übergeben seine URL an die App und wandeln diese URL in Djangos Verbindungseinstellungen um.
-
-Füge diese Pakete zu `requirements.txt` hinzu und behalte alle weiteren Abhängigkeiten bei, die deine App benötigt. Dies sind die Versionen, die im [vollständigen Beispiel](https://github.com/lizard-build/docs/tree/main/_examples/django) verwendet werden:
-
-```text
+```text filename="requirements.txt"
 Django==6.1.1
 gunicorn==26.2.0
 whitenoise==6.12.0
@@ -45,73 +21,32 @@ psycopg[binary]==3.3.5
 dj-database-url==3.1.2
 ```
 
-`psycopg` ist der PostgreSQL-Treiber. `dj-database-url` liest Datenbankname, Benutzer, Passwort, Host und Port aus der Verbindungs-URL. Ersetze die entsprechenden Einstellungen in der `settings.py` deines Projekts durch diesen Block; behalte deine vorhandenen Apps, Middleware, Vorlagen und weiteren Einstellungen bei:
+```text filename="Procfile"
+web: python manage.py collectstatic --noinput && gunicorn config.wsgi --bind 0.0.0.0:$PORT
+```
 
-```python
+Ersetzen Sie in `settings.py` die gleichnamigen Einstellungen:
+
+```python filename="config/settings.py"
 import os
 from pathlib import Path
 
 import dj_database_url
-from django.core.exceptions import ImproperlyConfigured
 
 BASE_DIR = Path(__file__).resolve().parent.parent
 
+SECRET_KEY = os.environ["SECRET_KEY"]
+DEBUG = os.environ.get("DEBUG") == "true"
 
-def required_env(name):
-    value = os.environ.get(name, "").strip()
-    if not value:
-        raise ImproperlyConfigured(f"Set the {name} environment variable.")
-    return value
+# Lizard sets LIZARD_PUBLIC_DOMAIN to the addresses of the service.
+ALLOWED_HOSTS = os.environ.get("LIZARD_PUBLIC_DOMAIN", "localhost").split(",")
+CSRF_TRUSTED_ORIGINS = [f"https://{host}" for host in ALLOWED_HOSTS]
+SECURE_PROXY_SSL_HEADER = ("HTTP_X_FORWARDED_PROTO", "https")
 
-
-def env_list(name):
-    values = [item.strip() for item in required_env(name).split(",") if item.strip()]
-    if not values:
-        raise ImproperlyConfigured(f"Set at least one value in {name}.")
-    return values
-
-
-SECRET_KEY = required_env("SECRET_KEY")
-debug_value = os.environ.get("DEBUG", "false").strip().lower()
-if debug_value not in {"true", "false"}:
-    raise ImproperlyConfigured("DEBUG must be true or false.")
-DEBUG = debug_value == "true"
-ALLOWED_HOSTS = env_list("ALLOWED_HOSTS")
-CSRF_TRUSTED_ORIGINS = env_list("CSRF_TRUSTED_ORIGINS")
 DATABASES = {
-    "default": dj_database_url.parse(
-        required_env("DATABASE_URL"),
-        conn_max_age=60,
-        conn_health_checks=True,
-    )
+    "default": dj_database_url.config(conn_max_age=60, conn_health_checks=True),
 }
-```
 
-Lass keine ältere Zuweisung für `DATABASES`, `SECRET_KEY` oder `DEBUG` weiter unten in der Datei stehen: Sie würde diese Werte überschreiben. Dieses Beispiel erfordert nichtleere Werte für `SECRET_KEY`, `DATABASE_URL`, `ALLOWED_HOSTS` und `CSRF_TRUSTED_ORIGINS`. Fehlende oder leere Werte stoppen den Start mit dem Namen der Variablen. `DEBUG` ist standardmäßig `false`; setze es im bereitgestellten Service auf `false`.
-
-`ALLOWED_HOSTS` akzeptiert kommagetrennte Hostnamen ohne Schema oder Pfad, zum Beispiel `app.example.com,www.example.com`. `CSRF_TRUSTED_ORIGINS` akzeptiert kommagetrennte Origins mit Schema, zum Beispiel `https://app.example.com`. Gib bei lokalen Origins einen Port an, wenn einer verwendet wird. Das Beispiel erfordert eine explizite Origin-Liste; Django selbst erlaubt eine leere Liste für Apps, die keine zusätzlichen vertrauenswürdigen Origins benötigen. Vertraue nur Origins, die Formulare an diese App senden sollen. Diese Einstellungen ersetzen keine CSRF-Tokens.
-
-Die URL stammt aus einem [Secret oder einer Referenz](/variables) des Service, nicht aus einem im Quellcode gespeicherten Wert. Verwende kein containerlokales SQLite als dauerhafte Datenbank für eine bereitgestellte App. Siehe [Verwendung von dj-database-url](https://pypi.org/project/dj-database-url/) für das Parsen von URLs und Verbindungsoptionen.
-
-Wenn deine lokalen Umgebungsvariablen gesetzt sind und PostgreSQL erreichbar ist, führe aus:
-
-```bash
-python -m pip install -r requirements.txt
-python manage.py check --deploy
-gunicorn config.wsgi:application --bind 0.0.0.0:8000
-```
-
-Prüfe Djangos [Deployment-Checkliste](https://docs.djangoproject.com/en/6.1/howto/deployment/checklist/) auf Einstellungen, die für deine App relevant sind. Das kleine Beispiel konfiguriert nicht jede Produktionseinstellung für Sicherheit. Prüfe Proxy- und HTTPS-Verhalten mit der tatsächlichen öffentlichen URL, bevor du sichere Cookies, HSTS oder Weiterleitungen aktivierst. Vertraue weitergeleiteten HTTPS-Headern nur, wenn der Proxy sie kontrolliert.
-
-<span id="plan-static-files-and-migrations" />
-
-## Statische Dateien und Migrationen planen
-
-Gunicorn allein stellt Djangos statische Dateien nicht bereit. Wähle entweder für die App konfigurierte Static-File-Middleware oder einen separaten Host für statische Dateien. Sammle Assets in den Pfad, den das Setup bereitstellt. lizardpack führt bei einem Django-Build `python manage.py collectstatic --noinput` aus, aber ein Fehlschlag dort gibt nur eine Warnung aus, zum Beispiel wenn die Einstellungen Laufzeit-Secrets benötigen. Das Dockerfile unten übergibt `collectstatic` Werte nur für den Build und lässt den Build fehlschlagen, wenn ein Fehler auftritt.
-
-Für WhiteNoise belasse `django.contrib.staticfiles` in `INSTALLED_APPS` und füge `whitenoise.middleware.WhiteNoiseMiddleware` direkt nach Djangos `SecurityMiddleware` ein. Füge diese Einstellungen hinzu oder aktualisiere sie:
-
-```python
 STATIC_URL = "/static/"
 STATIC_ROOT = BASE_DIR / "staticfiles"
 STORAGES = {
@@ -122,104 +57,76 @@ STORAGES = {
 }
 ```
 
-Behalte dein vorhandenes Backend für `STORAGES["default"]` bei, wenn die App Uploads bereits woanders speichert. WhiteNoise stellt gesammelte statische Assets bereit, nicht von Benutzern hochgeladene Dateien.
+Fügen Sie dann WhiteNoise zu `MIDDLEWARE` hinzu, direkt nach `SecurityMiddleware`:
 
-Verwende dieses Dockerfile im Projektstammverzeichnis:
-
-```dockerfile
-FROM python:3.13-slim
-WORKDIR /app
-COPY requirements.txt ./
-RUN pip install --no-cache-dir -r requirements.txt
-COPY . .
-RUN SECRET_KEY=build-only-placeholder \
-    DATABASE_URL=postgresql://build:build@127.0.0.1:1/build \
-    ALLOWED_HOSTS=localhost CSRF_TRUSTED_ORIGINS=http://localhost \
-    python manage.py collectstatic --noinput
-EXPOSE 8000
-CMD ["gunicorn", "config.wsgi:application", "--bind", "0.0.0.0:8000"]
+```python
+MIDDLEWARE = [
+    "django.middleware.security.SecurityMiddleware",
+    "whitenoise.middleware.WhiteNoiseMiddleware",
+    # the rest of your list
+]
 ```
 
-Die Werte in der Zeile `RUN` gelten nur für `collectstatic`. Die Datenbank-URL ist ein Platzhalter, der auf einen ungenutzten lokalen Port zeigt; dort läuft keine Datenbank. Beim Laden der Einstellungen wird die URL geparst, aber das Sammeln von Assets benötigt keine Datenbankverbindung. Führe keine Datenbankabfragen aus Modulimporten oder `AppConfig.ready()` aus. Das Beispiel übergibt außerdem `collectstatic` bei deaktiviertem Containernetzwerk.
-
-Diese Zuweisungen werden nicht zu Umgebungsvariablen zur Laufzeit. Setze vor dem Start für den Service ein neues `SECRET_KEY` und die echte Datenbankreferenz. Übergib keine Produktionsgeheimnisse an den Docker-Build.
-
-Erstelle `.dockerignore` und schließe dieselben Pfade von [Source Uploads](/cli/up) aus:
-
-```text
-.env*
-.venv/
-venv/
-.git/
-__pycache__/
-*.pyc
-*.sqlite3
-staticfiles/
-```
-
-Bewahre Benutzer-Uploads in dauerhaftem Speicher auf, etwa [Managed Object Storage](/addons/storage), statt im statischen Verzeichnis des Containers. Prüfe [Speicherung und Wiederherstellung](/platform/storage-and-recovery).
-
-Behandle Datenbankmigrationen als separaten Release-Schritt. Sichere Daten bei Bedarf, mache Migrationen sicher erneut ausführbar und wende sie an, bevor Requests das neue Schema benötigen. Diese Anleitung wendet sie mit `lizard run` an, wie unten gezeigt. Ein `preDeployCommand` würde hier nicht laufen: Lizard führt ihn nur aus, wenn auch ein Startbefehl gesetzt ist, und dieses Setup setzt keinen. Sind beide gesetzt, läuft er beim Start jedes Containers, in jeder Replik und bei jedem Neustart; siehe [Migrationen beim Bereitstellen](/addons/postgres#run-migrations-on-deploy).
-
-<span id="deploy-and-verify" />
-
-## Bereitstellen und prüfen
-
-Nach dem [CLI-Setup](/framework-guides#prepare-the-project) verbindest du einen [GitHub-Service](/deploy/github), konfigurierst seine Secrets und Produktionseinstellungen und stellst ihn mit Container-Port `8000` bereit. Für ein neues uploadbasiertes Projekt:
+## 2. Dienst und Datenbank anlegen [#2-create-the-service-and-the-database]
 
 ```bash
-lizard init --name django-app
 lizard add --service web
+lizard add postgres
+lizard domain --service web
+lizard secrets set SECRET_KEY="$(openssl rand -hex 32)" \
+  DATABASE_URL='${{postgres.DATABASE_PRIVATE_URL}}' --service web
 ```
 
-Erstelle [Managed Postgres](/addons/postgres) in diesem Projekt. Wenn du bereits eine Instanz hast, überspringe `add postgres` und verwende ihren Namen in der Referenz:
+`lizard domain` gibt dem Dienst seine Adresse schon vor dem ersten Start. So stimmt `ALLOWED_HOSTS` von Anfang an. Behalten Sie die einfachen Anführungszeichen um `${{…}}` bei: Lizard löst die [Referenz](/variables#references) auf, nicht Ihre Shell. Hat `lizard add` einen anderen Namen als `postgres` ausgegeben, verwenden Sie diesen hier und in Schritt 4.
+
+## 3. Bereitstellen [#3-deploy]
 
 ```bash
-lizard add postgres --name postgres
+lizard up --service web
 ```
 
-Setze die [Service Secrets](/cli/secrets) der App. Das `postgres` in `${{postgres.DATABASE_PRIVATE_URL}}` bezeichnet den Datenbank-Service, nicht einen Django-Datenbankalias. Lizard löst die [Referenz](/variables/references) beim Bereitstellen auf und injiziert die Adresse der Datenbank im privaten Netzwerk des Projekts in den Prozess `web`; sie funktioniert für Services im selben Projekt und in derselben Region. Die einfachen Anführungszeichen verhindern, dass deine Shell die Referenz expandiert. Der oben stehende Block `settings.py` wandelt die URL dann in `DATABASES["default"]` um.
+Lizard lädt den Ordner hoch, baut ihn und gibt die Adresse der App aus.
+
+Soll stattdessen jeder Push auf `main` ein Deployment auslösen, [verbinden Sie GitHub](/deploy/github) mit `lizard git connect`. Verwenden Sie in Schritt 2 `lizard add -r your-org/your-app -n web --no-deploy` statt `lizard add --service web`. Führen Sie in diesem Schritt `lizard redeploy web` statt `lizard up` aus.
+
+## 4. Migrationen ausführen und Admin anlegen [#4-run-migrations-and-create-an-admin]
+
+Beide Befehle laufen auf Ihrem Computer und greifen auf die Datenbank bei Lizard zu. Installieren Sie die Pakete aus der Requirements-Datei zuerst auf Ihrem Computer:
 
 ```bash
-DJANGO_SECRET_KEY="$(python -c 'import secrets; print(secrets.token_urlsafe(48))')"
-lizard secrets set SECRET_KEY="$DJANGO_SECRET_KEY" \
-  DATABASE_URL='${{postgres.DATABASE_PRIVATE_URL}}' DEBUG=false \
-  ALLOWED_HOSTS=localhost CSRF_TRUSTED_ORIGINS=http://localhost \
-  --service web
-lizard up --service web --port 8000
-lizard ps --json
+SECRET_KEY=local lizard run --service postgres -- python manage.py migrate
+SECRET_KEY=local lizard run --service postgres -- python manage.py createsuperuser
 ```
 
-`localhost` ist eine vorläufige Host-Einstellung, die es dem Prozess erlaubt zu starten, während du seinen öffentlichen Hostnamen ermittelst; öffentliche Requests geben 400 zurück. Wenn du den Hostnamen bereits kennst, setze ihn vor dem ersten Upload. Andernfalls ersetze diese Platzhalter durch den Hostnamen und die HTTPS-Origin, die für deinen Service zurückgegeben wurden:
+`lizard run` gibt ihnen eine `DATABASE_URL`, die auch außerhalb von Lizard funktioniert. Wenn Sie stattdessen bei jedem Start migrieren möchten, setzen Sie `python manage.py migrate --noinput &&` im `Procfile` direkt hinter `web:`. Bei mehreren Replikaten führt jedes die Migration aus.
 
-```bash
-lizard secrets set ALLOWED_HOSTS=YOUR_PUBLIC_HOST \
-  CSRF_TRUSTED_ORIGINS=https://YOUR_PUBLIC_HOST --service web
-```
+## Statische Dateien und Uploads [#static-files-and-uploads]
 
-Ein fehlendes Referenzziel oder ein fehlender Schlüssel kann zu einer leeren Zeichenfolge aufgelöst werden. Die Prüfung auf erforderliche Werte stoppt Django dann mit `Set the DATABASE_URL environment variable.`. Prüfe den Namen des Datenbank-Service und seinen Schlüssel `DATABASE_PRIVATE_URL`; `lizard logs --build --service web` warnt vor jeder Referenz, die zu einem leeren Wert aufgelöst wurde. Gib die Verbindungs-URL nicht in Logs aus.
+`collectstatic` läuft beim Start der App, weil Ihre Einstellungen `SECRET_KEY` brauchen und der Build ihn nicht bekommt. Der Build versucht es auch und gibt eine Warnung aus, die Sie ignorieren können.
 
-Die Variablenänderung startet den Prozess neu. Schließe lokale virtuelle Umgebungen, Secrets und lokale Datenbanken von Uploads aus.
+WhiteNoise liefert Ihr eigenes CSS und JavaScript aus, aber keine Dateien, die Benutzer hochladen. Die Festplatte des Containers ist nach jedem Deployment leer. Speichern Sie Uploads deshalb mit `django-storages` in [Managed Object Storage](/addons/storage).
 
-Wende Migrationen von deinem Computer aus an. `lizard run --service postgres` führt einen lokalen Befehl mit den Verbindungswerten der Datenbank aus, einschließlich ihrer öffentlichen `DATABASE_URL`. Übergib die anderen Einstellungen, die dieses Beispiel erfordert, inline; nur der lokale Befehl verwendet sie:
+## Eigene Domain [#your-own-domain]
 
-```bash
-python -m pip install -r requirements.txt
-SECRET_KEY=local-migrate ALLOWED_HOSTS=localhost CSRF_TRUSTED_ORIGINS=http://localhost \
-  lizard run --service postgres -- python manage.py migrate --noinput
-```
+Nachdem Sie [eine Domain hinzugefügt](/networking) haben, führen Sie `lizard restart --service web` aus. Die App liest `LIZARD_PUBLIC_DOMAIN` neu und akzeptiert die neue Adresse.
 
-Führe den Befehl erneut aus, um zu prüfen, dass keine Migrationen mehr ausstehen. Betrachte eine erfolgreiche Port-Prüfung nicht als Nachweis dafür, dass Tabellen existieren.
+## Wenn etwas nicht klappt [#if-something-goes-wrong]
 
-Prüfe die App-URL, eine datenbankgestützte Seite, eine Formularübermittlung und ein statisches Asset. Wenn die App Django admin verwendet, prüfe auch dessen CSS. Lies `lizard logs --service web --json` auf Import- oder Einstellungsfehler. Eine 400-Antwort bedeutet oft, dass `ALLOWED_HOSTS` falsch ist; fehlendes CSS bedeutet meist, dass statische Assets nicht gesammelt oder nicht bereitgestellt wurden. Prüfe den tatsächlichen Fehler, bevor du Einstellungen änderst.
+| Was Sie sehen | Was Sie tun |
+|---|---|
+| `Bad Request (400)` auf jeder Seite | Die Adresse steht nicht in `ALLOWED_HOSTS`. Führen Sie `lizard restart --service web` aus |
+| `CSRF verification failed` | Die Adresse steht nicht in `CSRF_TRUSTED_ORIGINS`. Sie muss dort mit `https://` beginnen |
+| `KeyError: 'SECRET_KEY'` beim Start der App | Setzen Sie `SECRET_KEY` am Dienst `web` |
+| `settings.DATABASES is improperly configured` | `DATABASE_URL` ist leer. Siehe [Referenzen, die nicht greifen](/variables#reference-not-applied) |
+| `relation "…" does not exist` | Führen Sie die Migrationen aus |
+| Seiten ohne Styles oder `Missing staticfiles manifest entry` | `collectstatic` ist nicht gelaufen. Prüfen Sie die Zeile im `Procfile` und `STATIC_ROOT` |
+| `could not determine the Django WSGI module` | Fügen Sie das `Procfile` hinzu |
+| Die App wird nie betriebsbereit | Binden Sie Gunicorn an `0.0.0.0:$PORT`. Siehe [Nie betriebsbereit](/deploy/troubleshooting#never-healthy) |
 
-Siehe [getestete Versionen und Cloud-Ergebnisse](/framework-guides/validation) für die Deployment-Prüfungen vom 9. September 2026 und ihre Grenzen.
+## Siehe auch [#related]
 
-
-<span id="reproduce-this-example" />
-
-## Dieses Beispiel reproduzieren
-
-Das [Django-Beispiel](https://github.com/lizard-build/docs/tree/main/_examples/django) enthält die Einstellungen, das Dockerfile, Requirements, ein datenbankgestütztes Formular und einen Test-Runner. Kopiere es in ein eigenständiges Verzeichnis und führe `python3 tests/verify.py` aus, während Docker läuft. Es baut das Image, startet lokales PostgreSQL, prüft Migrationen und HTTP-Verhalten und stoppt seine Test-Container. Es erstellt keine Lizard-Services. In der README findest du die Prüfungen und beibehaltenen Docker-Ressourcen.
-
-Die Prüfung vom 14. September 2026 deckt dieses überarbeitete Beispiel in lokalen Linux-Containern ab. Die oben verlinkten früheren Cloud-Ergebnisse beziehen sich auf die Anleitung vom 9. September; die überarbeiteten Einstellungen hatten noch kein neues Cloud-Deployment.
+- [Vollständiges Beispiel](https://github.com/lizard-build/docs/tree/main/_examples/django) mit Formular, Dockerfile und Tests
+- [Managed Postgres](/addons/postgres)
+- [Worker](/deploy/workers): Celery neben der App betreiben
+- [Python-Skripte](/framework-guides/python): uv, Poetry und Pipenv
+- [Deployment-Checkliste von Django](https://docs.djangoproject.com/en/6.1/howto/deployment/checklist/)

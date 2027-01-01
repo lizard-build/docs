@@ -1,0 +1,96 @@
+---
+title: "Harbor-Evals in Cloud-Sandboxes ausführen"
+description: "Harbor-Evals wie Terminal-Bench in Lizard-Sandboxes ausführen: lizard-sdk[harbor] installieren, Lauf starten, Sandbox-Größe wählen und Trials parallel ausführen."
+---
+
+# Harbor-Evals
+
+[Harbor](https://github.com/harbor-framework/harbor) führt Evals für Agenten aus, zum Beispiel Terminal-Bench. Jeder Trial eines Evals braucht eine eigene Maschine. Mit `lizard-sdk[harbor]` ist diese Maschine eine Lizard-Sandbox: Sie entsteht, wenn der Trial startet, und wird gelöscht, wenn der Trial stoppt.
+
+Sie brauchen ein Lizard-Konto mit Pro oder der 7-tägigen Testphase, einen [API-Schlüssel](/api-keys) und Python 3.12 oder neuer.
+
+## 1. Harbor installieren [#1-install-harbor]
+
+```bash
+pip install 'lizard-sdk[harbor]'
+```
+
+Das installiert Lizard SDK und `harbor` 0.27 oder neuer. Auf einem älteren Python lässt es Harbor weg.
+
+## 2. Schlüssel und Projekt setzen [#2-set-your-key-and-project]
+
+```bash
+export LIZARD_API_KEY="liz_..."
+export LIZARD_PROJECT="my-project"
+```
+
+`LIZARD_PROJECT` ist Name, Slug oder ID des Projekts, in dem die Sandboxes entstehen. Harbor braucht den API-Schlüssel auch dann, wenn Sie mit Lizard CLI angemeldet sind.
+
+## 3. Ein Eval ausführen [#3-run-an-eval]
+
+```bash
+harbor run -d terminal-bench@2.0 --n-tasks 1 -a oracle -n 1 \
+  --env lizard.integrations.harbor:LizardEnvironment --ek size=small
+```
+
+`--n-tasks 1` nimmt eine einzige Aufgabe, um die Einrichtung zu testen. Lassen Sie die Option weg, um alle 89 auszuführen. `-n` gibt an, wie viele Trials gleichzeitig laufen, und der Standard von Harbor ist 4. `--env` weist Harbor an, Lizard zu nutzen, und jedes `--ek key=value` setzt eine Option der Sandbox. Der Agent `oracle` führt die Lösung aus, die jeder Aufgabe beiliegt. Dieser Lauf braucht deshalb keinen Schlüssel für ein Modell.
+
+Jede Sandbox startet aus der Vorlage `base`, die Docker enthält. Die Aufgabe läuft darin unter `docker compose`, genau wie mit Harbor auf Ihrer eigenen Maschine. Aufgaben mit einem `Dockerfile`, einem fertigen Image oder einer `docker-compose.yaml` funktionieren alle.
+
+## Optionen [#options]
+
+| Option für `--ek` | Standard | Was sie festlegt |
+|---|---|---|
+| `size` | Die kleinste, in die die Aufgabe passt | `mini`, `small`, `medium`, `large` oder `big` |
+| `timeout_sec` | `3600` | Wie viele Sekunden die Sandbox lebt, mindestens `60` |
+| `region` | `us-east-1` | Die Region der Sandbox |
+| `project` | `LIZARD_PROJECT` | Das Projekt der Sandbox |
+| `api_key` | `LIZARD_API_KEY` | Der API-Schlüssel |
+
+Ohne `size` nimmt Lizard die kleinste Größe aus Mini, Small, Medium und Large, die genug CPU, Arbeitsspeicher und Festplatte für die Aufgabe hat. Big nimmt es nur, wenn Sie es angeben. Big läuft bei bezahlten Plänen, in den USA. Siehe [Vorlagen und Größen](/sandboxes/templates).
+
+`timeout_sec` ist ein festes Ende für die ganze Sandbox, und Befehle verlängern es nicht. Ein Befehl ohne eigenes Timeout bekommt dasselbe Limit. In der Testphase sind es höchstens `3600`.
+
+## Wie viele Trials gleichzeitig laufen können [#how-many-trials-can-run-at-once]
+
+Jeder Plan begrenzt die Summe der vCPU Ihrer laufenden Sandboxes:
+
+| Plan | Gleichzeitige vCPU | Mit Small | Mit Mini |
+|---|---|---|---|
+| Testphase | 4 | `-n 2` | `-n 4` |
+| Pro | 60 | `-n 30` | `-n 60` |
+
+Bei größeren Plänen laufen mehr: siehe [Limits](/platform/limits). Ein Konto in der Testphase hat außerdem eine begrenzte Zahl von Starts, 50 mit Small und 100 mit Mini.
+
+## Was ein Trial kostet [#what-a-trial-costs]
+
+Lizard rechnet pro Sekunde ab, vom Erstellen bis zum Löschen, Image-Builds und Wartezeit eingeschlossen. Ein Trial von 20 Minuten mit Small kostet etwa $0.005.
+
+Lizard löscht die Sandbox, wenn der Trial stoppt, wenn sein Start fehlschlägt und spätestens, wenn `timeout_sec` abläuft. Mit `--no-delete` behält Harbor die Sandbox, und sie läuft bis dahin.
+
+## Gut zu wissen [#good-to-know]
+
+- Jede Sandbox hat den Metadaten-Schlüssel `harbor_session` mit der Sitzungs-ID von Harbor. So finden Sie die Sandbox eines Trials.
+- Ein Befehl, der sein Timeout überschreitet, wird mit allem gestoppt, was er gestartet hat, und gibt den Exit-Code `124` zurück.
+- Befehle können länger als 10 Minuten laufen, und große Ausgaben und Dateien kommen vollständig zurück.
+- Aufgaben, die ohne Netzwerk oder nur mit einer Liste erlaubter Hosts laufen sollen, werden abgelehnt.
+
+## Wenn etwas nicht klappt [#if-something-goes-wrong]
+
+| Was Sie sehen | Was Sie tun |
+|---|---|
+| `Lizard requires LIZARD_API_KEY to be set.` | Setzen Sie die Variable, oder übergeben Sie `--ek api_key=liz_...` |
+| `Lizard requires a project` | Setzen Sie `LIZARD_PROJECT`, oder übergeben Sie `--ek project=my-project` |
+| `ImportError` bei `lizard.integrations.harbor` | Nutzen Sie Python 3.12 oder neuer und installieren Sie `lizard-sdk[harbor]` erneut |
+| `Harbor requires docker-compose.yaml` | Benennen Sie die `docker-compose.yml` der Aufgabe in `docker-compose.yaml` um |
+| `Lizard needs a task.environment.docker_image` … | Die Aufgabe hat kein Image, kein `Dockerfile` und keine `docker-compose.yaml`. Fügen Sie eines davon hinzu |
+| `No Lizard size up to large holds` … | Übergeben Sie `--ek size=big`, oder verringern Sie, was die Aufgabe verlangt |
+| `docker compose build failed` oder `docker compose up failed` | Lesen Sie die Ausgabe, die darauf folgt. Die Sandbox ist gelöscht |
+| `LimitExceededError` oder `The trial runs … vCPU` | In Ihrem Plan ist kein Platz für eine weitere, oder Sie haben in kurzer Zeit zu viele gestartet. Verringern Sie `-n`, pausieren oder löschen Sie eine Sandbox, oder warten Sie |
+
+## Siehe auch [#related]
+
+- [OpenAI Agents SDK](/sandboxes/openai-agents-sdk): einen `SandboxAgent` in einer Lizard-Sandbox ausführen
+- [Methoden von Lizard SDK](/sandboxes/sdk-reference)
+- [Limits](/platform/limits)
+- [Quellcode der Integration](https://github.com/lizard-build/lizard-sdk/blob/main/packages/python/lizard/integrations/harbor.py)

@@ -1,20 +1,75 @@
 ---
-title: "概念: Lizard がアプリをビルドして実行する仕組み"
-description: "Lizard の中核モデル: コードがどのように整理され、どのようにビルドされ、リリースがどのように本番環境へ届くか。"
+title: "Lizard とは？Sandboxes、CI ランナー、ホスティング"
+description: "Lizard は、AI エージェントの sandbox、GitHub Actions のジョブ、アプリとマネージドデータベースを動かします。構成、使い方、プロダクトの選び方も説明。"
 ---
 
-<span id="concepts" />
+# Lizard とは
 
-# 概念
+Lizard は、AI エージェント用の sandbox、クラウドのブラウザ、GitHub Actions のジョブ、アプリとそのデータベースという 4 つを動かすクラウドプラットフォームです。sandbox は Linux の仮想マシン（専用のカーネルを持つ Firecracker microVM）で、エージェントはその中でコードを実行し、ブラウザを使い、ポートを開きます。エージェントが作ったものは同じプラットフォームにデプロイでき、`onlizard.com` の HTTPS アドレスが付きます。Lizard は、Lizard CLI、TypeScript と Python 用の Lizard SDK、ダッシュボード、Claude Code や Codex などのコーディングエージェント、ChatGPT などの MCP クライアントから使えます。
 
-Lizard の中核モデル: コードがどのように整理され、どのようにビルドされ、リリースがどのように本番環境へ届くか。これを一度読めば、残りのドキュメントが理解しやすくなります。
+Lizard は、分散ファイルシステムの LizardFS とも、コードの複雑度を測る Python ツールの `lizard` とも別のものです。
 
-Lizard とは何かを 1 段落でまとめた説明は、[ドキュメントのホーム](/) を参照してください。コンテナを実行するサービスの種類や、 PaaS、FaaS、IaaS とどう違うかについては、ブログの [container as a service](https://lizard.build/ja/blog/container-as-a-service) を読んでください。
+## どのプロダクトを使うか [#products]
 
-<span id="in-this-section" />
+| やりたいこと | 使うもの |
+|---|---|
+| モデルが書いたコードを、自分のマシンから切り離して実行する | [Sandboxes](/sandboxes) |
+| Claude Code、Codex などのエージェントに専用のコンピューターを渡す | [sandbox で動かす Claude Code](/sandboxes/guides/claude-code) |
+| クラウドの Chrome を Playwright や Puppeteer で操作する | [ブラウザ](/browsers)。まだ一部のアカウントでは使えない: [ウェイトリストに登録](https://lizard.build/browsers) |
+| GitHub Actions のジョブを別のマシンで実行する | [GitHub Actions ランナー](/ci) |
+| Web サイト、API、ボット、ワーカーを公開して動かし続ける | [アプリ](/deploy) |
+| アプリのデータを保存する | [Managed Postgres](/addons/postgres)、[Managed Redis](/addons/redis)、[Managed Object Storage](/addons/storage) |
+| sandbox がなくなった後もファイルを残す | [Persistent Volumes](/sandboxes/volumes) |
 
-## このセクションの内容
+### sandbox とアプリの違い [#sandbox-or-app]
 
-- [アーキテクチャ](/concepts/architecture)：workspace → project → service の階層、マネージドアドオン、クロスリソース参照。
-- [ビルドパイプライン](/concepts/build-pipeline)：ソースがどのようにコンテナイメージになるか（合成された Dockerfile、リポジトリの Dockerfile、または lizardpack の自動検出）と、何が再ビルドのトリガーになるか。
-- [デプロイメント](/concepts/deployments)：ビルドとリリースのライフサイクル、再起動と再デプロイの違い、およびライブ設定変更。
+どちらもコードをクラウドで実行します。違うのは、動く期間とコードの出どころです。
+
+| | sandbox | アプリ |
+|---|---|---|
+| 用途 | タスク、セッション、テスト | ユーザーがいつも使うもの |
+| 起動元 | [テンプレート](/sandboxes/templates)またはスナップショット | GitHub リポジトリ、またはアップロードしたフォルダ |
+| ビルド | なし | Lizard が[イメージをビルドする](/concepts/build-pipeline) |
+| 終了 | 有効期間が切れたとき、または削除したとき | 削除したとき |
+| Web アドレス | 非公開: リンクにアクセストークンが付く | ポートで待ち受けるアプリは公開 |
+| 新しいバージョン | 中のファイルを変更する | GitHub にプッシュするか、もう一度アップロードする |
+
+## ワークスペース、プロジェクト、サービスとは [#parts]
+
+作ったものはすべてプロジェクトに入り、プロジェクトはすべてワークスペースに入ります。
+
+| 要素 | 内容 | 例 |
+|---|---|---|
+| **ワークスペース** | メンバーとそのプロジェクトのまとまり。料金はオーナーのプランで支払う | 自分の会社 |
+| **プロジェクト** | 関連するアプリ、データベース、sandbox のまとまり。シークレットを共有できる | 1 つのプロダクト、またはそのテスト用コピー |
+| **サービス** | 自分のコードから動く 1 つのアプリまたはワーカー | `api`、`web`、`worker` |
+| **アドオン** | Lizard が運用するデータベースまたはストレージ: Managed Postgres、Managed Redis、Managed Object Storage | `postgres` |
+| **sandbox** | タスクのために起動する仮想マシン | `brave-otter-k3f9` |
+
+サービスは、`${{postgres.DATABASE_URL}}` のような[参照](/variables#references)でデータベースのアドレスを読み取ります。パスワードをコピーする必要はありません。
+
+新しいアカウントには、個人ワークスペースと、自分の名前が付いたプロジェクトが 1 つずつあります。別のプロジェクトに[リンク](/cli/projects#lizard-link)していないフォルダでは、Lizard CLI はこのプロジェクトを使います。各要素がどう通信するかは[アーキテクチャ](/concepts/architecture)で説明しています。
+
+## Lizard の使い方 [#use]
+
+| 使うもの | 向いている用途 | 始め方 |
+|---|---|---|
+| コーディングエージェント | 普段の言葉で頼むと、エージェントが Lizard CLI を実行する | [コーディングエージェントの設定](/agents) |
+| Lizard CLI | デプロイ、スクリプト、CI | [Lizard CLI のインストール](/install) |
+| Lizard SDK | 自分のプログラムから TypeScript や Python で sandbox を起動する | [Sandboxes クイックスタート](/sandboxes/quickstart) |
+| ダッシュボード | ログ、データ、使用量、請求を見る | [ダッシュボード](/dashboard) |
+| Lizard MCP | ChatGPT、Claude など、シェルのないクライアント | [Lizard MCP](/mcp) |
+| REST API | その他の言語 | [REST API](/rest-api) |
+
+どの方法でも、同じプロジェクトを操作します。
+
+## 料金 [#cost]
+
+Lizard Pro は月額 $19 で、$19 の利用分が含まれます。それを超えた分は従量課金です。新しいアカウントは 7 日間のトライアルから始まり、カードの登録が必要です。詳しくは[プランと請求](/platform/billing)を、同時に動かせる量は[上限](/platform/limits)を見てください。
+
+## 関連ページ [#related]
+
+- [Sandboxes クイックスタート](/sandboxes/quickstart): sandbox を起動してコードを実行する
+- [アプリのクイックスタート](/getting-started): データベース付きのアプリをデプロイする
+- [GitHub Actions クイックスタート](/ci/quickstart): 最初のワークフローを移す
+- [ビルドの仕組み](/concepts/build-pipeline): コードからアプリが動くまで

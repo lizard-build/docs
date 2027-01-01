@@ -1,85 +1,75 @@
 ---
-description: "HTTPポートなしでキューコンシューマーとポーリングループを実行します。containerPort=0 で何が変わるか、有効化方法、そして使うべきでない場合を説明します。"
+title: "バックグラウンドワーカーやキュー処理を動かす"
+description: "キューのコンシューマー、ボット、ポーリング処理を Lizard で公開ポートなしで実行。ワーカーモード、Redis 接続、動作確認を解説。"
 ---
 
-<span id="background-workers" />
+# ワーカー
 
-# バックグラウンドワーカー
+ワーカーは、ポートのないサービスです。キューのコンシューマー、チャットボット、API をポーリングするループなどに使います。ポートを `0` にすると、Lizard は公開 URL もポートの確認もなしでサービスを動かします。
 
-Lizard (lizard.build) のバックグラウンドワーカーは、HTTP ポートを持たないサービスです。 キューコンシューマー、更新をポーリングするボット、reconciler、ポーリングループなど。コンテナポートを `0` に設定して、たとえば `lizard up --port 0` で **worker mode** を有効にしてください。ワーカーには `PORT`、readiness probe、パブリックルートが与えられないため、HTTP に応答しないことを理由に unhealthy とマークされることはありません。ジョブキューには [Managed Redis](/addons/redis) と組み合わせてください。チャットボットもワーカーです。[Telegram bot](/guides/telegram-bot) と [Discord bot](/guides/discord-bot) のガイドを参照してください。
-
-<span id="what-worker-mode-changes" />
-
-## worker mode で変わること
-
-`containerPort=0` の場合、プラットフォームは次のように動作します:
-
-- **`PORT` injection をスキップ**：ワーカーはどこにも bind しません。
-- **TCP readiness probe をスキップ**：誤検知の "unhealthy" ステータスは発生しません。新しい pod が起動する前に古い pod が停止します。
-- 合成された Dockerfile の **`EXPOSE`** をスキップ。
-- **ロードバランサーのルート登録をスキップ**：何も配信されません。（生成された `*.onlizard.com` ドメインがサービス上に表示される場合はありますが、応答しません。）
-
-<span id="enable-worker-mode" />
-
-## worker mode を有効にする
-
-同等の方法が 3 つあります:
+## 1. サービスとデータベースを作成する [#1-create-the-service-and-its-database]
 
 ```bash
-# New upload-source worker
-lizard up --port 0
-
-# Flip an existing service
-lizard port 0 --service worker
-
-# Via the config:apply path
-lizard service set worker --set containerPort=0
-```
-
-worker mode は完全な切り替えです。ポート変更を反映するには再デプロイが必要です。
-
-<span id="check-the-current-port" />
-
-## 現在のポートを確認する
-
-```bash
-lizard port --service worker
-```
-
-現在のコンテナポート、またはそれが `0` の場合は `worker mode` を表示します。
-
-<span id="when-not-to-use-worker-mode" />
-
-## worker mode を使うべきでない場合
-
-起動が遅いだけの通常の HTTP サービスには worker mode を使わないでください。worker mode は到達性チェックを完全に無効化するため、**「リスナーが起動しなかった」** バグを隠してしまいます。サービスがトラフィックを処理する想定なら、実際のポートを維持し、代わりに起動処理を修正してください。
-
-<span id="run-a-queue-consumer" />
-
-## キューコンシューマーを実行する
-
-[redis-workerの例](https://github.com/lizard-build/docs/tree/23635ba7e162bafce75d3f6206553b3ef2c0c48e/_examples/redis-worker) を使います。これはジョブを pending リストから processing リストへ移動し、その大文字化した結果を保存し、Redis トランザクションでジョブを確認済みにします。レプリカは 1 つのままにしてください。起動時の復旧は単一コンシューマーを前提にしています。この例は Python 3.13 と redis-py 6.4.0 を使います。
-
-その Dockerfile を含むディレクトリから実行します:
-
-```bash
-lizard init --name queue-example
+lizard init --name my-project
 lizard add --service worker
 lizard add redis
-lizard secrets set REDIS_URL='${{redis.REDIS_URL}}' --service worker
+lizard secrets set REDIS_URL='${{redis.REDIS_PRIVATE_URL}}' --service worker
+```
+
+ワーカーにキューが不要な場合は、Redis の行を省きます。
+
+## 2. ポート 0 でデプロイする [#2-deploy-with-port-0]
+
+```bash
 lizard up --service worker --port 0
 ```
 
-コマンドで認証が必要と表示されたら、`lizard login` でサインインしてください。データベースの実際の名前が `redis` でない場合は、その名前を使用してください。参照は引用符で囲んだままにしてください。アプリケーションをアップロードする前に設定します。
-
-最後のデプロイイベントを確認し、その後ワーカーを確認します:
+GitHub からデプロイするワーカーでは、最初のビルドの前にポートを設定します。
 
 ```bash
-lizard port --service worker
-lizard logs --service worker --json
+lizard add -r your-org/your-app -n worker --no-deploy
+lizard port 0 --service worker
+lizard redeploy --service worker
 ```
 
-自分のコンピューターからジョブを送信します。`lizard run --service redis` は、Redis アドオンの接続値（公開用の `REDIS_URL` を含む）を使ってローカルコマンドを実行します:
+## 3. 動作を確認する [#3-check-that-it-works]
+
+```bash
+lizard port --service worker    # says "worker mode"
+lizard logs --service worker
+```
+
+Lizard は、プロセスが動いていればワーカーを稼働中とみなします。ワーカーがジョブを受け取っているかどうかはわからないので、ジョブを 1 つ送って結果を確認します。
+
+## 1 つのリポジトリから Web アプリとワーカーを動かす [#run-a-web-app-and-a-worker-from-one-repository]
+
+同じリポジトリから 2 つのサービスを作成し、ワーカーには専用の起動コマンドを設定します。
+
+```bash
+lizard add -r your-org/your-app -n worker --no-deploy
+lizard service set worker \
+  --set containerPort=0 \
+  --set startCommand="python -m celery -A app worker"
+lizard redeploy --service worker
+```
+
+起動コマンドがあり Dockerfile がない場合、Lizard は[コマンドの最初の単語](/concepts/build-pipeline#build-start-and-pre-deploy-commands)でイメージを選びます。上のコマンドが `celery` ではなく `python` で始まるのはそのためです。リポジトリに Dockerfile がある場合は、`--set dockerfilePath=Dockerfile` を追加します。すると、起動コマンドが `ENTRYPOINT` と `CMD` の代わりに使われます。
+
+## ワーカーと Web アプリの違い [#how-does-a-worker-differ-from-a-web-app]
+
+| | Web アプリ | ワーカー |
+|---|---|---|
+| `PORT` 変数 | 設定される | 設定されない |
+| 公開 URL | あり | 生成されたドメインが表示されることはあるが、応答はない |
+| 準備完了の条件 | ポートが接続を受け付ける | プロセスが動いている |
+| 新しいデプロイ | 新しいバージョンが起動してから古いバージョンが止まる。アプリに[ボリューム](/deploy/volumes)がある場合は除く | 古いバージョンが先に止まる |
+| [アイドル時のスリープ](/deploy/scaling#sleep-when-idle) | 可能 | 不可。起動させるきっかけがない |
+
+古いワーカーが先に止まるので、進み具合はプロセスの外に保存し、デプロイのたびに短い停止があるものと考えてください。プロセスは停止シグナル（`SIGTERM`）を受け取り、30 秒以内に終了する必要があります。`Procfile` には `web: exec python worker.py` と書きます。`exec` がないと、シグナルがシェルで止まり、プロセスに届かないことがあります。起動の遅い Web アプリにワーカーモードを使わないでください。Lizard がトラフィックを送らなくなります。
+
+## 例: Redis のキュー [#example-a-redis-queue]
+
+[redis-worker のサンプル](https://github.com/lizard-build/docs/tree/23635ba7e162bafce75d3f6206553b3ef2c0c48e/_examples/redis-worker)は、Redis のリストからジョブを取り出し、それぞれの結果を保存します。手順 1 と 2 でフォルダをデプロイし、手元のコンピューターからジョブを送ります。
 
 ```bash
 python3 -m venv .venv && . .venv/bin/activate
@@ -88,44 +78,24 @@ lizard run --service redis -- python jobs.py enqueue first-job
 lizard run --service redis -- python jobs.py result first-job
 ```
 
-プロセスは `Queue worker ready` を出力し、ジョブの実行後に `Processed first-job` を出力します。ログの tail が空の場合は、ジョブ確認の結果で判断してください。[test results](/guides/validation) に観測されたロギング制限が記録されています。結果確認コマンドは最大 30 秒待機し、`{"id": "first-job", "result": "HELLO"}` を表示します。プロセスが動作中であることだけでは、ジョブを消費できる証明にはなりません。
-
-<span id="verify-a-restart" />
-
-## 再起動を検証する
-
-このテストサービスでは、ワーカーを再起動して別のジョブを送信します:
-
-```bash
-lizard restart --service worker
-lizard run --service redis -- python jobs.py result first-job
-lizard run --service redis -- python jobs.py enqueue after-restart
-lizard run --service redis -- python jobs.py result after-restart
+```output
+{"id": "first-job", "result": "HELLO"}
 ```
 
-30 秒経っても `after-restart` の結果がない場合は、`lizard ps --json` でサービスが `running` に戻るまで待ってから、結果確認コマンドをもう一度実行してください。両方の結果は `HELLO` になるはずです。最初の結果は Redis に保存されるため、ワーカーを再起動しても削除されません。起動時に単一コンシューマーは未完了の processing エントリを pending リストに戻します。
+`lizard run --service redis` は、データベースの公開の接続情報をコマンドに渡します。このサンプルのレプリカは 1 つのままにします。起動時に未完了のジョブをキューに戻し、コンシューマーが自分だけであることを前提としているためです。支払いやメールには、再試行機能のあるキューライブラリを使い、どのジョブも 2 回実行されて問題がないようにします。
 
-このデモは `jobs.py` が作成した JSON ジョブのみを受け付けます。dead-letter queue、信頼できない producer 向けのバリデーション、または external side effects の exactly-once は実装していません。支払い、メール、その他の副作用には、実績のあるキューライブラリと冪等なハンドラーを使用してください。Redis の永続性とバックアップは、ワーカー再起動時の挙動とは別です。[ストレージとリカバリ](/platform/storage-and-recovery) を参照してください。
+## うまくいかないとき [#if-something-goes-wrong]
 
-<span id="troubleshooting" />
-
-## トラブルシューティング
-
-| 症状 | 確認 |
+| 表示される内容 | 対処 |
 |---|---|
-| サービスが見つからない | プロジェクト作成後に `lizard add --service worker` を実行してください。 |
-| `Queue worker ready` がない | サービススコープの `REDIS_URL`、addon の準備完了状態、接続エラーを確認してください。接続文字列は絶対に表示しないでください。 |
-| ワーカーが HTTP ポートを想定している | `containerPort=0` を設定してください。実行中サービスでこれを変更するには再デプロイが必要です。 |
-| 30 秒後も結果がない | ワーカーログを読み、ジョブ ID を確認してください。この例は自身の `jobs.py` からのジョブのみ受け付けます。 |
-| 副作用が重複する | リトライにより処理が再実行されることがあります。この例は結果をジョブ ID ごとに保存します。external effects には独自の冪等性が必要です。 |
+| ポートで何も待ち受けていないためデプロイが失敗する | サービスにまだポートが設定されている。`lizard port 0 --service worker` を実行し、再デプロイする。 |
+| ワーカーが何度も再起動する | プロセスが終了しているか、クラッシュしている。`lizard logs --service worker --restart latest` を確認する。ワーカーは動き続ける必要がある。 |
+| Redis に接続できない | `REDIS_URL` の参照を確認する: `lizard secrets list --show --service worker`。 |
+| 各ジョブが 2 回実行される | 2 つのレプリカか 2 つのサービスが、ロックなしで同じキューを読み取っている。 |
 
-<span id="see-also" />
+## 関連ページ [#related]
 
-## 関連項目
-
-- [`lizard port`](/cli/port)：サービスのコンテナポートを表示または変更します。
-- [サービスがヘルシー状態にならない](/deploy/troubleshooting/service-never-healthy)：worker-mode で最もよくある設定ミスです。
-- [Managed Addons](/addons)：ステートフルなワークロード向けの Redis、Postgres、S3。
-- [Pythonアプリホスティング](https://lizard.build/ja/blog/python-app-hosting#django-postgres-and-celery-need-separate-checks)：Celery ワーカーは、コマンドだけが異なり HTTP ポートがない同じイメージです。
-
-確認済みバージョン、クラウドでの結果、残っている制限については、[シナリオテストの結果](/guides/validation) を参照してください。
+- [Telegram ボット](/guides/telegram-bot)と [Discord ボット](/guides/discord-bot): ワーカーの完全な例。
+- [Managed Redis](/addons/redis): キュー用のデータベース。
+- [Python スクリプト](/framework-guides/python): Web サーバーなしでスクリプトを動かす。
+- [ログとメトリクス](/observability): ワーカーの動きを確認する。

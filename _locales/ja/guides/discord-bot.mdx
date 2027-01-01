@@ -1,55 +1,42 @@
 ---
-title: "Discord bot をホストする"
-description: "Discord bot をバックグラウンド worker として Lizard でホストします。discord.js の例、シークレットとしての bot トークン、ポートなしの worker mode、レプリカ 1 つ、ログを説明します。"
+title: "discord.js の Discord ボットを常時稼働でホスト"
+description: "Discord ボットを Lizard で常時稼働。discord.js の完全な例、トークンの保存、ポートなしのデプロイ、discord.py の手順を解説。"
 ---
 
-<span id="host-a-discord-bot" />
+# Discord ボット
 
-# Discord bot をホストする
+昼も夜もサーバーに常駐する Discord ボットを公開します。ボットは Discord に接続してイベントを待つので、ドメインもポートも不要です。Lizard では[ワーカー](/deploy/workers)として動きます。ログイン済みの [Lizard CLI](/install) と Node.js 22 が必要です。
 
-Lizard (lizard.build) で Discord bot をホストするには、バックグラウンド worker として実行します。gateway bot は Discord へのアウトバウンド接続を開くだけで HTTP を提供しないため、`lizard up --port 0`（`containerPort=0`）でデプロイし、bot トークンごとにレプリカを 1 つに保ってください。Lizard は `package.json` から Node.js の bot を検出し、`npm run start` で起動します。Python の bot には Procfile の `web:` 行が必要です。
+すでにボットがある場合は、手順 1 を行い、手順 3 に進みます。
 
-**テスト状況:** サンプルの bot は discord.js 14.27.0 を使ってローカルで動作し、偽のトークンを渡すと `TokenInvalid` で停止します。ビルドプランは、Lizard が使う lizardpack で確認しました。このガイドを Lizard から実際の Discord に対して実行したことはまだありません。運用に使う前に、テストメッセージを送ってログを確認してください。
+## 1. Discord でボットを設定する [#1-set-up-the-bot-at-discord]
 
-<span id="before-you-start" />
+[Discord Developer Portal](https://discord.com/developers/applications) で次の操作をします。
 
-## 始める前に
+1. アプリケーションを作成し、**Bot** を開いて **Reset Token** を押します。トークンをコピーします。トークンを持つ人は誰でもボットを操作できます。
+2. 同じページで **Message Content Intent** をオンにします。このサンプルはメッセージを読み取ります。スラッシュコマンドだけのボットには不要です。
+3. **OAuth2** を開き、URL ジェネレーターを探します。`bot` スコープと、権限の **View Channels**、**Send Messages**、**Read Message History** にチェックを入れます。次に、生成された URL を開き、**Manage Server** 権限を持っているサーバーを選びます。
 
-- **bot トークン。** [Discord Developer Portal](https://discord.com/developers/applications) でアプリケーションを作成し、**Bot** を開いて **Reset Token** を押します。トークンは非公開にしてください。トークンを持つ人は誰でも bot を操作できます。
-- **Message Content intent。** この例は `!ping` を読み取るため、**Bot → Privileged Gateway Intents** で **Message Content Intent** をオンにします。スラッシュコマンドにだけ応答する bot には不要です。
-- **サーバーに追加した bot。** **OAuth2 → URL Generator** で `bot` スコープと、**View Channels**、**Send Messages**、**Read Message History** の権限にチェックを入れ、生成された URL を開いてサーバーを選びます。
-- **Lizard CLI とプラン。** CLI をインストールし、`lizard login` を実行します。サービスは Lizard Pro またはその 7 日間トライアル（カードが必要）で動作します。[料金](https://lizard.build/ja/pricing)を参照してください。
+## 2. ボットを書く [#2-write-the-bot]
 
-<span id="write-the-bot" />
+フォルダを作り、2 つのファイルを入れます。ボットは `!ping` に `pong` と返信します。
 
-## bot を書く
-
-2 つのファイルを入れるフォルダーを作成します。
-
-`package.json`:
-
-```json
+```json filename="package.json"
 {
   "name": "discord-bot",
   "private": true,
   "type": "module",
-  "scripts": {
-    "start": "node bot.js"
-  },
-  "dependencies": {
-    "discord.js": "^14.27.0"
-  }
+  "scripts": { "start": "node bot.js" },
+  "dependencies": { "discord.js": "^14.29.0" }
 }
 ```
 
-`bot.js`:
-
-```js
-import { Client, Events, GatewayIntentBits } from "discord.js";
+```js filename="bot.js"
+import { Client, Events, GatewayIntentBits } from 'discord.js';
 
 const token = process.env.DISCORD_TOKEN;
 if (!token) {
-  console.error("DISCORD_TOKEN is not set");
+  console.error('DISCORD_TOKEN is not set');
   process.exit(1);
 }
 
@@ -67,117 +54,87 @@ client.once(Events.ClientReady, (ready) => {
 
 client.on(Events.MessageCreate, async (message) => {
   if (message.author.bot) return;
-  if (message.content === "!ping") {
-    await message.reply("pong");
-  }
+  if (message.content === '!ping') await message.reply('pong');
 });
 
 client.login(token);
 ```
 
-`npm install` を実行して `package-lock.json` を作成し、lock ファイルを `package.json` と同じ場所に置いてください。lock ファイルがあると、Lizard は `npm ci` でインストールします。`node_modules` と `.env` を書いた `.gitignore` も追加します。
+`npm install` を一度実行します。`package-lock.json` が作られ、Lizard は同じバージョンをインストールします。
 
-手元のコンピューターで bot を試すには、トークンをファイルに保存せずに貼り付けてから起動します:
+## 3. ワーカーとしてデプロイする [#3-deploy-it-as-a-worker]
+
+フォルダの中で、プロジェクトと空のサービスを作成します。
 
 ```bash
-read -rs DISCORD_TOKEN && export DISCORD_TOKEN
-npm start
+lizard init --name my-project
+lizard add --service bot
 ```
 
-bot が閲覧できるチャンネルで `!ping` と入力すると、`pong` と返ってきます。デプロイの前にローカルのコピーを停止してください。2 つのコピーが動いていると、どちらもすべてのメッセージに応答します。
-
-<span id="deploy-as-a-worker" />
-
-## worker としてデプロイする
-
-bot のフォルダーから実行します:
+次の行は単独で実行します。トークンの入力を待ち、入力した文字は表示しません。トークンを貼り付けて Enter を押します。
 
 ```bash
-lizard init --name discord-bot
-lizard add --service bot
 read -rs DISCORD_TOKEN
+```
+
+トークンを Lizard に保存し、デプロイします。
+
+```bash
 lizard secrets set DISCORD_TOKEN="$DISCORD_TOKEN" --service bot
 lizard up --service bot --port 0
 ```
 
-- `lizard add --service bot` は空のサービスを作成し、続く `lizard up --service bot` がそこにコードを入れます。
-- `lizard secrets set` はトークンを **bot** サービスだけに保存します。[変数とシークレット](/variables)を参照してください。
-- `--port 0` は [worker mode](/deploy/workers) を有効にします。Lizard は `PORT` を設定せず、ポートのヘルスチェックを実行せず、HTTP ルートも追加しません。サービスに `onlizard.com` ドメインが表示されることはありますが、そこでは何も応答しません。
+`--port 0` は、サービスにポートがないことを Lizard に伝えます。Lizard は `npm start` でボットを起動します。コードを変えたら、もう一度 `lizard up --service bot` を実行します。
 
-git リポジトリ内では、`lizard up` は `.gitignore` に書かれたものをスキップします。git の外では `.env` ファイルもアップロードするため、このフォルダー内のファイルにトークンを置かないか、先に `git init` を実行してください。[ローカルコードからデプロイする](/deploy/upload)を参照してください。
-
-git push to deploy を使う場合は、代わりにフォルダーを GitHub に push して [リポジトリを接続](/deploy/github) し、サービスを worker mode に切り替えます:
+## 4. 試す [#4-try-it]
 
 ```bash
-lizard port 0 --service bot
-lizard redeploy --service bot
+lizard logs --service bot
 ```
 
-<span id="one-replica-per-token" />
+ログに `Logged in as` とボットの名前が表示されます。ボットが見られるチャンネルで `!ping` と入力すると、`pong` と返ってきます。
 
-### トークンごとにレプリカは 1 つ
+## トークンごとに 1 つだけ動かす [#run-one-copy-per-token]
 
-各レプリカは同じトークンでそれぞれ gateway セッションを開くため、どのレプリカもすべてのメッセージに応答します。bot サービスはレプリカ 1 つのままにしてください。worker の新しいバージョンをデプロイするとき、Lizard は新しいプロセスを起動する前に古いプロセスを停止します。そのため、返信が重複するのではなく、短時間停止します。2,500 を超えるサーバーに参加している bot は Discord の sharding を使う必要があります。これはコードの変更であり、同じプロセスのレプリカを増やすことではありません。
+動いているボットは、それぞれがすべての `!ping` に返信します。手元のコンピューターのボットを止め、サービスのレプリカは 1 つのままにします。新しいデプロイでは、Lizard が古いボットを止めてから新しいボットを起動するので、ボットは少しの間止まります。
 
-<span id="python-bots" />
+2,500 以上のサーバーに入っているボットは、接続を[シャード](https://discordjs.guide/sharding/)に分ける必要があります。これにはコードの変更が必要で、レプリカを増やしても解決しません。
 
-## Python の bot
+## Python を使う [#use-python-instead]
 
-discord.py を使う場合は、`requirements.txt` に記載し、`Procfile` を追加します:
+`requirements.txt` に `discord.py` を書き、ファイル名を `main.py` にするか、起動するものを `Procfile` に書きます。
 
-```text
+```text filename="Procfile"
 web: python bot.py
 ```
 
-lizardpack は worker であっても Procfile の `web:` 行だけを読み取り、`worker:` 行は無視します。Procfile がない場合は `python main.py` を実行するため、bot が `main.py` にあれば Procfile は不要です。同じコマンドと `--port 0` でデプロイしてください。Python のバージョンを選ぶには、[ランタイムバージョン](/deploy/runtime-versions)を参照してください。
+ワーカーの場合も、Lizard が読むのは `web:` の行だけです。次に、手順 3 でデプロイします。
 
-<span id="keep-data-in-managed-postgres" />
+## データを保存する [#keep-data]
 
-## Managed Postgres にデータを保存する
-
-コンテナ内に書き込んだファイルは、次のデプロイで失われます。設定、スコア、キューは [Managed Postgres](/addons/postgres) に保存してください:
+ボットが書き込んだファイルは、次のデプロイで消えます。スコアや設定は [Managed Postgres](/addons/postgres) に保存します。
 
 ```bash
 lizard add postgres
-lizard secrets set DATABASE_URL='${{postgres.DATABASE_PRIVATE_URL}}' --service bot
+lizard secrets set DATABASE_URL='${{postgres.DATABASE_PRIVATE_URL}}' \
+  --service bot
 ```
 
-シングルクォートで囲むと、シェルは `${{…}}` を解釈しません。Lizard は bot の起動時に [参照](/variables/references) を解決し、変数の変更によって bot は再起動します。`pg` などのクライアントで `process.env.DATABASE_URL` を読み取って接続します。ハンドラーは 2 回実行されても安全なようにしてください。再起動によって、処理中だった作業がもう一度実行されることがあります。
+## うまくいかないとき [#if-something-goes-wrong]
 
-<span id="check-that-it-works" />
-
-## 動作を確認する
-
-```bash
-lizard port --service bot
-lizard logs --service bot --tail 50
-lizard ps
-```
-
-`lizard port` は `worker mode` と表示します。ログには `Logged in as` と bot の名前が表示されます。次に、サーバーで `!ping` と入力し、`pong` が 1 回だけ返ることを確認します。実行中と表示されている worker でも、この確認は必要です。Discord に拒否されていても、プロセスは動き続けることがあります。
-
-<span id="common-problems" />
-
-## よくある問題
-
-| 症状 | 対処 |
+| 表示される内容 | 対処 |
 |---|---|
-| `An invalid token was provided` の後に再起動を繰り返す | Developer Portal でトークンをリセットし、bot サービスに `DISCORD_TOKEN` を設定し直します。 |
-| `Privileged intent provided is not enabled or whitelisted` | **Message Content Intent** をオンにするか、コードから `GatewayIntentBits.MessageContent` を削除します。 |
-| bot はオンラインだが `!ping` に反応しない | intent がないと、メッセージ内容は空で届きます。bot がそのチャンネルを閲覧でき、送信できることも確認してください。 |
-| どのメッセージにも返信が 2 つ付く | 別のコピーがトークンを使っています。ローカルのプロセス、2 つ目のレプリカ、別のホストのいずれかです。`lizard ps` で確認してください。 |
-| デプロイがヘルスチェックを待ち続ける | サービスが worker mode になっていません。`lizard port 0 --service bot` を実行してから、`lizard redeploy --service bot` を実行します。 |
-| `DISCORD_TOKEN is not set` | シークレットが別のサービスかプロジェクトに設定されています。`lizard secrets list --service bot` を実行してください。 |
+| `DISCORD_TOKEN is not set` | このサービスにトークンがない。`--service bot` を付けて設定する。 |
+| `An invalid token was provided` | Discord で **Reset Token** を押し、新しいトークンを設定する。 |
+| `Privileged intent provided is not enabled or whitelisted` または `Used disallowed intents` | **Message Content Intent** をオンにする。スラッシュコマンドだけのボットなら、代わりにコードから `MessageContent` を削除する。 |
+| ボットはオンラインだが返信しない | ボットがチャンネルを見られること、そこでメッセージを送れることを確認する。 |
+| 1 つのメッセージに 2 回返信する | ボットが 2 つ動いている。`lizard ps` と手元のコンピューターを確認する。 |
+| ポートで何も待ち受けていないためデプロイが失敗する | `lizard port 0 --service bot`、続けて `lizard redeploy --service bot` を実行する。 |
 
-**Interactions Endpoint URL** 経由でスラッシュコマンドにだけ応答する bot は、worker ではなく HTTP サービスです。実際のポートでデプロイし、その HTTPS URL を Discord に設定してください。
+## 関連ページ [#related]
 
-<span id="related" />
-
-## 関連項目
-
-- [バックグラウンドワーカー](/deploy/workers)
-- [Telegram bot を実行する](/guides/telegram-bot)
-- [Node.js アプリをデプロイする](/framework-guides/nodejs)
-- [ログ](/observability/logs)
-- [制限](/platform/limits)
-- [discord.js ガイド](https://discordjs.guide/)
+- [ワーカー](/deploy/workers): ポートを使わないサービス。
+- [Telegram ボット](/guides/telegram-bot): Telegram で同じことをする。
+- [GitHub からデプロイ](/deploy/github): プッシュのたびにボットをデプロイする。
+- [ログとメトリクス](/observability): ボットの動きを確認する。
+- [discord.js ガイド](https://discordjs.guide/): コマンド、ボタンなど。

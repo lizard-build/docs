@@ -1,102 +1,166 @@
 ---
-description: "Cómo Lizard convierte el código fuente en una imagen de contenedor: Dockerfile sintetizado, Dockerfile del repositorio o autodetección de lizardpack, y qué activa una reconstrucción."
+title: "Compilaciones: Dockerfile, comandos o detección automática"
+description: "Cómo Lizard convierte tu código en una app: qué Dockerfile usa, qué detecta, versiones de lenguajes, variables de compilación, caché y estados del despliegue."
 ---
 
-<span id="build-pipeline" />
+# Cómo funcionan las compilaciones
 
-# Canal de compilación
+Lizard compila en sus propias máquinas una imagen de contenedor con tu código y luego ejecuta la imagen. Si no defines ningún ajuste, mira tus archivos y escribe el Dockerfile por ti.
 
-Lizard compila en sus propios nodos. **No necesitas Docker localmente**. Cuando despliegas, la plataforma decide cómo convertir tu código fuente en una imagen de contenedor usando un orden de decisión fijo, y luego ejecuta esa imagen en un pod aislado. No todos los servicios de [container as a service](https://lizard.build/es/blog/container-as-a-service) compilan la imagen por ti; el blog compara las tres formas en que se presenta esta categoría.
+## ¿Qué compilación usa Lizard? [#which-build-does-lizard-use]
 
-<span id="build-decision-order" />
+Gana la primera coincidencia:
 
-## Orden de decisión de compilación
+| Orden | Tienes | Lizard compila |
+|---|---|---|
+| 1 | `dockerfilePath` definido en el servicio | Ese Dockerfile |
+| 2 | Un comando de compilación o de inicio en el servicio | Un Dockerfile escrito a partir de los comandos |
+| 3 | Un `Dockerfile` en la raíz de la carpeta de compilación | Ese Dockerfile. En los servicios de GitHub, uno [incompleto](/deploy/dockerfile#incomplete-dockerfile) se reemplaza |
+| 4 | Nada de lo anterior | Un Dockerfile escrito por `lizardpack`, que detecta el stack |
 
-La plataforma elige exactamente una estrategia de compilación, en este orden:
+`lizard logs --build` muestra cuál se usó.
 
-1. **Dockerfile del repositorio en `dockerfilePath`**: si `dockerfilePath` está configurado en el servicio, ese Dockerfile se usa sin cambios, incluso cuando también se han configurado comandos de compilación o de inicio. Un `startCommand` configurado sigue reemplazando el `ENTRYPOINT` y el `CMD` del Dockerfile en runtime. Consulta [Desplegar con un Dockerfile](/deploy/dockerfile).
-2. **Dockerfile sintetizado**: en caso contrario, si `buildCommand` y/o `startCommand` están configurados en el servicio (o se pasan mediante `lizard up --build-command` / `--start-command`), Lizard genera un Dockerfile a partir de esos comandos. lizardpack no se invoca.
-3. **Dockerfile en el código fuente**: en caso contrario se usa un `Dockerfile` en la raíz del directorio de compilación (consulta la excepción de GitHub más abajo).
-4. **Autodetección de lizardpack**: en caso contrario, la plataforma ejecuta **lizardpack**, su generador de buildpacks/Dockerfile.
+## ¿Qué detecta lizardpack? [#what-does-lizardpack-detect]
 
-<span id="lizardpack-auto-detect" />
+`lizardpack` comprueba en este orden y toma la primera coincidencia, así que un repositorio con `go.mod` y `package.json` se compila como Go.
 
-### Autodetección de lizardpack
+| Stack | Se detecta por | Se inicia con | Puerto |
+|---|---|---|---|
+| Hugo | La configuración de Hugo y `content/` | nginx | 80 |
+| Go | `go.mod` o archivos `.go` | El binario de `./cmd` o de la raíz | 8080 |
+| Node.js | `package.json` sin `deno.json` ni `deno.jsonc` | El script `start`, luego `main`, luego `server.js`, `index.js`, `app.js`, `main.js` o `dist/index.js` | 3000 |
+| Python | `requirements.txt`, `pyproject.toml`, `Pipfile` o archivos `.py` | La línea `web:` de `Procfile`, luego Django, luego `app.py`, `main.py` o `server.py` | 8000 |
+| Rust | `Cargo.toml` | Consulta la [guía de Rust](/framework-guides/rust) | 8080 |
+| Ruby | `Gemfile` | La línea `web:` de `Procfile`, luego Rails o Puma si hay un `config.ru`, luego `app.rb` o `main.rb` | 3000 |
+| PHP | `composer.json` o archivos `.php` | Apache | 80 |
+| Java | `pom.xml`, `build.gradle`, `build.gradle.kts`, `mvnw` o `gradlew` | El `.jar` compilado | 8080 |
+| Archivos estáticos | `index.html` | nginx | 80 |
 
-lizardpack inspecciona tu repositorio y construye una imagen optimizada de múltiples etapas. Lizard comprueba los stacks compatibles en este orden:
+- **Frameworks de Node.js:** Lizard reconoce Next.js, Nuxt, Remix, Astro, SvelteKit, Docusaurus, VitePress, Vite y Create React App. Una compilación estática se sirve con nginx.
+- **Gestores de paquetes de Node.js:** npm y Yarn 1 funcionan como están. Para pnpm con un script `build`, define un comando de compilación y uno de inicio. Para Bun con un script `build`, o Yarn 2 y posteriores, agrega un [Dockerfile](/deploy/dockerfile).
+- **Paquetes de Python:** Lizard instala desde `requirements.txt`, uv, Poetry o Pipenv. Un proyecto que solo tiene un `pyproject.toml` simple necesita un `requirements.txt` o un `uv.lock`.
+- **Java:** agrega al repositorio el wrapper de Maven o Gradle (`mvnw` o `gradlew`).
 
-**Hugo → Go → Node → Python → Rust → Ruby → PHP → Java → static**
+Las [guías de frameworks](/deploy#frameworks) tienen los ajustes de cada stack. Si ninguna te sirve, escribe un [Dockerfile](/deploy/dockerfile).
 
-Consulta las [Guías de frameworks](/framework-guides) para ver scripts de producción, adaptadores, rutas de salida y puertos: [Hugo](/framework-guides/hugo), [Go](/framework-guides/go), Node ([Node.js](/framework-guides/nodejs), [Next.js](/framework-guides/nextjs), [Nuxt](/framework-guides/nuxt), [SvelteKit](/framework-guides/sveltekit), [Astro](/framework-guides/astro), [React](/framework-guides/react), [Vue](/framework-guides/vue), [Docusaurus](/framework-guides/docusaurus), [VitePress](/framework-guides/vitepress)), Python ([Django](/framework-guides/django), [FastAPI](/framework-guides/fastapi), [Streamlit](/framework-guides/streamlit)) y Ruby ([Rails](/framework-guides/rails)). La detección usa archivos del proyecto y dependencias; un repositorio que coincida con varios proveedores sigue este orden. Para fijar una versión de Node.js o Python, consulta [versiones del runtime](/deploy/runtime-versions).
+## ¿Qué versión del lenguaje recibo? [#runtime-versions]
 
-En esta ruta:
+Lizard lee la versión de tu proyecto. Para cambiarla, edita el archivo y despliega otra vez.
 
-- El código fuente subido (`lizard up`) siempre usa un `Dockerfile` en la raíz tal como está escrito.
-- El código fuente de GitHub usa un `Dockerfile` en la raíz tal como está escrito, a menos que parezca incompleto: tiene un `COPY` de `build`, `dist`, `out`, `.next` o `public` escrito sin barra final (`COPY dist /usr/share/nginx/html`) y ninguna línea `RUN` que empiece por `npm`, `yarn`, `pnpm`, `bun`, `pip`, `pip3`, `bundle`, `cargo`, `go build`, `mvn` o `gradle`. En ese caso lizardpack genera un reemplazo.
-- Sin Dockerfile, lizardpack genera uno por ti.
-- El **comando de inicio** se detecta automáticamente: una línea `Procfile` `web:` (Python/Ruby) o `package.json` `scripts.start` (Node) se lee automáticamente. Para ver la línea exacta que necesitan Django, Flask y FastAPI, consulta [hosting de aplicaciones Python](https://lizard.build/es/blog/python-app-hosting).
-- El **puerto** se infiere a partir de `EXPOSE`, los valores predeterminados del framework o una variable de entorno `PORT` explícita.
+| Lenguaje | Archivos, gana la primera coincidencia | Sin archivo |
+|---|---|---|
+| Node.js | `.nvmrc`, `.node-version`, `.tool-versions`, `engines.node` en `package.json` | 22 |
+| Python | `.python-version`, `.tool-versions`, `requires-python` en `pyproject.toml` | 3.13 |
+| Go | la línea `go` en `go.mod` | 1.24 |
+| Ruby | `.ruby-version`, la línea `ruby` en `Gemfile` | 3.4 |
 
-> **Ojo:** En código fuente de GitHub, un Dockerfile que copia salida ya compilada (`COPY dist /dest`) y no tiene un paso `RUN` de gestor de paquetes se considera incompleto y lizardpack lo regenera. Añade un paso de compilación real o configura `dockerfilePath` para forzar el uso literal. Consulta [Los cambios del Dockerfile no se aplican](/deploy/troubleshooting/incomplete-dockerfile).
-
-<span id="what-triggers-a-rebuild" />
-
-## Qué activa una reconstrucción
-
-| Acción | ¿Reconstruye? |
-|--------|-----------|
-| `git push` en la rama seguida | ✅ mediante webhook de GitHub |
-| `lizard redeploy` / `lizard up` | ✅ explícito |
-| Cambiar variables `VITE_*` o `NEXT_PUBLIC_*` | ✅ reconstruye un servicio en ejecución; consulta [variables de tiempo de compilación](#build-time-variables) para saber cuándo los valores llegan a la compilación |
-| `service set` de campos de compilación (`repoUrl`, `branch`, `sourceType`, `buildCommand`, `dockerfilePath`, `rootDirectory`) | ✅ reconstruye automáticamente un servicio en ejecución; en caso contrario, ejecuta `lizard redeploy` |
-| `service set` de campos solo de runtime (`startCommand`, `preDeployCommand`, `containerPort`, `watchPatterns`) | ❌ ejecuta `lizard redeploy` para aplicar |
-| Cualquier otro cambio de variable de entorno / secreto | ❌ se aplica con un reinicio rápido (sin reconstrucción) |
-
-> **No compiles dos veces.** Después de un `service set` que cambia un campo de compilación en un servicio en ejecución, la reconstrucción se activa automáticamente: no encadenes un `lizard redeploy` después: cancela esa compilación y la empieza de nuevo ([por qué](/deploy/troubleshooting/double-build)). Un servicio que se ha bloqueado o que nunca se ha desplegado no se reconstruye por sí solo; ejecuta `lizard redeploy`.
-
-<span id="build-time-variables" />
-
-## Variables de tiempo de compilación
-
-Lizard escribe las variables `VITE_*` y `NEXT_PUBLIC_*` en el Dockerfile como líneas `ENV` en dos casos:
-
-- Servicios de GitHub sin `dockerfilePath`: las recibe el Dockerfile de lizardpack o el `Dockerfile` raíz del repositorio.
-- Servicios con `buildCommand` o `startCommand` cuyo Dockerfile sintetizado es una compilación de Node.
-
-Los servicios desplegados con `lizard up` y sin comando de compilación ni de inicio no reciben variables de Lizard en tiempo de compilación. Ningún servicio recibe argumentos de compilación aparte de `COMMIT_SHA`, así que un `ARG` en tu Dockerfile queda vacío. Para valores públicos con `lizard up`, súbelos en `.env.production` (comprueba que `.gitignore` no lo excluya), escríbelos en tu Dockerfile o, para una aplicación de servidor Node, configura tanto `buildCommand` como `startCommand`.
-
-<span id="watching-a-build" />
-
-## Ver una compilación
-
-Los registros de compilación se transmiten durante `lizard up`. Para cualquier servicio:
+PHP es 8.4 y Java es 21.
 
 ```bash
-lizard logs --build            # the most recent build's logs
-lizard events                  # deploy history + replica status
+echo 24 > .nvmrc              # Node.js 24
+echo 3.12 > .python-version   # Python 3.12
 ```
 
-Si una compilación falla, lee `lizard logs --build`, corrige la causa (en tu repositorio o ajustando `buildCommand` / `startCommand` mediante `lizard service set`) y luego ejecuta `lizard redeploy`.
+Escribe un número simple. Lizard usa la versión mayor para Node.js, y la mayor y la menor para los demás, con el último parche. Estas formas hacen que la compilación falle, porque ninguna imagen tiene ese nombre:
 
-<span id="runtime-notes" />
+- `lts/iron` en `.nvmrc`
+- `ruby-3.4.1` en `.ruby-version`: escribe `3.4.1`
+- un rango con límite superior, como `requires-python = ">=3.11,<3.14"`, o `>=18 <23` en `engines.node`: agrega un archivo `.python-version` o `.nvmrc`, que tiene prioridad
 
-## Notas de runtime
+Los archivos de versión no se aplican a tu propio Dockerfile, donde decide `FROM`, ni a una compilación a partir de comandos.
 
-- **Sin Docker `HEALTHCHECK`.** El runtime no ejecuta el ciclo de healthcheck de Docker, por lo que las directivas `HEALTHCHECK` se ignoran. Lizard ejecuta en su lugar una sonda TCP contra tu puerto (omitida en [modo worker](/deploy/workers)).
-- **No escribas un Dockerfile sin necesidad.** lizardpack detecta automáticamente la mayoría de los stacks: prueba primero con un despliegue y añade un Dockerfile (o configura `dockerfilePath`) solo si la compilación automática no se ajusta a tu caso.
+## Comandos de compilación, de inicio y previo al despliegue [#build-start-and-pre-deploy-commands]
 
-<span id="build-configuration-reference" />
+```bash
+lizard service set web \
+  --set buildCommand="pnpm run build" \
+  --set startCommand="pnpm start"
+```
 
-## Referencia de configuración de compilación
+Con cualquiera de los dos primeros, Lizard escribe el Dockerfile a partir de los comandos. La primera palabra elige la imagen:
 
-| Campo | Descripción |
-|-------|-------------|
-| `buildCommand` | Comando para compilar tu aplicación → selecciona la ruta de **Dockerfile sintetizado** a menos que `dockerfilePath` esté configurado |
-| `startCommand` | Comando para iniciar tu aplicación en runtime; reemplaza el `ENTRYPOINT` y el `CMD` de la imagen |
-| `preDeployCommand` | Se ejecuta al inicio de cada contenedor (cada réplica, cada reinicio), antes de `startCommand`; solo se ejecuta cuando `startCommand` está configurado. Haz que sea seguro ejecutarlo muchas veces y al mismo tiempo |
-| `dockerfilePath` | Ruta a un Dockerfile del repositorio para usar **literalmente**; prevalece sobre `buildCommand` / `startCommand` en la compilación de la imagen |
-| `rootDirectory` | Subdirectorio desde el que compilar (monorepos) |
-| `watchPatterns` | Solo redesplegar cuando cambien rutas coincidentes |
-| `containerPort` | Puerto TCP en el que escucha tu aplicación (predeterminado `3000`; `0` = [worker](/deploy/workers)) |
+| Primera palabra del comando | Imagen | Instala |
+|---|---|---|
+| `go` | Go 1.24 | Módulos de Go |
+| `python`, `python3`, `uv`, `gunicorn`, `uvicorn` | Python 3.13 | `requirements.txt` o `pyproject.toml` |
+| cualquier otra | Node.js 22 con pnpm 9 | Según el archivo de bloqueo: pnpm, Yarn o npm |
 
-Configura cualquiera de estos con `lizard service set <svc> --set <field>=<value>`. Vacía un campo con un valor vacío, como `--set buildCommand=`. Consulta [`lizard service`](/cli/service).
+La imagen de Python tiene `pip`, pero no `uv`.
+
+| Ajuste | Qué hace |
+|---|---|
+| `buildCommand` | Compila la app. |
+| `startCommand` | Inicia la app. Reemplaza el comando de inicio de la imagen, también con tu Dockerfile. |
+| `preDeployCommand` | Se ejecuta antes de `startCommand` cada vez que se inicia un contenedor, en todas las réplicas. Necesita un `startCommand`. Haz que se pueda ejecutar dos veces al mismo tiempo sin problemas, por ejemplo una migración que toma un bloqueo. |
+| `rootDirectory` | Carpeta desde la que se compila, para [monorepos](/deploy/github#monorepos). |
+
+Borra un ajuste con un valor vacío: `--set buildCommand=`.
+
+## Variables de compilación [#build-time-variables]
+
+Las variables que empiezan con `VITE_` o `NEXT_PUBLIC_` terminan en el código del navegador, así que deben existir durante la compilación. Si `dockerfilePath` no está definido, Lizard las pasa a la compilación en dos casos:
+
+- el servicio se despliega desde GitHub y no tiene comando de compilación ni de inicio
+- el servicio tiene un comando de compilación o de inicio y se compila con Node.js
+
+Para `lizard up` sin comandos, pon estos valores en `.env.production` y haz commit del archivo: son públicos de todos modos. Ninguna otra variable del servicio llega a la compilación.
+
+## ¿Qué inicia una compilación? [#what-starts-a-build]
+
+| Haces esto | Qué pasa |
+|---|---|
+| [Push a la rama](/deploy/github), `lizard up`, `lizard redeploy` | Compilación y despliegue. Un push no compila nada si el despliegue automático está desactivado, la app está en pausa o ningún archivo cambiado está en `rootDirectory` o `watchPatterns` |
+| Cambias el repositorio, la rama, `rootDirectory`, `dockerfilePath`, `buildCommand` o una variable `VITE_` o `NEXT_PUBLIC_` | Un servicio en marcha se compila de inmediato. Si no está en marcha, o si defines CPU o memoria en el mismo comando, ejecuta `lizard redeploy` |
+| Cambias `startCommand`, `preDeployCommand` o el puerto | Se guarda para el próximo despliegue. Ejecuta `lizard redeploy` |
+| Cambias la CPU, la memoria o cualquier otra variable | La app se reinicia con los valores nuevos, sin compilación |
+
+Un despliegue nuevo cancela una compilación que sigue en curso.
+
+## De la compilación a la publicación [#deployment-states]
+
+1. Lizard compila la imagen. Si la compilación falla, la versión en marcha queda como está.
+2. La versión nueva se inicia. En una app con un puerto y sin volumen, la versión anterior sigue sirviendo. Un [worker](/deploy/workers) o una app con un [volumen](/deploy/volumes) se detiene primero, así que no está disponible durante un momento.
+3. Lizard se conecta al puerto cada dos segundos. Cuando la app acepta una conexión, el tráfico pasa a ella.
+4. Si la app no está lista en 30 segundos, el despliegue falla. Una app con un volumen tiene 60 segundos, y un worker, 150. Una app que conservó su versión anterior sigue sirviéndola.
+
+Una conexión aceptada no demuestra que tu app responda bien, así que abre la URL después de un despliegue.
+
+| Estado | Significado |
+|---|---|
+| `pending` | La compilación espera para empezar. |
+| `building` | Lizard compila la imagen. |
+| `deploying` | La imagen está lista y la versión nueva se inicia. |
+| `done` | La versión nueva está publicada. |
+| `failed` | La compilación o el inicio falló. |
+| `cancelled` | Un despliegue más nuevo reemplazó a este. |
+
+Consulta el historial con [`lizard events`](/observability#events).
+
+## Vuelve a una versión anterior [#go-back-to-an-older-version]
+
+Revierte el commit y haz push, o compila un commit anterior de un servicio de GitHub con la API REST:
+
+```bash tab=rest
+SERVICE_ID=...   # the id that `lizard service show web` prints
+COMMIT_SHA=...   # the full commit ID
+curl -X POST https://lizard.build/api/apps/$SERVICE_ID/redeploy \
+  -H "Authorization: Bearer $LIZARD_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d "{\"commitSha\": \"$COMMIT_SHA\"}"
+```
+
+Si tu servicio no tiene Dockerfile ni comandos, Lizard sigue detectando el stack a partir del commit más nuevo de la rama. El siguiente push compila otra vez el commit más nuevo. Para una app subida, ejecuta `lizard up` desde el código anterior.
+
+## Caché y límites de compilación [#build-cache-and-limits]
+
+- Una compilación usa CPU y memoria, que se cobran con las [mismas tarifas que una app en marcha](/platform/billing#resource-rates).
+- Lizard conserva las descargas de paquetes y las capas de la imagen entre las compilaciones de una app, y elimina una caché que nadie usó durante 7 días. Pagas por el espacio que ocupa. Puedes [acortar ese plazo o borrar la caché](/ci/cache#clear).
+- Una compilación se detiene a los 30 minutos.
+- El log de compilación conserva los primeros 2 MB.
+
+## Consulta también [#related]
+
+- [Desplegar desde un Dockerfile](/deploy/dockerfile): puertos, argumentos de compilación e imágenes públicas.
+- [Desplegar desde GitHub](/deploy/github): ramas, monorepos y rutas.
+- [Variables](/variables): qué recibe la app cuando se inicia.
+- [Arreglar un despliegue fallido](/deploy/troubleshooting): busca tu mensaje de error.

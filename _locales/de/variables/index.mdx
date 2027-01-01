@@ -1,125 +1,123 @@
 ---
-description: "Legen Sie Secrets auf Service- oder Projektebene fest, verstehen Sie die Merge-Priorität und sehen Sie, welche Werte einen Build versus den laufenden Container erreichen."
+title: "Umgebungsvariablen und Secrets"
+description: "Umgebungsvariablen und Secrets für Apps auf Lizard setzen, im Projekt teilen, Dienste per Referenz mit ihrer Datenbank verbinden und leere Werte beheben."
 ---
 
-<span id="variables--secrets" />
+# Variablen
 
-# Variablen & Secrets
-
-Lizard speichert Konfiguration als **Secrets**. Sie gibt es in zwei Bereichen — **Service** (der Standard) und **Projekt** (`--global`) — und sie werden in einer festgelegten Prioritätsreihenfolge in die Umgebung Ihrer App zusammengeführt. Es gibt keinen globalen Bereich auf Workspace-Ebene.
-
-<span id="setting-variables" />
-
-## Variablen setzen
-
-`lizard secrets set` ist variadisch — Sie können eine oder mehrere auf einmal setzen. Standardmäßig schreibt es in den **verknüpften Service**:
+Ihre App liest ihre Einstellungen aus Umgebungsvariablen. Setzen Sie sie auf Lizard, und die App bekommt sie bei jedem Start. Secrets und einfache Einstellungen funktionieren gleich.
 
 ```bash
-lizard secrets set DATABASE_URL=postgres://… LOG_LEVEL=info
-lizard secrets set API_KEY=sk_live_… --service api
+lizard secrets set STRIPE_KEY=sk_live_... LOG_LEVEL=info --service web
 ```
 
-Fügen Sie `--global` hinzu, um in den Bereich **Projekt** zu schreiben (jeder Service im Projekt sieht ihn):
+Ein laufender Dienst startet mit den neuen Werten neu. `lizard redeploy` brauchen Sie nicht.
+
+## Setzen, auflisten und löschen [#set-list-and-delete]
 
 ```bash
-lizard secrets set NODE_ENV=production --global
+lizard secrets list --service web          # values hidden
+lizard secrets list --show --service web   # with values
+lizard secrets delete LOG_LEVEL --service web
+lizard secrets import --service web < .env
 ```
 
-<span id="listing-deleting-importing" />
+Ohne `--service` verwenden die Befehle den Dienst, der mit dem Ordner verknüpft ist. `import` liest Zeilen der Form `KEY=value`, überspringt Kommentare und entfernt Anführungszeichen um einen Wert.
 
-## Auflisten, löschen, importieren
+Im Dashboard öffnen Sie den Tab **Secrets** des Dienstes. **Neue Variable** fügt eine hinzu, **Roh-Editor** nimmt eine ganze `.env`-Datei auf.
+
+![Tab „Secrets“ des Dienstes web: acht Variablen, DATABASE_URL zeigt eine Referenz auf postgres; „Roh-Editor“ und „Neue Variable“](/images/service-variables.webp)
+
+## Wert mit allen Diensten teilen [#share-a-value-with-every-service]
 
 ```bash
-lizard secrets list                       # current scope
-lizard secrets list --show                # reveal values
-lizard secrets delete OLD_KEY ANOTHER_KEY # variadic; add -y in scripts
-cat .env | lizard secrets import          # KEY=value lines from stdin
+lizard secrets set LOG_LEVEL=info --global
 ```
 
-`secrets import` liest einfache `KEY=value`-Zeilen und behält Anführungszeichen als Teil des Werts bei. `secrets delete` fragt nach einer Bestätigung; übergeben Sie `-y`, wenn der Befehl außerhalb eines Terminals läuft.
+Jeder Dienst im Projekt bekommt den Wert. Hat ein Dienst einen eigenen Wert für denselben Namen, gilt dieser. Verwenden Sie `--global` nur für Werte, die jeder Dienst sehen darf, und geben Sie ein Secret nur dem Dienst, der es braucht.
 
-Im [Befehlsreferenz für `lizard secrets`](/cli/secrets) finden Sie alle Flags.
+## Referenzen: Wert aus einem anderen Dienst verwenden [#references]
 
-<span id="scoping" />
-
-## Geltungsbereich
-
-| Gültigkeitsbereich | Befehl | Gespeichert als | Sichtbar für |
-|-------|---------|-----------|------------|
-| **Service** (default) | `lizard secrets set K=v --service <svc>` | `secrets.services[<svc>]` | nur dieser Service |
-| **Projekt** (global) | `lizard secrets set K=v --global` | `secrets.shared` | jeder Service im Projekt |
-
-**Verwenden Sie standardmäßig den Service-Bereich.** Ein kompromittierter Service kann seine eigene Umgebung lesen — ein breiterer Bereich bedeutet, dass ohne Grund mehr Anmeldedaten offengelegt werden. Reservieren Sie `--global` für nicht geheime, nachweislich öffentliche Werte wie `LOG_LEVEL`, `NODE_ENV`, Feature-Flags oder ein Frontend-`SENTRY_DSN`. Wenn Sie unsicher sind, ob ein Wert ein Secret ist, behandeln Sie ihn als solches und begrenzen Sie ihn auf den Service.
-
-Jeder Service erhält bereits eine `DATABASE_URL` und eine `REDIS_URL` aus den Postgres- und Redis-Add-ons des Projekts (laufend oder pausiert), mit der niedrigsten Priorität. Gibt es mehrere Add-ons desselben Typs, ist nicht festgelegt, welches Sie bekommen. Um ein bestimmtes Add-on auszuwählen oder dessen private URL zu verwenden, binden Sie sie statt mit `--global` pro Consumer mit einer [Referenz](/variables/references):
+Schreiben Sie `${{name.KEY}}`, um eine Variable aus einer Datenbank oder einem anderen Dienst im selben Projekt zu übernehmen:
 
 ```bash
-lizard secrets set DATABASE_URL='${{postgres.DATABASE_PRIVATE_URL}}' --service api
-lizard secrets set DATABASE_URL='${{postgres.DATABASE_PRIVATE_URL}}' --service worker
+lizard secrets set DATABASE_URL='${{postgres.DATABASE_PRIVATE_URL}}' \
+  --service web
 ```
 
-Wenn sich die Werte des Add-ons ändern, übernimmt jeder Consumer den neuen Wert beim nächsten Deployment oder bei der nächsten Variablenänderung.
+> Setzen Sie den Wert in einfache Anführungszeichen. In doppelten ändert ihn Ihre Shell, bevor Lizard ihn sieht.
 
-<span id="precedence" />
+| Referenz | Sie bekommen |
+|---|---|
+| `${{postgres.DATABASE_PRIVATE_URL}}` | Die Verbindungszeichenfolge der Datenbank mit dem Namen `postgres` |
+| `${{redis.REDIS_PRIVATE_URL}}` | Dasselbe für `redis` |
+| `${{s3.S3_ENDPOINT}}` | Einen Wert des Bucket-Dienstes mit dem Namen `s3` |
+| `${{api.LIZARD_PRIVATE_DOMAIN}}` | Die private Adresse des Dienstes `api` |
+| `${{api.LIZARD_PUBLIC_DOMAIN}}` | Seine öffentliche Domain |
+| `${{LOG_LEVEL}}` | Eine andere Variable desselben Dienstes |
 
-## Priorität
+Eine Referenz kann auch in einem längeren Wert stehen: `http://${{api.LIZARD_PRIVATE_DOMAIN}}:8080`. Es gilt der Name, den Sie im Dashboard und in `lizard ps` sehen. Groß- und Kleinschreibung spielt keine Rolle. `lizard secrets list --ref --service web` listet die Referenzen auf, die Lizard für jeden Dienst und jede Datenbank anlegt, ohne die Variablen, die Sie selbst setzen.
 
-Wenn derselbe Schlüssel an mehreren Stellen definiert ist, gilt: **Der letzte Schreibvorgang gewinnt**:
+Ändert sich ein referenzierter Wert, stellen Sie den Dienst, der ihn verwendet, neu bereit.
 
-```
-addon-issued env  <  project secrets  <  project env  <  app env  <  app secrets  <  platform vars
-```
+## Der Wert ist leer oder alt [#reference-not-applied]
 
-Also **überschreiben App-Secrets Projekt-Secrets**, und **Plattformvariablen** (`PORT`, `LIZARD_SERVICE_NAME`, `LIZARD_PROJECT_ID`, `LIZARD_PUBLIC_DOMAIN`, `LIZARD_PRIVATE_DOMAIN`) werden zuletzt angewendet und können nicht überschrieben werden. `PORT` wird nur gesetzt, wenn der Service einen HTTP-Port hat. Eine Variable `PORT`, die Sie setzen, ändert das Routing nur bei einem Service, dessen Port nie gesetzt wurde. Ein Service, den `lizard up` angelegt hat oder dessen Port mit `--port`, `lizard port`, `containerPort` oder im Dashboard gesetzt wurde, behält diesen Port, und Lizard überschreibt Ihr `PORT` damit. Um den Port zu ändern, führen Sie `lizard port <n>` aus und deployen neu. Siehe [An welchen Port Lizard weiterleitet](/deploy/dockerfile#which-port-lizard-routes-to).
-
-<span id="build-time-vs-runtime" />
-
-## Build-Zeit vs. Laufzeit
-
-Die meisten Variablenänderungen werden **ohne Rebuild** angewendet — der Service wird neu gestartet, um sie zu übernehmen, was ein paar Sekunden dauert. Ausnahmen sind Build-Zeit-Werte, die in das Image eingebettet werden:
-
-- Das Ändern eines `VITE_*`- oder `NEXT_PUBLIC_*`-Werts mit `lizard secrets set` oder in den Einstellungen eines Service startet sofort einen Rebuild der betroffenen laufenden Services (bei `--global` aller laufenden Services). Eine Änderung auf der Secrets-Seite des Projekts im Dashboard startet sie nur neu; führen Sie danach `lizard redeploy` aus.
-- Lizard bettet diese Werte als `ENV`-Zeilen ein, und zwar für GitHub-Services (das von lizardpack generierte Dockerfile oder das Dockerfile im Stammverzeichnis des Repos) sowie für Node-Services, die mit `buildCommand` / `startCommand` gebaut werden. Ein Service mit eigenem `dockerfilePath` oder einer, der ohne diese Befehle mit `lizard up` hochgeladen wurde, erhält zur Build-Zeit keine Lizard-Variablen; kein Service erhält Build-Args außer `COMMIT_SHA`. Für öffentliche Werte in diesen Fällen committen Sie sie in `.env.production` oder schreiben sie als `ENV`-Zeilen in Ihr Dockerfile. Für eine Node-App, die ohne eigenes Dockerfile hochgeladen wurde, funktioniert auch ein Build-Befehl.
-
-Siehe [Build-Pipeline → Rebuild-Trigger](/concepts/build-pipeline#what-triggers-a-rebuild).
-
-<span id="verifying" />
-
-## Überprüfen
-
-Der Shell-Zugriff auf Services (`lizard ssh`) ist deaktiviert, prüfen Sie die Werte daher auf andere Weise:
+Eine Referenz auf einen Dienst oder Schlüssel, den es nicht gibt, wird zu einem leeren String. Eine zirkuläre Referenz bricht das Deployment ab. Den Grund nennt das Build-Log:
 
 ```bash
-lizard logs --build --service api          # warns about every empty ${{…}} reference
-lizard secrets list --service api --show   # stored values
-lizard secrets list --service api --ref    # addon keys and each service's LIZARD_* / PORT keys
+lizard logs --build --service web
 ```
 
-`--ref` listet nicht die eigenen Variablen und Secrets eines anderen Service. Referenzen darauf funktionieren; prüfen Sie die Schlüssel mit `lizard secrets list --service <target>`.
+| Was Sie sehen | Was Sie tun |
+|---|---|
+| `no service or addon named "db" in this project` | Verwenden Sie den genauen Namen aus `lizard ps`. Passen Sie die Referenz an, wenn Sie einen Dienst oder eine Datenbank umbenennen. |
+| `"postgres" is not running yet` | Warten Sie, bis die Datenbank läuft, und führen Sie dann `lizard redeploy --service web` aus. Ein Deployment wartet von selbst bis zu zwei Minuten. |
+| `"api" has no variable named KEY` | `lizard secrets list --service api` gibt die Namen aus, die Sie gesetzt haben. Mit `--ref` sehen Sie die von Lizard angelegten. |
+| `circular variable reference` | Zwei Variablen verweisen aufeinander. Geben Sie einer davon einen festen Wert. |
+| Die App zeigt den alten Wert | Führen Sie `lizard redeploy --service web` aus. |
+| Die App zeigt `${{…}}` als Text | Referenzen funktionieren nur in Variablen, die auf Lizard gesetzt sind, nicht in der `.env`-Datei der App. Der Schlüssel darf nur Buchstaben, Ziffern und Unterstriche enthalten. |
+| `undefined` im Browsercode | `VITE_*` und `NEXT_PUBLIC_*` müssen beim Build vorhanden sein. Siehe [Variablen beim Build](/concepts/build-pipeline#build-time-variables). |
 
-Wenn ein erwarteter Wert nicht vorhanden ist, siehe [Fehlerbehebung → ein Secret oder eine Referenz wird nicht angezeigt](/variables/troubleshooting/reference-not-applied).
+## Welche Variablen fügt Lizard hinzu? [#which-variables-does-lizard-add]
 
-<span id="local-development" />
+| Variable | Wert |
+|---|---|
+| `PORT` | Der Port, auf dem Ihre App lauschen muss. Ein eigener Wert für `PORT` zählt nur, wenn am Dienst [kein Port gesetzt](/deploy/dockerfile#which-port-does-lizard-use) ist. Worker bekommen die Variable nicht. |
+| `LIZARD_PUBLIC_DOMAIN` | Die öffentlichen Domains, durch Kommas getrennt. Nicht gesetzt, bis die App eine hat: Führen Sie [`lizard domain`](/cli/domain) vor dem ersten Deployment aus, wenn die App den Wert beim Start braucht |
+| `LIZARD_PRIVATE_DOMAIN` | Die Adresse im [privaten Netzwerk](/networking#private-network) |
+| `LIZARD_PROJECT_ID` | Die ID des Projekts |
+| `LIZARD_SERVICE_NAME` | Der interne Name des Dienstes, zum Beispiel `app-3kq9x0v2mwze` |
+| `DATABASE_URL`, `REDIS_URL` | Die öffentliche Verbindungszeichenfolge, wenn das Projekt ein Postgres oder Redis hat |
 
-## Lokale Entwicklung
+`DATABASE_URL` und `REDIS_URL` gehen an jeden Dienst im Projekt. Wenn Sie zwei Postgres-Datenbanken haben, setzen Sie an jedem Dienst eine Referenz. Dann wissen Sie, welche er bekommt.
 
-Führen Sie einen Befehl **lokal** aus, wobei die Projekt- und Service-Secrets des Service eingefügt werden:
+Ist ein Name an mehreren Stellen gesetzt, gilt diese Reihenfolge, von der stärksten zur schwächsten: Variablen, die Lizard hinzufügt (`PORT` und `LIZARD_*`), der Dienst, das Projekt und zuletzt `DATABASE_URL` oder `REDIS_URL` der Datenbank selbst.
+
+## Variablen auf Ihrem Computer verwenden [#use-the-variables-on-your-computer]
 
 ```bash
-lizard run --service api -- node scripts/seed.js
+lizard run --service web -- npm run dev
 ```
 
-Die Werte kommen so an, wie sie gespeichert sind: `${{…}}`-Referenzen bleiben wörtlicher Text, und Plattformvariablen (`PORT`, `LIZARD_*`) werden nicht eingefügt. Für ein Skript, das die Datenbank benötigt, führen Sie es mit den echten Verbindungswerten des Add-ons aus:
+Das führt einen Befehl mit den Variablen des Dienstes und des Projekts aus, außer denen, die Sie mit `lizard add -v` gesetzt haben. Referenzen wie `${{postgres.DATABASE_URL}}` bleiben als Text stehen. Für eine Datenbank führen Sie den Befehl mit den Variablen der Datenbank aus:
 
 ```bash
-lizard run --service postgres -- node scripts/seed.js
+lizard run --service postgres -- sh -c 'psql "$DATABASE_URL"'
 ```
 
-Siehe [was `lizard run` einfügt](/cli/run#what-run-injects).
+## Wenn etwas nicht klappt [#if-something-goes-wrong]
 
-<span id="see-also" />
+| Was Sie sehen | Was Sie tun |
+|---|---|
+| `No service linked` | Fügen Sie `--service <name>` hinzu, oder `--global` für das ganze Projekt. |
+| `Secret(s) not found` | Der Name ist dort nicht gesetzt. Prüfen Sie, ob er am Projekt gesetzt ist: `lizard secrets list --global`. |
+| `Use -y to confirm in non-interactive mode` | Fügen Sie in einem Skript `-y` zu `delete` hinzu. |
+| `Expected KEY=value, got line …` | Korrigieren Sie diese Zeile in der Datei, die Sie importieren. |
+| Ein Wert, den Sie mit `lizard add -v` gesetzt haben, fehlt in der Liste | Er ist am Dienst gesetzt, und die App bekommt ihn. Um ihn zu ändern, setzen Sie denselben Namen mit `lizard secrets set`. |
 
-## Siehe auch
+## Siehe auch [#related]
 
-- [Service-übergreifende Referenzen](/variables/references) — lesen Sie die Werte eines Service aus einem anderen, ohne Anmeldedaten per Copy-paste zu duplizieren.
-- [`lizard secrets`](/cli/secrets) — die vollständige Befehlsreferenz.
+- [`lizard secrets`](/cli/secrets): alle Optionen.
+- [Managed Postgres](/addons/postgres): die Variablen einer Datenbank.
+- [Domains und Netzwerk](/networking): private Adressen.
+- [So funktionieren Builds](/concepts/build-pipeline): was der Build lesen kann.

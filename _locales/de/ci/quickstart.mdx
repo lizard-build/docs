@@ -1,0 +1,167 @@
+---
+title: "GitHub-Actions-Workflow auf Lizard-Runner umstellen"
+description: "GitHub mit Lizard verbinden, runs-on in einem Workflow ändern, pushen und den Job verfolgen. Dann die anderen Jobs per Pull Request aus Dashboard oder CLI umstellen."
+---
+
+# Den ersten Workflow umstellen
+
+Führen Sie einen Job auf einem Lizard-Runner aus, prüfen Sie das Ergebnis, und stellen Sie dann den Rest um. Sie brauchen ein Lizard-Konto mit Pro oder der 7-tägigen Testphase und ein Repository in einer GitHub-Organisation, deren Inhaber Sie sind.
+
+Liegt das Repository in Ihrem eigenen GitHub-Konto? Dann erledigen Sie Schritt 1 unter [Persönliche Repositorys](/ci/personal-repositories), und machen Sie hier mit Schritt 2 weiter.
+
+## 1. GitHub verbinden [#1-connect-github]
+
+Öffnen Sie **GitHub Actions** im [Dashboard](/dashboard), und wählen Sie **Migration wizard**. In seinem ersten Schritt:
+
+1. Wenn er nach Ihrem GitHub-Konto fragt, wählen Sie **Connect** und melden sich bei GitHub an.
+2. Wählen Sie unter **Organization** den Eintrag **Another organization**, dann **Authorize**. Das öffnet die Lizard GitHub App auf GitHub.
+3. Wählen Sie auf GitHub die Organisation und die Repositorys, und installieren Sie die App. Wenn Sie kein Inhaber der Organisation sind, sendet GitHub Ihre Anfrage an die Inhaber.
+
+Ist die App schon da, zum Beispiel weil Sie von GitHub bereitstellen, wählen Sie die Organisation im Menü und dann **Connect**.
+
+Die Organisation ist jetzt mit Ihrem Lizard-Konto verbunden, das für ihre Runner-Jobs zahlt. Eine Organisation kann immer nur mit einem Lizard-Konto verbunden sein.
+
+Im Terminal führen Sie die [Lizard CLI](/install) in Ihrem Repository aus. Sie gibt einen nächsten Schritt mit einem Link aus. Erledigen Sie ihn, und führen Sie den Befehl erneut aus:
+
+```bash
+lizard login
+lizard gha
+```
+
+Wenn die App installiert, aber nicht verbunden ist, verbinden Sie sie:
+
+```bash
+lizard gha connect
+```
+
+## 2. `runs-on` ändern [#2-change-runs-on]
+
+Wählen Sie einen Linux-Job. Vorher:
+
+```yaml filename=".github/workflows/ci.yml"
+name: CI
+on: push
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - run: npm ci
+      - run: npm test
+```
+
+Nachher:
+
+```yaml filename=".github/workflows/ci.yml"
+name: CI
+on: push
+
+jobs:
+  test:
+    runs-on: lizard-medium-ubuntu-2404
+    steps:
+      - uses: actions/checkout@v6
+      - run: npm ci
+      - run: npm test
+```
+
+`lizard-medium-ubuntu-2404` hat 4 vCPU und 8 GB Arbeitsspeicher. Für eine andere Größe nehmen Sie ein Label aus [Runner-Größen und Preise](/ci/runners).
+
+## 3. Pushen und den Job verfolgen [#3-push-and-watch-the-job]
+
+Pushen Sie die Änderung in einem eigenen Branch. So bleibt Ihr Standard-Branch, wie er ist, bis der Job erfolgreich ist:
+
+```bash
+git switch -c lizard-runners
+git commit -am "Run tests on a Lizard runner"
+git push -u origin lizard-runners
+```
+
+Der Job erscheint auf GitHub unter **Actions**, mit seinem Live-Log, wie bisher. Wenn der Workflow nur bei Pull Requests läuft, öffnen Sie einen.
+
+In Lizard öffnen Sie **GitHub Actions → Run history**. Jede Zeile ist ein Lauf mit Status, Dauer, längster Wartezeit und Anzahl der Jobs. Klappen Sie die Zeile auf, um die Jobs und ihre Runner-Größen zu sehen.
+
+![Run history mit sechs Workflow-Läufen, zwei davon laufen noch](/images/ci-runs.webp)
+
+Im Terminal:
+
+```bash
+lizard gha jobs
+```
+
+Jobs, die bei GitHub schon gewartet haben, bevor Sie die Organisation verbunden haben, starten ebenfalls. Sie müssen sie nicht noch einmal ausführen.
+
+## 4. Die anderen Jobs umstellen [#4-move-the-other-jobs]
+
+Sie können das Dashboard einen Pull Request öffnen lassen, die Dateien mit der CLI bearbeiten oder die Zeilen selbst ändern.
+
+**Ein Pull Request aus dem Dashboard.** **Migration wizard** hat fünf Schritte:
+
+1. **Repository**: das Repository wählen, das Sie umstellen möchten.
+2. **Runners**: eine Größe für jeden Job oder **Keep on GitHub**. **Use the Lizard cache** ersetzt `actions/cache` durch die Action von Lizard.
+3. **Docker builds**: die Actions von Lizard einsetzen, die die Layer behalten. Jobs, die für mehrere Plattformen bauen, behalten die Actions von Docker.
+4. **Git checkout**: die Action von Lizard einsetzen, die den Git-Verlauf behält.
+5. **Pull request**: die Änderungen prüfen und **Generate pull request** wählen.
+
+![Migration wizard, Schritt Runners: drei Jobs wechseln von ubuntu-latest-Labels zu Lizard-Runnern der Größen Small, Medium und Large](/images/ci-migrate.webp)
+
+Die Actions von Lizard sind hier standardmäßig gewählt. Schalten Sie die ab, die Sie nicht möchten. [Cache](/ci/cache) beschreibt, was jede tut und welche Repositorys einen Cache bekommen.
+
+Lizard öffnet einen Pull Request mit einem Commit. Ihr Standard-Branch bleibt, wie er ist, bis Sie den Pull Request mergen. Workflows, die für den Pull Request laufen, nutzen schon Lizard-Runner. Sie sehen das Ergebnis also vor dem Merge, und Sie zahlen für diese Jobs.
+
+**Die CLI.** Sehen Sie sich zuerst eine Vorschau der Änderung an. Der Befehl bearbeitet Workflow-Dateien auf Ihrer Festplatte und sonst nichts:
+
+```bash
+lizard gha migrate --dry-run
+```
+
+Dann lassen Sie ihn die Änderung schreiben und committen die Dateien wie gewohnt:
+
+```bash
+lizard gha migrate
+git add .github/workflows
+git commit -m "Run GitHub Actions on Lizard runners"
+```
+
+[`lizard gha migrate`](/cli/gha#lizard-gha-migrate) hat Flags für Größen und für Actions mit Cache.
+
+**Ein Coding-Agent.** Der Tab **Agent** im Assistenten enthält einen Prompt zum Kopieren. Der Agent führt `lizard gha` aus und folgt den Schritten, die der Befehl nennt.
+
+## Welche Jobs werden umgestellt? [#which-jobs-move]
+
+Der Assistent und die CLI stellen Linux-x64-Jobs von GitHub, von anderen Anbietern und von Ihren eigenen Servern um.
+
+| `runs-on` des Jobs | Was passiert |
+| --- | --- |
+| `ubuntu-latest`, `ubuntu-24.04`, `ubuntu-22.04`, `ubuntu-20.04` | Wechselt zu Medium |
+| Ein Linux-Label mit einer erkannten CPU-Zahl, wie `linux-8vcpu` | Wird auf eine Runner-Größe aufgerundet, höchstens 16 vCPU |
+| Jedes andere Linux-x64-Label | Wechselt zu Medium |
+| `${{ matrix.os }}` | Nur Linux-x64-Einträge in einer statischen Liste wechseln. Die Matrix bleibt unverändert |
+| macOS, Windows, Arm oder GPU | Bleibt |
+| Ein Job, der nur `./.github/workflows/other.yml` aufruft | Bleibt. Die Jobs in der aufgerufenen Datei wechseln |
+
+Beide ändern nur `runs-on` und die `uses:`-Zeilen, die Sie gewählt haben. Der Rest der Datei bleibt, wie er ist. In der Testphase kann ein Job eine kleinere Größe bekommen, als in der Tabelle steht.
+
+## Zu den Runnern von GitHub zurückkehren [#go-back-to-githubs-runners]
+
+Setzen Sie `runs-on` wieder auf `ubuntu-latest`, und pushen Sie. Wenn Sie Actions von Lizard eingesetzt haben, können Sie sie stehen lassen: Auf jedem anderen Runner funktionieren sie wie die Originale.
+
+Um die ganze Organisation zu trennen, ändern Sie zuerst jedes `runs-on` zurück, und deinstallieren Sie dann die Lizard-App in den GitHub-Einstellungen der Organisation. Das stoppt auch [Deployments von GitHub](/deploy/github) in dieser Organisation.
+
+## Wenn etwas nicht klappt [#if-something-goes-wrong]
+
+| Was Sie sehen | Was Sie tun |
+| --- | --- |
+| **Reconnect** im Assistenten | GitHub akzeptiert Ihre Anmeldung nicht mehr. Klicken Sie darauf, und melden Sie sich erneut an |
+| **Needs approval** neben der Organisation | Ein Inhaber öffnet **Review on GitHub** und akzeptiert die neuen Berechtigungen der App |
+| `You can't connect your-org` | Ein anderes Lizard-Konto hat sie verbunden, oder Sie sind kein Inhaber. Bitten Sie einen Inhaber, sie zu verbinden |
+| Das Repository steht nicht in der Liste | Wählen Sie **Change access on GitHub**, und fügen Sie es der App hinzu |
+| Der Job wartet bei GitHub und steht nicht in **Run history** | Prüfen Sie das Label und die App. Siehe [Hängenden Job beheben](/ci/troubleshooting) |
+
+## Siehe auch [#related]
+
+- [Runner-Größen und Preise](/ci/runners): alle `runs-on`-Labels und was das Image enthält.
+- [Cache](/ci/cache): Docker-Layer und Abhängigkeiten zwischen Jobs behalten.
+- [Limits und Warteschlange](/ci/limits): gleichzeitige Jobs, Dauer eines Jobs und die Testphase.
+- [`lizard gha`](/cli/gha): alle Befehle und Flags.

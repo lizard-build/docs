@@ -1,107 +1,102 @@
 ---
-title: "Einen Service skalieren: Replikate, CPU und Arbeitsspeicher"
-description: "Fügen Sie Replikate hinzu oder erhöhen Sie CPU und Arbeitsspeicher für einen Service, erweitern Sie den Add-on-Speicher oder lassen Sie einen Service im Leerlauf schlafen oder pausieren Sie ihn. Zulässige Bereiche und wie Sie eine Änderung prüfen."
+title: "Apps skalieren: Replikate, CPU, RAM, Schlaf und Regionen"
+description: "Replikate hinzufügen, CPU und Arbeitsspeicher ändern, Apps ohne Besucher schlafen lassen oder pausieren und eine Region auf Lizard wählen. Mit allen Limits."
 ---
 
-<span id="scaling" />
+# Skalierung und Regionen
 
-# Skalierung
-
-Mit `lizard scale` fügen Sie einem Service Replikate hinzu, erhöhen CPU oder Arbeitsspeicher oder erweitern den Add-on-Speicher. Um einen Service auf null zu skalieren, lassen Sie ihn [im Leerlauf schlafen](#sleep-when-idle) oder [pausieren Sie ihn](#pause-a-service).
-
-<span id="scale-a-service" />
-
-## Einen Service skalieren
+Eine App startet mit einem Replikat, bis zu 4 vCPU und 4 GB Arbeitsspeicher. Das ändern Sie mit einem Befehl:
 
 ```bash
-lizard scale --service api --replicas 3
-lizard scale --service api --cpu 2 --memory 2048
+lizard scale --service web --replicas 3
+lizard scale --service web --cpu 2 --memory 2048
 ```
 
-| Flag | Gilt für | Zulässige Werte |
-|------|-----------|----------------|
-| `--replicas <n>` | Apps | `1` bis zum [Limit](/platform/limits#applications) Ihres Plans: `1` in der Testphase, `5` in jedem bezahlten Plan und in Enterprise |
-| `--cpu <cores>` | Apps und Addons | ganze Kerne: `1`, `2`, `3`, `4` |
-| `--memory <mb>` | Apps und Addons | `128`–`8192` MB (in 1-MB-Schritten) |
-| `--storage <mb>` | **nur Addons**, nur vergrößern | `512`, `1024`, `2048`, `4096`, `8192`, `16384` |
+Sie zahlen für CPU und Arbeitsspeicher, die die App nutzt, nicht für ihre Limits. Siehe [Pläne und Abrechnung](/platform/billing).
 
-Sie können Flags in einem einzelnen Befehl kombinieren. Änderungen an Replikaten werden ohne Rebuild ausgerollt. Änderungen an CPU und Arbeitsspeicher starten den Service mit den neuen Limits neu.
+## Limits, die Sie setzen können [#limits-you-can-set]
 
-<span id="horizontal-scaling" />
+| Flag | Werte | Was passiert |
+|---|---|---|
+| `--replicas` | 1 bis 5; 1 in der Testphase | Neue Kopien starten, kein neuer Build |
+| `--cpu` | 1, 2, 3 oder 4 vCPU | Die App startet neu |
+| `--memory` | 128 bis 8192 MB | Die App startet neu |
+| `--storage` | 512, 1024, 2048, 4096, 8192 oder 16384 MB | Nur Datenbanken. Der Speicher kann wachsen, nie schrumpfen |
 
-## Horizontale Skalierung
+In der Testphase kann eine App bis zu 2 vCPU und 4 GB nutzen. Die Zahlen für jeden Plan stehen unter [Limits](/platform/limits). Im Dashboard verwenden Sie **Einstellungen → Ressourcen & Replikas**.
 
-Führen Sie mehrere Replikate einer App hinter dem Load Balancer aus:
+## Mehrere Replikate betreiben [#run-several-replicas]
+
+Lizard verteilt Anfragen auf alle Replikate. Jedes Replikat kann die nächste Anfrage bekommen. Speichern Sie Sessions und Dateien deshalb außerhalb der App: in [Managed Postgres](/addons/postgres), [Managed Redis](/addons/redis) oder [Managed Object Storage](/addons/storage). Datenbanken laufen als eine Kopie und haben kein `--replicas`.
+
+Eine Änderung der Replikate ist kein Deployment und steht deshalb nicht in der Liste der Deployments. `lizard events --service web` zeigt die Replikate, die gerade laufen.
+
+## Schlafen im Leerlauf [#sleep-when-idle]
+
+Eine schlafende App nutzt bis zur nächsten Anfrage weder CPU noch Arbeitsspeicher.
 
 ```bash
-lizard scale --service api --replicas 5
+lizard sleep --on --idle 30 --service web
+lizard sleep --off --service web
 ```
 
-Jedes Replikat ist ein eigener Pod. Stellen Sie sicher, dass Ihre App zustandslos ist (speichern Sie den Zustand in [Managed Postgres](/addons/postgres), [Managed Redis](/addons/redis) oder [Managed Object Storage](/addons/storage)), damit Replikate austauschbar sind.
+`--idle` ist die Zeit ohne Traffic in Minuten, von 5 bis 1440. Der Standard ist 10. Die nächste Anfrage weckt die App in etwa einer Sekunde. Der Inhalt des Arbeitsspeichers bleibt dabei erhalten. Wenn Sie den Schlafmodus einschalten, kann die App einmal neu starten.
 
-<span id="vertical-scaling" />
+- Die App braucht einen Port und genau ein Replikat.
+- Eine offene Verbindung, zum Beispiel ein WebSocket, hält sie wach.
+- Timer und Cronjobs in der App laufen nicht, während sie schläft.
+- Auch Managed Redis und Managed Postgres ab Version 14 können schlafen.
 
-## Vertikale Skalierung
+Im Dashboard finden Sie das unter **Einstellungen → Serverless**.
 
-Geben Sie einem einzelnen Replikat mehr Ressourcen:
+## App pausieren [#pause-an-app]
+
+Eine Pause stoppt eine App oder eine Datenbank, bis Sie sie wieder starten. URL, Einstellungen und Passwort bleiben erhalten, ebenso alle Daten in einer Datenbank oder auf einem [Volume](/deploy/volumes). Andere Dateien, die die App geschrieben hat, sind weg.
 
 ```bash
-lizard scale --service api --cpu 4 --memory 8192
+lizard pause web
+lizard resume web
 ```
 
-<span id="growing-addon-storage" />
+Eine pausierte App antwortet mit HTTP 503, eine pausierte Datenbank lehnt Verbindungen ab. Pushes zu GitHub stellen eine pausierte App nicht bereit. Für CPU und Arbeitsspeicher zahlen Sie nicht, für gespeicherte Daten weiterhin schon.
 
-## Add-on-Speicher erweitern
+`lizard project pause` pausiert alle Apps, Datenbanken und Sandboxes eines Projekts. Der Inhaber eines Workspace kann mit `lizard workspace pause <name-or-id>` alle Projekte darin pausieren. Beide Befehle geben aus, was sie übersprungen haben, zum Beispiel Buckets und Dienste, die gerade bereitgestellt werden.
 
-Add-on-Daten-Volumes können **nur vergrößert** werden — Sie können den Speicher erhöhen, aber nicht verkleinern:
+## Region wählen [#regions]
 
 ```bash
-lizard scale --service postgres --storage 8192
+lizard regions
 ```
 
-<span id="sleep-when-idle" />
+| Code | Standort |
+|---|---|
+| `us-east-1` | US East, der Standard |
+| `eu-west-lim-a` | EU West |
 
-## Im Leerlauf schlafen lassen
-
-`lizard sleep --on` lässt einen Webservice schlafen, wenn er keinen Traffic bekommt, und weckt ihn bei der nächsten Anfrage in etwa einer Sekunde auf. Standardmäßig schläft er nach 10 Minuten ohne Traffic; mit `--idle` stellen Sie 5 bis 1440 Minuten ein. Das Einschalten startet den Service einmal neu. Es funktioniert nur für einen Service mit Port und einem Replikat, also nicht für Worker. Managed Postgres und Managed Redis können ebenfalls schlafen.
+Übergeben Sie den Code, wenn Sie einen Dienst oder eine Datenbank anlegen:
 
 ```bash
-lizard sleep --on --idle 30 --service api
-lizard sleep --off --service api    # always on
+lizard up --service web --region eu-west-lim-a
+lizard add postgres --region eu-west-lim-a
 ```
 
-Siehe [`lizard sleep`](/cli/sleep).
+Legen Sie eine App und ihre Datenbank in dieselbe Region: Abfragen sind schneller, und das [private Netzwerk](/networking#private-network) funktioniert nur innerhalb einer Region.
 
-<span id="pause-a-service" />
+Sie können einen Dienst nicht in eine andere Region verschieben. Legen Sie ihn in der neuen Region neu an, kopieren Sie die Daten, weisen Sie Ihre eigene Domain dort mit `--force` zu und [aktualisieren Sie ihren DNS-Eintrag](/networking#add-your-own-domain). Die Adresse auf `onlizard.com` zieht nicht mit um.
 
-## Einen Service pausieren
+## Wenn etwas nicht klappt [#if-something-goes-wrong]
 
-`lizard pause` stoppt einen Service oder eine Datenbank, ohne etwas zu löschen: Die Ressource wird auf null skaliert und behält URL, Passwort, Einstellungen und Daten. `lizard resume` startet sie wieder. Ein pausierter GitHub-Service ignoriert Pushes, bis Sie ihn fortsetzen.
+| Was Sie sehen | Was Sie tun |
+|---|---|
+| `Your plan allows up to …` | Verwenden Sie weniger Replikate oder [wechseln Sie den Plan](/platform/billing). |
+| `Sleep is only available for single-replica apps` | Führen Sie zuerst `lizard scale --service web --replicas 1` aus. |
+| `Sleep needs an app with a port` | Ein [Worker](/deploy/workers) kann nicht schlafen. Pausieren Sie ihn stattdessen. |
+| `The app is paused: resume it first` | Führen Sie `lizard resume web` aus und versuchen Sie es noch einmal. |
+| `Unknown region` | Verwenden Sie einen Code aus `lizard regions`. |
+| Die App stoppt, wenn sie mehr Arbeitsspeicher braucht | Erhöhen Sie `--memory` oder suchen Sie das Speicherleck in [den Metriken](/observability#metrics). |
 
-```bash
-lizard pause api
-lizard resume api
-```
+## Siehe auch [#related]
 
-Um jeden Service in einem Projekt oder Workspace zu pausieren, nutzen Sie `lizard project pause` oder `lizard workspace pause`. Siehe [`lizard pause`](/cli/pause).
-
-<span id="verifying" />
-
-## Prüfung
-
-```bash
-lizard ps                 # replica status + URL
-lizard events             # deploy history + current replicas
-lizard metrics            # live CPU / memory / network / disk
-lizard metrics --cost     # cost instead of metrics
-```
-
-Eine Änderung der Replikate erzeugt keinen Deploy, daher listet `lizard events` sie nicht auf; prüfen Sie stattdessen die Tabelle Replicas.
-
-<span id="see-also" />
-
-## Siehe auch
-
-- [Observability → Metrics](/observability/metrics) — Ressourcen- und Kostenüberwachung.
-- [`lizard scale`](/cli/scale) — die vollständige Befehlsreferenz.
-- [So schätzen Sie die CaaS-Kosten ab](https://lizard.build/de/blog/container-as-a-service#how-to-estimate-caas-cost) — welche Metriken Sie vergleichen sollten, bevor Sie eine Rechnung dimensionieren.
+- [`lizard scale`](/cli/apps#lizard-scale), [`lizard sleep`](/cli/apps#lizard-sleep) und [`lizard pause`](/cli/apps#lizard-pause): alle Optionen.
+- [Logs und Metriken](/observability): vor einer Änderung ansehen, was die App nutzt.
+- [Limits](/platform/limits): was jeder Plan erlaubt.

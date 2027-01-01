@@ -1,0 +1,135 @@
+---
+title: "Sandbox para Inspect AI: evaluaciones en la nube"
+description: "Ejecuta evaluaciones de Inspect AI con un sandbox de Lizard por muestra: instala inspect-lizard, elige lizard como sandbox y lanza muestras en paralelo, sin Docker."
+---
+
+# Inspect AI
+
+`inspect-lizard` agrega un proveedor de sandboxes llamado `lizard` a Inspect AI, el framework de evaluaciones del UK AI Security Institute. Cada muestra de una evaluación recibe su propio sandbox de Lizard para herramientas como `bash` y `python`. Inspect, el scorer y la llamada al modelo se quedan en tu máquina, y ahí no necesitas Docker.
+
+Necesitas una cuenta de Lizard con Pro o con la prueba de 7 días, una [clave de API](/api-keys), Python 3.11 o posterior y una clave para el modelo que evalúas.
+
+## 1. Instala el paquete [#1-install-the-package]
+
+```bash
+pip install inspect-lizard anthropic
+```
+
+Acepta `inspect-ai` desde 0.3.280 hasta 0.4, sin incluir esta última. También necesita una versión de Lizard SDK anterior a 0.2, así que usa un entorno virtual aparte si otro código tuyo necesita el SDK 1.0. `anthropic` es para el modelo de este ejemplo.
+
+## 2. Define tus claves [#2-set-your-keys]
+
+```bash
+export LIZARD_API_KEY="liz_..."
+export LIZARD_PROJECT_ID="proj_123"
+export ANTHROPIC_API_KEY="sk-ant-..."
+```
+
+`LIZARD_PROJECT_ID` recibe el ID del proyecto, no su nombre. [Lizard CLI](/install) lo muestra con `lizard project list --json`. Estas claves se quedan en tu proceso. El sandbox solo recibe lo que le da el [entorno](/sandboxes/environments) predeterminado del proyecto: variables, instrucciones y acceso a GitHub.
+
+## 3. Ejecuta una evaluación [#3-run-an-eval]
+
+```python filename="count_errors.py"
+from inspect_ai import Task, task
+from inspect_ai.dataset import Sample
+from inspect_ai.scorer import includes
+from inspect_ai.solver import generate, use_tools
+from inspect_ai.tool import bash
+from inspect_lizard import LizardSandboxConfig
+
+
+@task
+def count_errors():
+    return Task(
+        dataset=[
+            Sample(
+                input="How many lines of app.log contain ERROR?",
+                target="2",
+                files={"app.log": "ERROR a\nok\nERROR b\n"},
+            )
+        ],
+        solver=[use_tools(bash()), generate()],
+        scorer=includes(),
+        sandbox=("lizard", LizardSandboxConfig(lifetime_ms=600_000)),
+    )
+```
+
+Ejecútala con el modelo que quieres evaluar:
+
+```bash
+inspect eval count_errors.py --model anthropic/claude-sonnet-5-6
+```
+
+Inspect copia los `files` de la muestra al sandbox y ejecuta ahí su script `setup` antes de que empiece el modelo.
+
+### Usa Lizard con una evaluación que ya tienes [#use-lizard-with-an-eval-you-have]
+
+Agrega `--sandbox lizard`. Reemplaza el sandbox que indica la tarea, también si es `docker`:
+
+```bash
+inspect eval my_eval.py --model anthropic/claude-sonnet-5-6 --sandbox lizard
+```
+
+Esto sirve para evaluaciones que solo necesitan Python y un shell. Las que tienen su propio `Dockerfile` o `compose.yaml` necesitan esas imágenes, y el paquete no las compila. Para evaluaciones basadas en Docker, consulta [Harbor](/sandboxes/harbor).
+
+## Opciones [#options]
+
+Pásalas a `LizardSandboxConfig`:
+
+| Opción | Valor predeterminado | Qué define |
+|---|---|---|
+| `size` | `"small"` | `"small"`, `"medium"` o `"large"`. La prueba no tiene Large |
+| `lifetime_ms` | `1_800_000` | Cuánto vive el sandbox de una muestra, 30 minutos de forma predeterminada |
+| `project_id` | `LIZARD_PROJECT_ID` | El ID de tu proyecto |
+| `template` | `"interpreter"` | La única [plantilla](/sandboxes/templates) que acepta: Debian con Python y bibliotecas de datos |
+
+La clave de API se lee solo de `LIZARD_API_KEY`.
+
+## ¿Cuántas muestras se ejecutan a la vez? [#parallel]
+
+Dos, a menos que subas el número con `--max-sandboxes`. El límite de vCPU de tu plan marca el máximo que puedes usar:
+
+| Plan | Con Small | Con Medium |
+|---|---|---|
+| Prueba | `--max-sandboxes 2` | `--max-sandboxes 1` |
+| Pro | `--max-sandboxes 30` | `--max-sandboxes 15` |
+
+Con los planes más grandes puedes ejecutar más: consulta [Límites](/platform/limits). Una muestra que tarda 10 minutos en Small cuesta unos $0.003.
+
+## ¿Quién elimina los sandboxes? [#who-deletes-the-sandboxes]
+
+Inspect elimina un sandbox cuando termina su muestra, también después de un error. Un sandbox que sigue ahí al agotarse `lifetime_ms` se elimina en ese momento, así que pon un valor mayor que lo que tarda tu muestra más lenta. Los comandos no lo amplían.
+
+Para revisar los sandboxes después de una ejecución, consérvalos con `--no-sandbox-cleanup` y busca sus ID con `lizard sandbox list --project "$LIZARD_PROJECT_ID"`. Elimina cada uno cuando termines:
+
+```bash
+inspect sandbox cleanup lizard brave-otter-k3f9
+```
+
+El comando necesita un ID y solo elimina sandboxes creados por este paquete.
+
+## Límites [#limits]
+
+- Los comandos se ejecutan como root. `bash(user="nobody")` los ejecuta como otro usuario de Linux, que debe existir en el sandbox.
+- Inspect guarda los últimos 10 MiB de stdout y de stderr de cada comando, y lee archivos de hasta 100 MiB.
+- Un comando que llega a su tiempo límite se detiene y no se reintenta.
+- Cada muestra empieza en su propia carpeta vacía dentro de `/tmp`. Las rutas relativas de `files` van a parar ahí.
+- Los comandos pueden acceder a internet. El paquete no tiene una opción para desactivarlo.
+
+## Si algo sale mal [#if-something-goes-wrong]
+
+| Qué ves | Qué hacer |
+|---|---|
+| `Set LIZARD_PROJECT_ID or config.project_id.` | Pon en la variable el ID del proyecto |
+| `NotFoundError: Project … not found.` | `LIZARD_PROJECT_ID` debe ser el ID, no el nombre |
+| `Docker and Compose files are unsupported` | La tarea indica un `Dockerfile` o un archivo compose. Pasa un `LizardSandboxConfig` o usa Docker |
+| `Unknown sandbox user: …` | Crea el usuario en el `setup` de la muestra, o quita `user` |
+| `LimitExceededError` o `The trial runs … vCPU` | Tu plan no tiene lugar para uno más, o creaste demasiados en poco tiempo. Baja `--max-sandboxes`, elimina los sandboxes que conservaste o espera |
+| `NotFoundError` que dice que no se encontró el sandbox | La muestra tardó más que `lifetime_ms`. Sube el valor |
+
+## Consulta también [#related]
+
+- [Evaluaciones con Harbor](/sandboxes/harbor): Terminal-Bench y otras evaluaciones que necesitan Docker
+- [Agentes en paralelo](/sandboxes/guides/parallel-agents): ejecuta muchos sandboxes desde tu propio código
+- [Código fuente de inspect-lizard](https://github.com/lizard-build/integrations/tree/main/packages/inspect-lizard) en GitHub
+- [inspect-lizard en PyPI](https://pypi.org/project/inspect-lizard/)

@@ -1,148 +1,110 @@
 ---
-description: "Claude Code、Codex、Cursor から Lizard にデプロイ: Lizard Skill をインストールし、--json でコマンドスキーマを読み取るか、MCP クライアントを Lizard MCP に接続します。"
+title: "Claude Code や Codex から Lizard にデプロイ"
+description: "Lizard Skill を入れると、Claude Code、Codex、Cursor などで sandbox の起動やデプロイができます。最初のプロンプトと API キーも説明。"
 ---
 
-<span id="coding-agents" />
+# コーディングエージェントの設定
 
-# コーディングエージェント
+コーディングエージェントに Lizard Skill を入れると、普段の言葉で頼んだときに、sandbox の起動、アプリのデプロイ、データベースの追加ができます。シェルコマンドを実行できるエージェントと、インストールコマンド用の Node.js が必要です。
 
-Claude Code、Codex、Cursor などの AI コーディングエージェントは、Lizard CLI を通じて Lizard (lizard.build) で sandbox を作成し、アプリをデプロイして管理します。`npx skills add lizard-build/skill -g` で Lizard Skill を一度インストールすると、エージェントは `lizard skills get core --json` で CLI に組み込まれたガイドを読み込み、`--help --json` で任意のコマンドのフラグを確認します。ChatGPT や Claude など MCP で通信するクライアントは、代わりに [Lizard MCP](#lizard-mcp) を使えます。エージェントからのデプロイの全手順については、[Claude Code、Codex、Cursor からデプロイする](/guides/deploy-from-coding-agent) を参照してください。
-
-<span id="the-embedded-skill" />
-
-## 組み込みスキル
-
-CLI には、そのバージョンに対応した利用ガイドを同梱しています。エージェントは次のコマンドで読み取ります:
-
-```bash
-lizard skills get core --json
-```
-
-これにより `{ name, frontmatter, content, references, … }` が返されます：`content` にはコアガイド（sandbox、デプロイ、データベース、シークレット、検出、終了コード）が含まれ、`references` にはデプロイ、sandbox、Lizard SDK の詳しいガイドが並びます。関連するサブコマンド:
-
-```bash
-lizard skills list                     # available embedded skills
-lizard skills get core                 # the core guide
-lizard skills get core --ref deploys   # one reference: deploys, sandboxes or sdk
-lizard skills get core --full          # the guide plus every reference
-lizard skills path                     # where skills are stored
-```
-
-ガイドはバイナリに同梱されているため、`lizard upgrade` を実行するとエージェントへの指示も更新されます。
-
-<span id="self-describing-commands" />
-
-## 自己記述的なコマンド
-
-エージェントは、暗記した構文に頼る代わりに、実行時にフラグの正確な構文を確認します:
-
-```bash
-lizard --help --json                # full command tree + exit codes
-lizard <cmd> --help --json          # a specific command's schema
-```
-
-[JSON と自動化](/cli/json) を参照してください。
-
-<span id="bootstrapping-in-an-agent" />
-
-## エージェントでのブートストラップ
-
-典型的なエージェントのフロー:
-
-1. **ガイドを読み込む:** `lizard skills get core --json` → `content` を読み、次にタスクに必要なリファレンス（`--ref sandboxes`、`deploys`、`sdk`）を読む。
-2. **タスクの実行時に認証を確認する:** ユーザーのタスクを実行する。終了コード `2`（`NOT_AUTHENTICATED`）の場合、エラーの `body.login` にサインイン用のリンクが含まれる。GitHub と Google のどちらでサインインするかをユーザーに尋ね、`authUrls` からそのリンクを渡し、ブラウザに「CLI authorized」と表示されたら再試行する。[`lizard login --json`](/cli/login#output-for-agents) も同じリンクを出力し、サインイン後は `account.state` でプランを報告する。
-3. **求められたらトライアルを開始する:** 新しいアカウントにはプランがないため、最初の作成は HTTP 402（`code: "PAYMENT_REQUIRED"`、終了コード `1`）で失敗する。まずユーザーに確認する。同意を得たら `lizard billing start --json` を実行し、Checkout の `url` をユーザーに渡して、カードが追加されたら再試行する。
-4. **変更前に対象を確認する:** `lizard status` (cwd リンク) と `lizard ps --json` (サービス)。リンクされていないフォルダでは、`up`、`add`、`sandbox create` などのプロジェクトコマンドはアカウントのデフォルトプロジェクトを使う。
-5. **ガイドに従って実行する**：`sandbox create`、`add`、`up`、`secrets`、`domain` など。常に `--json` を付けます。
-
-`lizard` バイナリが存在しない場合は、最初にインストールしてください。macOS または Linux では、インストールスクリプトを使います:
-
-```bash
-curl -fsSL https://lizard.build/install.sh | bash
-```
-
-スクリプトは Node.js も `sudo` も必要とせず、すでに `PATH` に含まれているフォルダに `lizard` をリンクするので、エージェントは同じセッション内でそのまま呼び出せます。`lizard` が見つからない可能性があるとスクリプトに表示された場合は、代わりに `~/.lizard/bin/lizard` を呼び出してください。ターミナルがない場合、スクリプトは最後に `lizard login --json` の出力（サインイン用のリンクと `instruction`）を表示します。リンクをユーザーに渡してください。Windows では、PowerShell で次を実行します:
-
-```powershell
-irm https://lizard.build/api/cli/install.ps1 | iex
-```
-
-または、どのシステムでも npm からインストールできます（Node.js 20 以降が必要です）:
-
-```bash
-npm install -g @lizard-build/cli
-```
-
-<span id="conventions-agents-should-follow" />
-
-## エージェントが従うべき慣例
-
-- 非対話呼び出しでは、**常に `--json` を付ける**。
-- サービスの削除、アドオンの削除、プロジェクト全体のシークレットの上書き、本番環境の再起動など、**破壊的な操作はユーザーに確認する**：CLI 自身のプロンプトは TTY 上でのみ動作します。
-- デフォルトでは **シークレットを利用するサービスのスコープに限定する**。`--global` は、公開してよい値だと確認できる場合にのみ使います。[変数と Secrets](/variables#scoping) を参照してください。
-- **求められていないのに Dockerfile を書かない**：lizardpack はほとんどのスタックを自動検出します。まずはデプロイを試してください。[ビルドパイプライン](/concepts/build-pipeline) を参照してください。
-- **`lizard up` を使って git 連携サービスをアップロード方式へ切り替えない**：`service set` + `redeploy` を使います。
-
-<span id="editor-integrations" />
-
-## エディタ統合
-
-Lizard Skill は、エージェントが利用ガイドを読み込むための初期手順です。エディタやアシスタントにインストールすると、エージェントは必要なときにガイドを読み、このドキュメントで説明する CLI を操作できます。すべてのエージェント向けに一度インストールします:
+## 1. Lizard Skill をインストールする [#1-install-lizard-skill]
 
 ```bash
 npx skills add lizard-build/skill -g
 ```
 
-Claude Code、Cursor、Codex、Copilot、Gemini CLI のほか、Agent Skills 形式を読み込むエージェントで動作します。シェルコマンドを実行する代わりに MCP で通信するクライアントには、[Lizard MCP](#lizard-mcp) を使ってください。
+`-g` を付けると、すべてのプロジェクトで使えます。Claude Code、Codex、Cursor、Copilot、Gemini CLI など、[Agent Skills](https://agentskills.io) 形式を読めるエージェントで動きます。
 
-これは AI IDE にも当てはまります。アプリの作成やテストは行っても、ホスティングはしません。[Google Antigravity で構築したアプリをデプロイする](https://lizard.build/ja/blog/google-antigravity-how-to-deploy-your-app-to-production#deploy-from-the-antigravity-chat) を参照してください。1 つのプロンプトでデプロイ全体を実行します。
+この skill はエージェントに、Lizard CLI がないときのインストール方法、更新方法、使っているバージョンのガイドの場所を伝えます。先に CLI をインストールする必要はありません。
 
-Chrome で開いているページを Claude Code や ChatGPT に編集させるには、[Lizard Studio](/studio/getting-started) を使ってください。
+ChatGPT、Web 版の Claude など、シェルのないクライアントでは、代わりに [Lizard MCP](/mcp) を使います。
 
-<span id="lizard-mcp" />
+## 2. 最初のプロンプトを貼り付ける [#2-paste-a-first-prompt]
 
-## Lizard MCP
-
-Lizard MCP を使うと、ChatGPT、Claude などの MCP クライアントから Lizard プロジェクトを管理できます。sandbox の作成、その中でのコマンド実行とファイルの読み書き、サービスとアドオンの作成、再デプロイ、サービス・プロジェクト・ワークスペースの[一時停止と再開](/cli/pause)、サービスの[アイドル時のスリープ](/cli/sleep)、ログとメトリクスの確認、シークレットの設定、レプリカのスケール、ドメインの割り当てができます。これはホスト型のサーバーで、次の URL で Streamable HTTP を使って通信します:
+アプリのフォルダをエージェントで開き、次のどちらかを貼り付けます。アプリをデプロイする場合：
 
 ```text
-https://lizard.build/mcp
+Deploy this app with Lizard. Check the linked project and service first,
+and run the app's own checks. Then show me the build result and open the
+URL to see that it works. Ask me before you change an existing production
+service or delete data.
 ```
 
-OAuth に対応したクライアントでは、初回利用時にサインインします。それ以外のクライアントは、`Authorization: Bearer` ヘッダーで `liz_` API キーを送ります。キーは `lizard keys create <name>` で作成します。
+sandbox で何かを実行する場合：
 
-Claude Code に追加する:
+```text
+Start a Lizard sandbox, clone https://github.com/your-org/your-app into it
+and run the tests there. Show me the output, then delete the sandbox.
+```
+
+Claude Code では、名前で skill を呼び出すこともできます: `/lizard deploy this app`
+
+## 3. エージェントに求められたらログインする [#sign-in]
+
+ログインしていないと、エージェントは GitHub 用と Google 用の 2 つのリンクを受け取り、表示します。Lizard で使っているほうを開き、**許可**を選びます。ブラウザに「CLI が認証されました」と表示されたら、エージェントに続けるよう伝えてください。リンクは 5 分間有効です。
+
+アプリのデプロイや sandbox の起動には、プランも必要です。エージェントは確認してから、7 日間のトライアルを始める Stripe Checkout のリンクを示すはずです。トライアルに含まれるものは[プランと請求](/platform/billing#trial)にあります。
+
+## エージェントに API キーを渡す [#key]
+
+サーバーや CI で動くエージェントには、リンクを開く人がいません。1 つのプロジェクトだけにアクセスできるキーを作ります。
 
 ```bash
-claude mcp add --transport http lizard https://lizard.build/mcp
+lizard keys create my-agent --project my-project
 ```
 
-Cursor など、JSON で設定するクライアントの場合:
+エージェントを起動する前に設定します。
 
-```json
-{
-  "mcpServers": {
-    "lizard": {
-      "url": "https://lizard.build/mcp",
-      "headers": { "Authorization": "Bearer liz_your_key" }
-    }
-  }
-}
+```bash
+export LIZARD_TOKEN="liz_..."
+claude
 ```
 
-トライアルの開始、支払い、プランの変更、解約は Billing ページで行います。何かを作成する前にアカウントの支払いが必要な場合、ツールのエラーには `PAYMENT_REQUIRED` と開くべきリンクが含まれます。
+このキーでは、他のプロジェクトを見ること、プランを変更すること、キーを増やすことはできません。ただし、対象プロジェクトのアプリ、データベース、sandbox は削除できます。キーの種類ごとのアクセス範囲は [API キー](/api-keys#scopes)にあります。
 
-<span id="hosting-your-own-mcp-server" />
+## エージェントに伝えておきたいルール [#rules-worth-giving-your-agent]
 
-## 独自の MCP サーバーをホストする
+ほとんどは skill にも含まれています。エージェントが Lizard をよく使うなら、`CLAUDE.md` か `AGENTS.md` に書いてください。
 
-Lizard CLI を使うエージェントと、MCP を公開するアプリケーションは別のワークフローです。上記の CLI コマンドは MCP トランスポートを提供しません。Streamable HTTP を使って独自のサーバーをデプロイするには、[リモート MCP ガイド](/guides/deploy-mcp-server) に従ってください。
+| ルール | 理由 |
+|---|---|
+| すべてのコマンドに `--json` を付ける | エージェントがテキストではなくデータとエラーコードを受け取れる |
+| 削除や本番環境の再起動の前に確認する | エージェントは `-y` で CLI の確認を省ける。`lizard sandbox rm` のように、確認を一切しないコマンドもある |
+| 最初に `lizard status --json` を実行する | [リンク](/cli/projects#lizard-link)していないフォルダでは、コマンドはデフォルトのプロジェクトを使う |
+| シークレットは 1 つのサービスに設定する。`--global` は公開してよい値だけに使う | グローバルの値は、プロジェクトのすべてのサービスが読める |
+| Dockerfile を書く前に、まずデプロイを試す | Lizard は[ほとんどのスタックを検出する](/concepts/build-pipeline) |
+| GitHub からビルドするサービスには `lizard redeploy` を使う | `lizard up` を使うと、サービスのソースがアップロードしたファイルに切り替わる |
+| デプロイ後に URL を開く | ビルドが終わっても、アプリが動くとは限らない |
 
-<span id="see-also" />
+エージェントが Lizard CLI で[サポートチケット](/platform/support#agents)を代わりに作成しないようにするには、`AGENT_SUPPORT=0` を設定します。
 
-## 関連項目
+## エージェントがコマンドを知る仕組み [#how-an-agent-learns-the-commands]
 
-- [`lizard skills`](/cli/skills)：完全なコマンドリファレンス。
-- [JSON と自動化](/cli/json)：`--json` の出力とスキーマ確認。
-- [変数と Secrets](/variables#scoping)：エージェントが従うべき シークレットのスコープ慣例。
-- [Claude Code からアプリをデプロイする](https://lizard.build/ja/blog/deploy-from-claude-code#a-prompt-that-defines-the-deployment-task)：同じ初期設定とデプロイ手順を、プロンプトの例とともに説明しています。
+ガイドは Lizard CLI に入っているので、インストール済みのバージョンと常に一致します。skill のないエージェントも読めます。
+
+```bash
+lizard skills get core --json
+lizard skills get core --ref sandboxes --json
+lizard up --help --json
+```
+
+`core` はメインのガイドです。`--ref` を付けると、`deploys`、`sandboxes`、`sdk` のより長いガイドを開きます。`--help --json` は、どのコマンドでもオプションを表示します。
+
+## うまくいかないとき [#if-something-goes-wrong]
+
+| 表示される内容 | 対処 |
+|---|---|
+| エージェントが Lizard を知らない | 新しいセッションを始めるか、`lizard skills get core` を実行するよう伝える |
+| `NOT_AUTHENTICATED`、終了コード 2 | エージェントが示すログインリンクを開く。CI では `LIZARD_TOKEN` を設定する |
+| `PAYMENT_REQUIRED`、HTTP 402 | 理由はメッセージにある: プランがない、トライアルの利用分が残っていない、未払いの請求書がある、支出上限に達した。プランがなければ `lizard billing start`、それ以外は `lizard billing open` を実行する |
+| `lizard: command not found` | `~/.lizard/bin/lizard` を使うようエージェントに伝えるか、新しいターミナルを開く |
+| エージェントが古いコマンドを使う | `lizard upgrade` を実行する。ガイドも更新される |
+| 違うプロジェクトにデプロイした | フォルダで `lizard link` を実行し、プロジェクトを選ぶ |
+
+## 関連ページ [#related]
+
+- [sandbox で動かす Claude Code](/sandboxes/guides/claude-code): エージェント自体を Lizard で動かす
+- [Lizard MCP](/mcp): ChatGPT、Claude などの MCP クライアント用
+- [JSON 出力](/cli/json): エラー、終了コード、デプロイの完了を待つ方法
+- [Lizard Studio](/studio/getting-started): Chrome で開いているページを Claude Code や ChatGPT で変更する
+- [Claude Code からのデプロイ](https://lizard.build/blog/deploy-from-claude-code): ブログにある完全な例

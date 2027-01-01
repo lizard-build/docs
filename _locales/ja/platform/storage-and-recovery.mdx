@@ -1,66 +1,99 @@
 ---
-description: "アプリケーションデータと sandbox ファイルのためのストレージを選択します。リソースを削除または置き換える前に、アタッチ、ホスト障害、エクスポート、復旧について理解してください。"
+title: "データベース、アプリ、プロジェクトのバックアップと復元"
+description: "Lizard の Managed Postgres、バケット、ボリュームのバックアップと、削除したデータベースやアプリを 3 日以内に復元する方法。"
 ---
 
-<span id="storage-and-recovery" />
+# バックアップと復元
 
-# ストレージと復旧
+アプリやデータベースが再起動、スリープ、一時停止しても、Lizard はデータベース、バケット、ボリュームを保持します。ただし、自分で復元できるバックアップも、ポイントインタイムリカバリもありません。行を削除したときやマイグレーションに失敗したときに元に戻せるのは、自分で作ったコピーだけです。
 
-プロセスの再起動、新しいデプロイ、またはホスト障害をまたいで保持する必要があるデータに応じてストレージを選択してください。これらはそれぞれ異なるイベントです。永続ストレージ自体は、バックアップ、復元ポイント、高可用性を提供しません。
+## Lizard が保持するもの [#what-does-lizard-keep]
 
-| データ | 保管場所 | 境界 |
+| データ | 再起動やデプロイの後 | 削除した後 |
 |---|---|---|
-| アプリケーションレコード | Managed Postgres または別のデータベース | 再起動と、削除または破損したデータの復元は別です。別個のエクスポートおよび復元経路をテストしてください。 |
-| キャッシュおよびキューデータ | Managed Redis | ワークロードが状態を再構築できるのか、独自の復旧計画が必要なのかを判断してください。Managed Redis にはエビクションポリシーも追記専用ファイル (AOF) もありません。メモリが不足すると再起動し、直近の書き込みが失われることがあります。失えないデータは Managed Postgres に保存してください。 |
-| アプリケーション間で共有されるファイル | Managed Object Storage | 自動作成される `default` bucket は非公開です。bucket を公開するのは、誰がファイルを読んでもよい場合だけにし、ダッシュボードの bucket ブラウザーから設定してください。 |
+| Managed Postgres | 残る | ゴミ箱に 3 日間 |
+| Managed Redis | 最後のスナップショットまで残る。[それより新しい書き込みは失われることがある](/addons/redis#what-happens-when-memory-is-full) | ゴミ箱に 3 日間 |
+| Managed Object Storage | 残る | ストレージはゴミ箱に 3 日間。個別のファイルは消える |
+| アプリのボリューム | 残る | 復元できない |
+| アプリが書き込むほかのファイル | 消える | |
+| `lizard up` でデプロイしたアプリ | | ゴミ箱に 3 日間 |
+| GitHub からデプロイしたアプリ | | すぐに消える。リポジトリをもう一度デプロイする |
+| プロジェクト | | ゴミ箱に 3 日間 |
+| ワークスペース | | すぐに消える |
+| Sandboxes、Persistent Volumes、sandbox のスナップショット | [sandbox のページを参照](/sandboxes/pause-snapshot-fork) | すぐに消える |
 
-sandbox のファイルには別のルールが適用されます: sandbox の終了後も残るのは、接続した Persistent Volumes の `/workspace` 上のファイルと、自分で作成したスナップショットの中身だけです。[保存と課金](/sandboxes#storage-and-billing) を参照してください。
+## Postgres をバックアップする [#back-up-postgres]
 
-<span id="keep-files-after-a-sandbox-ends" />
+データベースの変数を使い、手元のコンピューターで `pg_dump` を実行します。
 
-## sandbox の終了後もファイルを保持する
+```bash
+lizard run --service postgres -- \
+  sh -c 'pg_dump "$DATABASE_URL" > backup.sql'
+```
 
-ダッシュボードの **ボリューム** ページで名前付きボリュームと接続を管理します。sandbox の作成時にボリュームを接続し、`/workspace` に書き込んでください。別の sandbox に接続する前に、現在の sandbox を停止します。
+データベースと同じバージョンか、それより新しい `pg_dump` が必要です。CLI で作った新しいデータベースでは PostgreSQL 18 が動きます。ファイルは、別のアカウントのストレージなど、データベースとは別の場所に保存してください。
 
-[Persistent Volumes](/sandboxes/volumes)
+定期的にバックアップするには、CI のスケジュールでこのコマンドを実行します。CI に `LIZARD_API_KEY` を設定し、`lizard run` に `-p my-project` を付けます。
 
-sandbox のディスク全体を残すには、`lizard sandbox snapshot <id>` で保存し、あとで `lizard sandbox restore <snapshot-id>` でコピーを起動します。スナップショットが保持するのはファイルだけで、メモリや実行中のプロセスは含みません。削除するまで、ディスクの使用容量 1 GB あたり月額 $0.14 がかかります。[スナップショット](/sandboxes/quickstart#pause-and-resume)を参照してください。
+## Postgres を復元する [#restore-postgres]
 
-<span id="restore-a-deleted-resource" />
+まず新しいデータベースに復元し、データを確認します。古いデータベースはそのまま残ります。
 
-## 削除したリソースを復元する
+```bash
+lizard add postgres -n restored
+lizard run --service restored -- \
+  sh -c 'psql "$DATABASE_URL" -v ON_ERROR_STOP=1 < backup.sql'
+```
 
-削除したプロジェクトは、アプリとデータベースごと 3 日間ゴミ箱に残ります。削除したデータベースも同じです。その間は、ワークスペースまたはプロジェクトの設定にある **危険ゾーン** から復元できます。期間を過ぎると、Lizard が完全に削除します。
+データを確認してから、アプリの接続先を新しいデータベースに変えます。
 
-- 単独で削除したアプリがゴミ箱に入るのは、`lizard up` でファイルからデプロイした場合だけです。復元すると、そのアップロードから再ビルドされます。GitHub からデプロイしたアプリはすぐに削除されます。
-- Sandboxes、そのボリューム、スナップショットにはゴミ箱がありません。それら自体や、それらが属するプロジェクトを削除すると、すぐに消えます。
-- ワークスペースの削除にもゴミ箱はありません。
+```bash
+lizard secrets set DATABASE_URL='${{restored.DATABASE_PRIVATE_URL}}' \
+  --service web
+```
 
-<span id="plan-a-database-restore" />
+必要になる前に一度試し、かかる時間を記録しておいてください。
 
-## データベースの復元を計画する
+## バケット、ボリューム、Redis をバックアップする [#back-up-buckets-volumes-and-redis]
 
-データを変更する移行またはリリースの前に:
+- **バケット:** S3 クライアントでファイルをコピーします。ストレージの[エンドポイントとキー](/addons/storage#2-connect-your-app)、パス形式のアドレスを使います。
+- **アプリのボリューム:** アプリからファイルを [Managed Object Storage](/addons/storage) にアップロードします。SQLite では、書き込みの途中のファイルをコピーしないように、データベースの `.backup` コマンドでコピーを作ります。
+- **Redis:** 作り直せるデータだけを保存します。
 
-1. 使用中のデータベースとバージョンに対するエクスポート方法を選択します。
-2. 変更対象のリソースとは別の場所にエクスポートを保存します。
-3. 別個のテスト用データベースに復元し、アプリケーションがそれを読み取れることを確認します。
-4. 復元にかかる時間と、エクスポートに含まれる最新データを記録します。
+## 削除したデータベースやアプリを復元する [#restore-a-deleted-database-or-app]
 
-データベースがマネージドであることを理由に、定期バックアップ、ポイントインタイムリカバリ、マルチノード レプリケーション、または復元時間の保証を想定しないでください。現在のサービス契約と、そのリソースで利用できる制御を確認してください。
+1. ダッシュボードでプロジェクトを開き、設定に移動します。
+2. **危険ゾーン**の**最近削除した項目**で対象を探します。
+3. **復元**を押します。
 
-<span id="environment-references" />
+データベースは、データ、名前、パスワード、アドレスがそのままの状態で戻ります。アプリは、最後にアップロードしたコードを新しくビルドして戻ります。3 日を過ぎると、Lizard は完全に削除します。
 
-## 環境参照
+## 削除したプロジェクトを復元する [#restore-a-deleted-project]
 
-アプリケーションは、環境参照からデータベース接続を読み取るべきです。接続文字列は認証情報です。更新を確認するためにそれを出力するのは避けてください。`SELECT 1` のような接続確認は、shell 内で変数を見るよりも多くを証明します。
+ワークスペースのオーナーは、ワークスペースの設定の**危険ゾーン**でプロジェクトを見つけられます。Lizard はアプリをコードから再びビルドします。
 
-<span id="related-guides" />
+> 復元したプロジェクトのデータベースは、データを保持したまま停止した状態で戻ります。起動するには、[サポート](/platform/support)に連絡してください。
 
-## 関連ガイド
+Shared Volumes はプロジェクトと一緒に戻ります。Sandboxes、Persistent Volumes、sandbox のスナップショットは戻りません。
 
-- [Managed Postgres](/addons/postgres)
-- [Managed Redis](/addons/redis)
-- [Managed Object Storage](/addons/storage)
-- [Persistent Volumes](/sandboxes/volumes)
-- [デプロイの復旧](/concepts/deployments#failed-releases-and-recovery)
+## リスクのある変更の前に [#before-a-risky-change]
+
+1. データベースをエクスポートし、そのファイルを 2 つ目のデータベースに復元します。
+2. アプリの古いバージョンでも新しいバージョンでも動くマイグレーションを書きます。デプロイ中は、両方が同時に動くことがあります。
+3. デプロイし、アプリとデータを確認します。
+4. アプリが壊れていてもデータに問題がなければ、[古いバージョンに戻します](/concepts/build-pipeline#go-back-to-an-older-version)。
+
+## うまくいかないとき [#if-something-goes-wrong]
+
+| 表示される内容 | 対処 |
+|---|---|
+| `pg_dump` で `server version mismatch` が出る | 新しい `pg_dump` をインストールする。 |
+| 新しいデータベースの名前が思ったものと違う | 削除したデータベースの名前は、ゴミ箱にある間は使用中になる。[参照](/variables#references)では新しい名前を使う。 |
+| 削除したアプリが一覧にない | GitHub からデプロイしたアプリだったか、3 日を過ぎた。[もう一度デプロイ](/deploy)し、変数を設定する。 |
+
+## 関連ページ [#related]
+
+- [Managed Postgres](/addons/postgres)、[Managed Redis](/addons/redis)、[Managed Object Storage](/addons/storage)。
+- [アプリのボリューム](/deploy/volumes): ディスクのファイル。
+- [Persistent Volumes](/sandboxes/volumes): sandbox のファイル。
+- [一時停止、スナップショット、フォーク](/sandboxes/pause-snapshot-fork): sandbox のコピー。

@@ -1,0 +1,164 @@
+---
+title: "ライブプレビュー付きアプリビルダーを sandbox で作る"
+description: "Lovable や Bolt のようなアプリビルダーの作り方。プロジェクトごとの sandbox、iframe 内の Vite、ホットリロード、終了時の一時停止、スナップショットを説明。"
+---
+
+# アプリビルダー
+
+Lovable や Bolt のようなアプリビルダーを作るには、ユーザーのプロジェクトごとに専用の sandbox を用意します。スターターアプリ入りのスナップショットから起動し、その中で開発サーバーを動かして、プレビュー URL を `iframe` に表示します。モデルが返したファイルをサーバーから sandbox に書き込むと、ホットリロードで変更が表示されます。ユーザーが離れたら sandbox を一時停止します。ファイルは残り、再開後も同じアドレスで使えます。
+
+必要なものは、Pro のアカウント、`@lizard-build/sdk` パッケージ、`LIZARD_API_KEY` に入れた [API キー](/api-keys)です。キーが誰にも見えないように、コードはブラウザではなくサーバーで実行します。Python にも[同じメソッド](/sandboxes/sdk-reference)があります。
+
+## 1. スターターのスナップショットを作る [#1-prepare-a-starter-snapshot]
+
+スターターを一度インストールして、マシンを保存します。新しいプロジェクトは、パッケージが入った状態で始まります。`claude` テンプレートには Node.js 22 と npm が入っています。
+
+```ts filename="prepare.ts"
+import { Lizard } from '@lizard-build/sdk';
+
+const lizard = new Lizard({ project: 'my-project' });
+const machine = await lizard.create('claude', { size: 'small' });
+const setup = await machine.process.exec(
+  'npm create vite@latest app -- --template react-ts --no-interactive' +
+    ' && cd app && npm install',
+  { workdir: '/workspace' },
+);
+if (setup.exitCode !== 0) throw new Error(setup.stderr);
+
+await machine.fs.write(
+  '/workspace/app/vite.config.ts',
+  `import { defineConfig } from 'vite';
+import react from '@vitejs/plugin-react';
+
+export default defineConfig({
+  plugins: [react()],
+  server: { host: '0.0.0.0', port: 5173, allowedHosts: true },
+});`,
+);
+const snapshot = await machine.snapshot('vite-starter');
+console.log(snapshot.id);
+await machine.kill();
+```
+
+Vite は、知っているホスト名にしか応答しません。`allowedHosts: true` にするとプレビュー URL でも応答します。その場合も、Lizard はアクセストークンを要求します。
+
+## 2. プロジェクトの sandbox を起動する [#2-start-a-sandbox-for-a-project]
+
+```ts filename="projects.ts"
+import { Lizard, type Sandbox } from '@lizard-build/sdk';
+
+const lizard = new Lizard({ project: 'my-project' });
+const STARTER = process.env.STARTER_SNAPSHOT!; // the ID from step 1
+const APP = '/workspace/app';
+const IDLE = 30 * 60 * 1000;
+
+export async function createProject() {
+  const sandbox = await lizard.create('claude', {
+    snapshotId: STARTER,
+    size: 'small',
+    timeoutMs: IDLE,
+    onTimeout: 'pause',
+  });
+  return { sandboxId: sandbox.sandboxId, url: await startPreview(sandbox) };
+}
+
+async function startPreview(sandbox: Sandbox) {
+  await sandbox.process.exec(
+    'nohup npm run dev >/tmp/dev.log 2>&1 </dev/null &',
+    { workdir: APP },
+  );
+  const ready = await sandbox.process.exec(
+    'for i in $(seq 60); do curl -sf localhost:5173 >/dev/null && exit 0;' +
+      ' sleep 0.5; done; cat /tmp/dev.log; exit 1',
+  );
+  if (ready.exitCode !== 0) throw new Error(ready.stdout);
+  return (await sandbox.exposePort(5173)).url;
+}
+```
+
+`sandboxId` をプロジェクトと一緒にデータベースに保存します。sandbox は 30 分後に一時停止し、ファイルは残ります。そのため、ユーザーがノート PC を閉じても、かかる料金は最大 30 分ぶんです。プロジェクトがブラウザで開いている間は、数分ごとに `sandbox.setTimeout(IDLE)` を呼ぶと、30 分が最初から数え直されます。
+
+## 3. プレビューを iframe に表示する [#3-show-the-preview-in-an-iframe]
+
+```tsx
+<iframe src={url} sandbox="allow-scripts allow-same-origin allow-forms" />
+```
+
+ページ、スクリプト、ホットリロード用の WebSocket は、すべてフレームの中で動きます。その仕組みと条件は次のとおりです。
+
+- **アクセス:** URL にはトークンが含まれます。最初のリクエストで、トークンは Cookie に変わります。この Cookie が使えるのは、サイト内に埋め込んだこのプレビューだけです。
+- **`allow-same-origin`:** `sandbox` 属性を設定する場合は、この値を残してください。ないと、ブラウザがプレビューのスクリプトをブロックし、フレームは空のままになります。
+- **ブラウザ:** フレームは Chrome と Edge 114、Firefox 141、Safari 26.2 以降で動きます。古い Safari ではフレームに 401 が表示されるので、同じ URL をタブで開くリンクを追加してください。
+- **フレームのルール:** Lizard は `X-Frame-Options` を追加しません。サイト側で `Content-Security-Policy` を送っている場合は、`frame-src https://*.onlizard.com` を許可します。
+
+URL を知っている人は、この sandbox の公開ポートをすべて開けます。プロジェクトの所有者にだけ送ってください。
+
+## 4. モデルが返したファイルを書き込む [#4-write-the-files-the-model-returns]
+
+`src/App.tsx` のようなパスを付けてファイル全体を返すようにモデルに指示し、次のコードを `projects.ts` に追加します。
+
+```ts
+type Files = Record<string, string>;
+
+export async function applyFiles(sandboxId: string, files: Files) {
+  const sandbox = await lizard.connect(sandboxId);
+  await sandbox.setTimeout(IDLE); // 30 minutes from now
+  for (const [path, text] of Object.entries(files)) {
+    await sandbox.fs.write(`${APP}/${path}`, text);
+  }
+  const check = await sandbox.process.exec(
+    files['package.json'] ? 'npm install && npx tsc -b' : 'npx tsc -b',
+    { workdir: APP, timeoutMs: 300_000 },
+  );
+  return check.exitCode === 0 ? null : check.stdout + check.stderr;
+}
+```
+
+ファイルが書き込まれると、Vite はすぐにプレビューを更新します。この関数は `null` を返します。インストールか型チェックが失敗した場合は、その出力を返します。出力をモデルに送り返して、修正を依頼します。
+
+## 5. ユーザーが離れたら一時停止し、戻ったら再開する [#5-pause-when-the-user-leaves-resume-when-they-return]
+
+ユーザーがプロジェクトを閉じたら、`sandbox.pause()` を呼びます。もう一度開いたら、次の関数を呼びます。
+
+```ts
+export async function openProject(sandboxId: string) {
+  const sandbox = await lizard.connect(sandboxId);
+  const { status } = await sandbox.getInfo();
+  if (status === 'running') return (await sandbox.exposePort(5173)).url;
+  if (status === 'pausing') await sandbox.waitForStatus('paused');
+  await sandbox.resume();
+  await sandbox.waitForStatus('running');
+  await sandbox.setTimeout(IDLE);
+  return startPreview(sandbox);
+}
+```
+
+一時停止すると開発サーバーは終了するので、`openProject` がもう一度起動します。URL は変わりません。ユーザーがプロジェクトを削除したら、`sandbox.kill()` を呼びます。
+
+## 料金 [#what-does-it-cost]
+
+Small の sandbox の料金は、動いている間、1 時間 $0.0162 です。一時停止中のプロジェクトとスナップショットは、使っているディスクに対して 1 GB あたり月 $0.14 です。[料金](/sandboxes/pricing)を参照してください。
+
+## Next.js を使う [#use-nextjs]
+
+手順 1 で、`npx -y create-next-app@latest app --yes` でアプリを作成します。`npm run dev -- -H 0.0.0.0 -p 3000` で起動し、ポート 3000 を開きます。Next.js は知らないホスト名からのホットリロードをブロックします。`next.config.ts` に `allowedDevOrigins: ['*.sandbox.us-east-1.onlizard.com']` を追加し、リージョンはプレビュー URL のものに合わせてください。
+
+## うまくいかないとき [#if-something-goes-wrong]
+
+| 表示される内容 | 対処 |
+|---|---|
+| フレームに 401 が出る | `exposePort` が返したトークン付きの完全な URL を読み込む。古い Safari ではタブで開く |
+| フレームが空 | `sandbox` 属性に `allow-same-origin` を追加する |
+| `Blocked request. This host (…) is not allowed.` | Vite の設定で `allowedHosts: true` にする |
+| Next.js のページは開くが、変更が反映されない | `allowedDevOrigins` を設定し、開発サーバーを起動し直す |
+| フレームに `No running sandbox` と出る | sandbox が一時停止している。`openProject` を呼び、フレームを読み込み直す |
+| `port is not open` | 開発サーバーが止まっている。`/tmp/dev.log` を確認する |
+| 403 `TRIAL_ON_TIMEOUT_PAUSE` | トライアルでは、有効期間の終わりに一時停止できない。`onTimeout` を省く |
+| 429 `SANDBOX_LIMIT_REACHED` | 開いているプロジェクトが[プラン](/platform/limits)の上限を超えている。いくつか一時停止する |
+
+## 関連ページ [#related]
+
+- [プレビュー URL](/sandboxes/preview-urls): トークン、ヘッダー、Webhook
+- [一時停止、スナップショット、フォーク](/sandboxes/pause-snapshot-fork): それぞれで残るもの
+- [Vercel AI SDK](/sandboxes/vercel-ai-sdk): モデルがツールでファイルを書けるようにする
+- [フォルダからデプロイ](/deploy/upload): 完成したアプリを公開する

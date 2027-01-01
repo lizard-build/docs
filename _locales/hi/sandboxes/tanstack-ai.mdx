@@ -1,0 +1,163 @@
+---
+title: "TanStack AI सैंडबॉक्स: क्लाउड में Claude Code"
+description: "Lizard को TanStack AI का सैंडबॉक्स प्रोवाइडर बनाएँ: @lizard-build/tanstack-ai इंस्टॉल करें, chat() से Claude Code चलाएँ, हर थ्रेड का एक सैंडबॉक्स रखें, सफ़ाई करें।"
+---
+
+# TanStack AI
+
+`@lizard-build/tanstack-ai` Lizard को TanStack AI का सैंडबॉक्स प्रोवाइडर बनाता है। आपका Node.js प्रोसेस `chat()` कॉल करता है और जवाब स्ट्रीम करता है। Claude Code जैसा कोडिंग एजेंट और उसकी चलाई हर कमांड Lizard सैंडबॉक्स में रहती है।
+
+आपको Pro या 7 दिन के ट्रायल वाला Lizard अकाउंट, [API की](/api-keys), Node.js 22.13 या नया वर्शन, और Claude Code के लिए Anthropic API की चाहिए।
+
+## 1. पैकेज इंस्टॉल करें [#1-install-the-packages]
+
+```bash
+npm install @lizard-build/tanstack-ai @tanstack/ai-sandbox@0.5 \
+  @tanstack/ai@0.71 @tanstack/ai-claude-code@0.9
+```
+
+ये वर्शन ही रखें। Lizard का पैकेज `@tanstack/ai-sandbox` की 0.5 सीरीज़ के साथ काम करता है, 1.0 या उससे नए वर्शन के साथ नहीं, और बाकी दोनों वर्शन उसी सीरीज़ से मेल खाते हैं।
+
+## 2. अपनी कीज़ सेट करें [#2-set-your-keys]
+
+```bash
+export LIZARD_API_KEY="liz_..."
+export LIZARD_PROJECT_ID="proj_123"
+export ANTHROPIC_API_KEY="sk-ant-..."
+```
+
+`LIZARD_PROJECT_ID` में प्रोजेक्ट की ID आती है, उसका नाम नहीं। [Lizard CLI](/install) इसे `lizard project list --json` से दिखाता है।
+
+Lizard की API की आपके प्रोसेस में रहती है। TanStack AI `ANTHROPIC_API_KEY` को सैंडबॉक्स में Claude Code को देता है, जहाँ एजेंट की कमांड उसे पढ़ सकती हैं, इसलिए ऐसी API की इस्तेमाल करें जिस पर खर्च की सीमा हो।
+
+## 3. सैंडबॉक्स में Claude Code चलाएँ [#3-run-claude-code-in-a-sandbox]
+
+```ts filename="agent.mts"
+import { lizardSandbox } from '@lizard-build/tanstack-ai';
+import { chat } from '@tanstack/ai';
+import { claudeCodeText } from '@tanstack/ai-claude-code';
+import {
+  defineSandbox,
+  defineWorkspace,
+  githubRepo,
+  withSandbox,
+} from '@tanstack/ai-sandbox';
+
+const sandbox = defineSandbox({
+  id: 'coder',
+  provider: lizardSandbox({ lifetimeMs: 1_800_000 }),
+  workspace: defineWorkspace({
+    source: githubRepo({ repo: 'octocat/Hello-World' }),
+    setup: ['curl -fsSL https://claude.ai/install.sh | bash'],
+  }),
+  lifecycle: { reuse: 'thread', snapshot: 'none', destroyOnComplete: true },
+});
+
+const stream = chat({
+  threadId: 'thread-1',
+  adapter: claudeCodeText('sonnet', {
+    claudeExecutable: '/root/.local/bin/claude',
+  }),
+  messages: [{ role: 'user', content: 'What is in this repository?' }],
+  middleware: [withSandbox(sandbox)],
+});
+for await (const chunk of stream) {
+  if (chunk.type === 'TEXT_MESSAGE_CONTENT') process.stdout.write(chunk.delta);
+}
+```
+
+```bash
+npx tsx agent.mts
+```
+
+पहला रन सैंडबॉक्स बनाता है, रिपॉज़िटरी को `/workspace` में क्लोन करता है और Claude Code इंस्टॉल करता है, जिसमें 10 से 20 सेकंड लगते हैं। `destroyOnComplete` रन खत्म होने पर सैंडबॉक्स डिलीट कर देता है।
+
+वेब रूट में लूप की जगह `@tanstack/ai` का `toServerSentEventsResponse(stream)` लौटाएँ।
+
+प्राइवेट रिपॉज़िटरी के लिए `githubRepo` को `auth: { token }` दें। खाली फ़ोल्डर के लिए `source: { type: 'none' }` इस्तेमाल करें।
+
+## एक थ्रेड के लिए एक ही सैंडबॉक्स रखें [#keep-one-sandbox-for-a-thread]
+
+`destroyOnComplete` हटा दें, और उसी `threadId` वाला अगला `chat()` वही सैंडबॉक्स उसकी फ़ाइलों के साथ पाता है। थ्रेड खत्म होने पर उसे खुद डिलीट करें:
+
+```ts
+await sandbox.destroy({ threadId: 'thread-1', runId: 'cleanup' });
+```
+
+फ़ाइलें बनी रहती हैं, पर Claude Code नई बातचीत शुरू करता है। पुरानी को आगे बढ़ाने के लिए पहली स्ट्रीम के `claude-code.session-id` इवेंट से `sessionId` सेव करें, और उसे `modelOptions: { sessionId }` में दें।
+
+किस थ्रेड का कौन सा सैंडबॉक्स है, यह TanStack AI आपके प्रोसेस की मेमोरी में याद रखता है। अगर एक से ज़्यादा सर्वर हैं, या यह जानकारी रीस्टार्ट के बाद भी चाहिए, तो अपने डेटाबेस पर एक `SandboxInstanceStore` लिखें। उसे `withSandbox(sandbox, { instances })` के रूप में दें, और `sandbox.destroy` और `sandbox.ensure` को दिए ऑब्जेक्ट में `store: instances` जोड़ें।
+
+## बिना एजेंट के कमांड चलाएँ [#run-commands-without-an-agent]
+
+`ensure` किसी थ्रेड का सैंडबॉक्स लौटाता है, ताकि आपका कोड फ़ाइलें तैयार कर सके या नतीजा जाँच सके:
+
+```ts
+const context = { threadId: 'thread-1', runId: 'run-1' };
+const box = await sandbox.ensure(context);
+
+await box.fs.write('example.py', 'print(6 * 7)');
+const run = await box.process.exec('python3 example.py');
+console.log(run.exitCode, run.stdout); // 0 42
+
+const server = await box.process.spawn('python3 -m http.server 8080');
+const { url, headers } = await box.ports.connect(8080);
+const page = await fetch(url, { headers });
+await server.kill();
+```
+
+पाथ `/workspace` से शुरू होते हैं। पोर्ट का URL सिर्फ़ उन `headers` के साथ जवाब देता है जो उसके साथ मिलते हैं। किसी कमांड को पहले रोकने के लिए `signal` दें, जैसे `AbortSignal.timeout(30_000)`।
+
+## विकल्प [#options]
+
+ये `lizardSandbox` को दें:
+
+| विकल्प | डिफ़ॉल्ट | क्या सेट करता है |
+|---|---|---|
+| `size` | `'small'` | `'small'`, `'medium'` या `'large'`। ट्रायल में Large नहीं है |
+| `lifetimeMs` | `1_800_000` | सैंडबॉक्स कितने समय तक चलता है, डिफ़ॉल्ट रूप से 30 मिनट |
+| `commandTimeoutMs` | `600_000` | एक कमांड कितनी देर चल सकती है, बैकग्राउंड कमांड और एजेंट भी इसमें आते हैं |
+| `workdir` | `'/workspace'` | वह फ़ोल्डर जिसे `/workspace` माना जाता है |
+| `projectId` | `LIZARD_PROJECT_ID` | आपके प्रोजेक्ट की ID |
+| `apiKey` | `LIZARD_API_KEY` | आपकी API की |
+
+सैंडबॉक्स `interpreter` [टेम्प्लेट](/sandboxes/templates) से शुरू होता है, जिसमें Python, Node.js, git और `curl` हैं, पर npm नहीं। कमांड root के रूप में चलती हैं। उसे प्रोजेक्ट के डिफ़ॉल्ट [एनवायरनमेंट](/sandboxes/environments) के वेरिएबल भी मिलते हैं, अगर ऐसा एनवायरनमेंट हो।
+
+## सैंडबॉक्स कब डिलीट होता है? [#when-is-the-sandbox-deleted]
+
+- **रन के अंत में**, अगर `destroyOnComplete: true` है। एरर के बाद भी।
+- **जब आप रन रोकते हैं**, यानी `chat()` के `abortController` से, `destroyOnComplete` हो या न हो। इससे एजेंट भी रुक जाता है।
+- **जब आप `sandbox.destroy` कॉल करते हैं।**
+- **जब `lifetimeMs` पूरा हो जाता है**, चाहे रन बीच में ही हो। नया मैसेज इसे नहीं बढ़ाता।
+
+बनने से डिलीट होने तक Small सैंडबॉक्स का खर्च $0.0162 प्रति घंटा है, इंतज़ार का समय मिलाकर। टोकन का बिल Anthropic भेजता है।
+
+## सीमाएँ [#limits]
+
+- **फ़ाइलें:** `fs.read` और `fs.write` में हर फ़ाइल 4 MiB तक की हो सकती है। इससे बड़ी फ़ाइलें किसी कमांड से भेजें, जैसे `curl`।
+- **आउटपुट:** stdout और stderr, हर एक के लिए 10 MiB। इससे ज़्यादा प्रिंट करने वाली कमांड रोक दी जाती है।
+- **इनपुट:** कमांड stdin से नहीं पढ़ सकती।
+- **स्नैपशॉट और फ़ोर्क:** सपोर्ट नहीं है, इसलिए हर नया सैंडबॉक्स `setup` फिर से चलाता है। `snapshot: 'none'` ही रखें।
+- **नेटवर्क:** सैंडबॉक्स को पूरा इंटरनेट एक्सेस मिलता है। `network: 'deny'` वाली पॉलिसी सैंडबॉक्स बनने से पहले ही फ़ेल हो जाती है। होस्ट सीमित करने के लिए [Lizard SDK](/sandboxes/network) इस्तेमाल करें।
+
+## अगर कुछ गड़बड़ हो [#if-something-goes-wrong]
+
+| क्या दिखता है | क्या करें |
+|---|---|
+| `npm error ERESOLVE` | npm ने नया TanStack पैकेज ले लिया। स्टेप 1 में दिए वर्शन इंस्टॉल करें |
+| `Set LIZARD_PROJECT_ID or pass projectId.` | इस वेरिएबल में प्रोजेक्ट की ID डालें |
+| `Project … not found` | `LIZARD_PROJECT_ID` में ID होनी चाहिए, नाम नहीं |
+| `setup step failed` | मैसेज में कमांड और उसका एग्ज़िट कोड लिखा होता है। सैंडबॉक्स तब तक डिलीट हो चुका होता है |
+| न जवाब आता है, न exception | स्ट्रीम में `RUN_ERROR` टाइप का chunk खोजें। वजह उसके `message` में होती है |
+| `spawn /root/.local/bin/claude ENOENT` | सैंडबॉक्स में Claude Code इंस्टॉल नहीं है। स्टेप 3 की `setup` लाइन जाँचें |
+| `File exceeds the 4 MiB write limit.` | फ़ाइल को सैंडबॉक्स के अंदर से डाउनलोड करें |
+| `Command output exceeded 10 MiB per stream.` | आउटपुट को फ़ाइल में भेजें |
+| `Sandbox is not running (paused)` | इसे Lizard SDK से फिर से शुरू करें: `Sandbox.connect(id)`, फिर `resume()` |
+
+## ये भी देखें [#related]
+
+- [Claude Agent SDK](/sandboxes/claude-agent-sdk): यही एजेंट TanStack AI के बिना, TypeScript और Python में
+- [Vercel AI SDK](/sandboxes/vercel-ai-sdk): मॉडल को कोड चलाने वाला टूल दें
+- [सैंडबॉक्स में Claude Code](/sandboxes/guides/claude-code): इसे अपने टर्मिनल से चलाएँ
+- [आइसोलेशन और सुरक्षा](/sandboxes/security): एक सैंडबॉक्स दूसरे से कैसे अलग रहता है
+- [TanStack AI में Sandboxes](https://tanstack.com/ai/latest/docs/sandbox/overview): TanStack की अपनी गाइड

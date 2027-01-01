@@ -1,165 +1,141 @@
 ---
-title: "Managed Postgres: 接続文字列とセットアップ"
-description: "Lizard に PostgreSQL 18 データベースを追加し、接続文字列と PG 変数を確認し、参照でサービスに接続し、マイグレーションを実行してストレージを拡張します。"
+title: "Managed Postgres: 接続、移行、バックアップ"
+description: "Lizard で PostgreSQL を作成し、Node.js や Python のアプリから接続。マイグレーション、ディスクの拡張、バックアップも解説。"
 ---
-
-<span id="managed-postgres" />
 
 # Managed Postgres
 
-Lizard (lizard.build) の Managed Postgres は、`lizard add postgres` でプロジェクトに追加する PostgreSQL データベースです。新しいデータベースはデフォルトで PostgreSQL 18 で動作します。Lizard は接続文字列を `DATABASE_URL` に、その構成要素を `PGHOST`、`PGPORT`、`PGUSER`、`PGPASSWORD`、`PGDATABASE` に格納し、サービスは `${{postgres.DATABASE_PRIVATE_URL}}` のような参照で値を読み取ります。データベースはアプリと同じ CPU、メモリ、ストレージの [料金](/platform/billing#resource-rates) で課金され、ダッシュボードには SQL エディターが用意されています。概要と料金については、[Managed Postgres のページ](https://lizard.build/ja/postgres) を参照してください。
+プロジェクトに PostgreSQL データベースを作成し、アプリを接続します。[Lizard CLI](/install) と、アプリのあるプロジェクトが必要です。ここではアプリの名前を `web` とします。
 
-<span id="provision" />
-
-## プロビジョニング
+## 1. データベースを作成する [#1-create-the-database]
 
 ```bash
 lizard add postgres
 ```
 
-最初の Postgres アドオンの名前は `postgres` なので、`${{postgres.DATABASE_URL}}` はすぐに使えます。
+最初のデータベースの名前は `postgres` で、PostgreSQL 18 が動きます。リージョンは、`--region` を渡さなければ `us-east-1` です。
 
-<span id="environment-variables" />
+## 2. アプリを接続する [#2-connect-your-app]
 
-## 環境変数
+```bash
+lizard secrets set DATABASE_URL='${{postgres.DATABASE_PRIVATE_URL}}' \
+  --service web
+```
 
-このアドオンは、標準的な接続変数一式を公開します:
+これで、アプリ `web` にプライベートの接続文字列が渡り、アプリが再起動します。コードでこの値を読み取ります。Node.js ではパッケージ `pg`、Python では `psycopg[binary]` を使います。
 
-| 変数 | 説明 |
-|----------|-------------|
-| `DATABASE_URL` | パブリックエンドポイント経由の完全な接続文字列 (`postgresql://…`) |
-| `DATABASE_PRIVATE_URL` | プロジェクトのプライベートネットワーク経由の接続文字列 (`<name>.lizard.internal:5432`) |
-| `PGHOST` | ホスト |
-| `PGPORT` | ポート |
-| `PGUSER` | ユーザー |
-| `PGPASSWORD` | パスワード |
-| `PGDATABASE` | データベース名 |
-| `POSTGRES_USER` | ユーザーのエイリアス |
-| `POSTGRES_DB` | データベースのエイリアス |
-| `POSTGRES_PASSWORD` | パスワードのエイリアス |
-
-<span id="postgres-connection-string" />
-
-## Postgres 接続文字列
-
-各データベースには 2 つの接続文字列があります。どちらもユーザー `postgres` とデータベース `postgres` を使用します:
-
-| 変数 | 使用元 | 形式 |
-|---|---|---|
-| `DATABASE_PRIVATE_URL` | 同じプロジェクトかつ同じリージョンのサービス | `postgresql://postgres:<password>@<name>.lizard.internal:5432/postgres` |
-| `DATABASE_URL` | 手元のマシン、CI、または別のプロジェクトや別のリージョンのサービス | `postgresql://postgres:<password>@<host>:<port>/postgres` |
-
-`<name>` はデータベースがプライベートアドレスを得たときの名前で、最初のデータベースでは `postgres` です。データベースの名前を変更しても変わりません。パブリックなホストとポートは Lizard がデータベースの作成時に割り当てます。ホストは手入力せずに `DATABASE_PRIVATE_URL`、`DATABASE_URL`、`PGHOST`、`PGPORT` から読み取ってください。
-
-プライベートアドレスは、同じプロジェクトかつ同じリージョンのサービスからのみ機能します。[プライベートネットワーク](/networking#private-networking) を参照してください。別のリージョンのサービスは `DATABASE_URL` を使う必要があります。プライベートアドレスを使わせるには、サービスと同じリージョンにデータベースを作成します: `lizard add postgres --region <code>`。
-
-ほとんどのドライバーは、この文字列をそのまま受け付けます:
-
-```js
-// Node.js with pg
+```ts
 import pg from 'pg';
+
 const pool = new pg.Pool({ connectionString: process.env.DATABASE_URL });
+const { rows } = await pool.query('select now()');
 ```
 
 ```python
-# Python with psycopg
-import os, psycopg
-conn = psycopg.connect(os.environ["DATABASE_URL"])
+import os
+import psycopg
+
+with psycopg.connect(os.environ["DATABASE_URL"]) as conn:
+    print(conn.execute("select now()").fetchone())
 ```
 
-`psql` やその他の libpq ツールは `PG*` 変数を読み取るため、引数なしで接続できます。
+ほとんどのライブラリと ORM では、この文字列をそのまま使えます。
 
-<span id="how-do-i-see-the-connection-string" />
-
-### 接続文字列はどこで確認できますか?
-
-- **ダッシュボード:** プロジェクトでデータベースを開きます。**Overview** タブには、`DATABASE_URL` とプライベート URL がコピーボタン付きで表示されます。**Secrets** タブには、すべての接続変数と、サービスに貼り付ける `${{…}}` 参照が一覧表示されます。
-- **CLI:** `lizard run --service postgres -- printenv DATABASE_URL` はパブリックな接続文字列を出力します。パスワードが含まれているため、ログやチャットに貼り付けないでください。
-
-この文字列は認証情報です。シークレットにコピーするのではなく、参照でサービスから指定してください。そうすれば、サービスはデプロイのたびに現在の値を受け取ります。
-
-<span id="connect-a-service" />
-
-## サービスを接続
-
-利用側のサービスからプライベート接続文字列を参照し、再デプロイします:
+## 3. 手元のコンピューターから開く [#3-open-it-from-your-computer]
 
 ```bash
-lizard secrets set DATABASE_URL='${{postgres.DATABASE_PRIVATE_URL}}' --service api
-lizard redeploy --service api
+lizard run --service postgres -- sh -c 'psql "$DATABASE_URL"'
 ```
 
-参照はデプロイ時に解決されるため、利用側の各サービスは次回のデプロイ時にアドオンの現在の値を取得します。プロジェクト外や別のリージョンのクライアントには、代わりに `DATABASE_URL` を使用してください。プロジェクト内のすべてのサービスには、アドオンのパブリックな `DATABASE_URL` も最も低い優先順位で渡されます。明示的な参照はこれを上書きします。
+手元のコンピューターに `psql` が必要です。公開アドレスとパスワードは、`lizard run` が渡します。
 
-接続文字列を表示せずに、手元のマシンから接続を確認します:
+ダッシュボードでデータベースを開くと、ブラウザで SQL を実行し、テーブルを編集できます。
+
+![Postgres データベースのテーブルブラウザ: 左に 5 つのテーブル、右にテーブル orders の行](/images/postgres-data.webp)
+
+## 接続文字列の使い分け [#which-connection-string-do-i-use]
+
+| 変数 | 使える場所 | 形式 |
+|---|---|---|
+| `DATABASE_PRIVATE_URL` | 同じプロジェクトとリージョンのサービス | `postgresql://postgres:…@postgres.lizard.internal:5432/postgres` |
+| `DATABASE_URL` | どこからでも | `postgresql://postgres:…@<host>:<port>/postgres` |
+
+ユーザーもデータベースも、名前は `postgres` です。ダッシュボードの**概要**タブには、両方の文字列がコピーボタン付きで表示されます。公開の文字列を表示するには:
 
 ```bash
-lizard run --service postgres -- sh -c 'psql "$DATABASE_URL" -c "SELECT 1"'
+lizard run --service postgres -- printenv DATABASE_URL
 ```
 
-`lizard run --service postgres` は、データベースのパブリックな接続値を使って手元のマシンでコマンドを実行するため、ローカルに `psql` がインストールされている必要があります。`lizard run --service api` では、`${{…}}` 参照がそのままの文字列として渡されます。[`lizard run`](/cli/run) を参照してください。
+文字列にはパスワードが含まれるので、ログやチャットに残さないでください。サービスでは、コピーではなく[参照](/variables#references)を使います。
 
-<span id="run-migrations-on-deploy" />
+個別の値もあります: `PGHOST`、`PGPORT`、`PGUSER`、`PGPASSWORD`、`PGDATABASE`、そして `POSTGRES_USER`、`POSTGRES_PASSWORD`、`POSTGRES_DB`。データベースは、TLS ありの接続もなしの接続も受け付けます。ライブラリが TLS を必須とする場合は、公開の文字列に `?sslmode=require` を付けます。
 
-## デプロイ時にマイグレーションを実行
-
-マイグレーションには pre-deploy コマンドを使用します。このコマンドは start コマンドも設定されている場合にだけ、すべてのコンテナの起動時に `sh -c "<pre> && exec <start>"` として実行されます。つまり、レプリカごと、再起動ごとに実行されます。マイグレーションは何度実行しても、同時に実行しても安全で、新旧両方のアプリケーションで動くようにしてください:
+## デプロイのたびにマイグレーションを実行する [#run-migrations-on-each-deploy]
 
 ```bash
-lizard service set api --set preDeployCommand="npm run migrate" --set startCommand="npm start"
-lizard redeploy --service api
+lizard service set web \
+  --set preDeployCommand="npm run migrate" \
+  --set startCommand="npm start"
+lizard redeploy --service web
 ```
 
-Django アプリの場合、コマンドは `python manage.py migrate` です。[Django ガイド](/framework-guides/django) と [Pythonアプリホスティング](https://lizard.build/ja/blog/python-app-hosting#django-postgres-and-celery-need-separate-checks) を参照してください。[Umami](/guides/umami) と [Flowise](/guides/flowise) のガイドでは、Managed Postgres 上で動くアプリ全体の構成を紹介しています。
+最初のコマンドは、コンテナが起動するたびに、アプリの起動前に実行されます。レプリカが複数あると同時に 2 回実行されることがあるので、ロックを取るマイグレーションツールを使います。このコマンドには起動コマンドも必要です。`dockerfilePath` なしで起動コマンドを設定すると、[Lizard のビルド方法](/concepts/build-pipeline#build-start-and-pre-deploy-commands)も変わります。
 
-<span id="browse-and-query-data" />
+## バージョンを選ぶ [#choose-the-version]
 
-## データの参照とクエリ
+CLI は PostgreSQL 18 を作成します。15、16、17 を使うには REST API を使います。`PROJECT_ID` は、[リンクしたフォルダ](/cli/projects#lizard-link)で `lizard status --json` が表示する `projectId` です。
 
-ダッシュボードの **Postgres editor** (`lizard open`) を開いて、SQL を実行し、テーブルを直接参照できます。一時的なローカル作業には、アドオンの接続値を使ってコマンドを実行します:
+```bash tab=rest
+curl -X POST https://lizard.build/api/projects/$PROJECT_ID/addons \
+  -H "Authorization: Bearer $LIZARD_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{"type": "postgres", "config": {"version": "16"}}'
+```
+
+ダッシュボードは PostgreSQL 15 を作成します。バージョンは後から変更できません。新しいデータベースを作成し、[データをコピー](/platform/storage-and-recovery#back-up-postgres)します。
+
+## ディスクを増やす [#grow-the-disk]
 
 ```bash
-lizard run --service postgres -- sh -c 'exec psql "$DATABASE_URL"'
+lizard scale --service postgres --storage 4096
 ```
 
-<span id="grow-storage" />
+新しいデータベースの容量は 1 GB です。有料プランでは、2048、4096、8192、16384 MB に増やせます。ディスクは減らせません。Lizard がデータをコピーしている間、データベースは使えません。ディスクの使用量は `lizard metrics --service postgres` で確認します。
 
-## ストレージを拡張
-
-データボリュームは拡張のみ可能です:
+## データベースをもう 1 つ追加する [#add-another-database]
 
 ```bash
-lizard scale --service postgres --storage 8192
+lizard add postgres -n analytics
+lizard secrets set ANALYTICS_URL='${{analytics.DATABASE_PRIVATE_URL}}' \
+  --service web
 ```
 
-指定できるサイズは 512、1024、2048、4096、8192、16384 MB です。拡張中、Lizard はデータベースを停止し、データをより大きなボリュームにコピーしてから再起動します。そのため短時間のダウンタイムが発生します。一時停止中のデータベースは、先に [`lizard resume`](/cli/pause) で再開してください。
+プロジェクトにデータベースが 2 つある場合は、すべてのサービスに `DATABASE_URL` の参照を設定します。設定しないと、どちらかの文字列が渡されます。
 
-<span id="multiple-databases" />
+## バックアップする [#back-up]
 
-## 複数のデータベース
-
-2 つ目の Postgres を追加すると、自動生成された名前が付きます（例: `postgres-autumn-bear`）。明示的に参照してください:
+> Lizard には、自分で復元できるバックアップも、ポイントインタイムリカバリもありません。データベースを定期的にエクスポートし、リスクのあるマイグレーションの前にも必ずエクスポートしてください。
 
 ```bash
-lizard add postgres
-lizard secrets set ANALYTICS_URL='${{postgres-autumn-bear.DATABASE_PRIVATE_URL}}' --service api
+lizard run --service postgres -- \
+  sh -c 'pg_dump "$DATABASE_URL" > backup.sql'
 ```
 
-<span id="backups-and-restore" />
+データベースと同じバージョンか、それより新しい `pg_dump` を使います。ファイルの復元方法は、[バックアップと復元](/platform/storage-and-recovery)を参照してください。
 
-## バックアップとリストア
+## うまくいかないとき [#if-something-goes-wrong]
 
-定期バックアップやポイントインタイムリカバリを利用できるとは限りません。リスクのあるマイグレーションの前には、自分でデータベースをエクスポートし、別のデータベースでリストアをテストしてください。たとえば、ローカルに `pg_dump` 18 以降がインストールされている場合は次のようにします:
+| 表示される内容 | 対処 |
+|---|---|
+| `could not translate host name "postgres.lizard.internal"` | プライベートアドレスは、同じプロジェクトとリージョンのサービスからしか使えない。`DATABASE_URL` を使う。 |
+| `ECONNREFUSED` または `connection refused` | データベースが一時停止中か再起動中。`lizard ps` を確認し、`lizard resume postgres` を実行する。 |
+| `pg_dump: error: aborting because of server version mismatch` | 新しい `pg_dump` をインストールする。 |
+| データベースのログに `No space left on device` が出る | [ディスクを増やす](#grow-the-disk)。 |
+| アプリが別のデータベースに接続する | サービスに、参照を使った `DATABASE_URL` を設定する。 |
 
-```bash
-lizard run --service postgres -- sh -c 'pg_dump "$DATABASE_URL" > backup.sql'
-```
+## 関連ページ [#related]
 
-リストアの計画については、[ストレージとリカバリ](/platform/storage-and-recovery) を参照してください。
-
-<span id="see-also" />
-
-## 関連項目
-
-- [Managed Addons](/addons)：命名、参照、ダッシュボードのブラウザー。
-- [サービス間参照](/variables/references)：参照構文と解決方法。
+- [バックアップと復元](/platform/storage-and-recovery): ダンプや削除したデータベースを復元する。
+- [変数](/variables): 参照の仕組み。
+- [Django](/framework-guides/django)、[Rails](/framework-guides/rails)、[Umami](/guides/umami): Managed Postgres を使うアプリ。
+- [`lizard add`](/cli/apps#lizard-add): すべてのオプション。

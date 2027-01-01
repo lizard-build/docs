@@ -1,0 +1,135 @@
+---
+title: "Sandbox для Inspect AI: запуск evals в облаке"
+description: "Evals Inspect AI со своим sandbox Lizard на каждый сэмпл: установите inspect-lizard, задайте sandbox lizard, запускайте сэмплы параллельно, без Docker на машине."
+---
+
+# Inspect AI
+
+`inspect-lizard` добавляет провайдер sandbox с именем `lizard` в Inspect AI, фреймворк для тестирования моделей от UK AI Security Institute. Каждый сэмпл теста получает свой sandbox Lizard для инструментов вроде `bash` и `python`. Inspect, scorer и вызов модели остаются на вашей машине, и Docker на ней не нужен.
+
+Нужны аккаунт Lizard на тарифе Pro или в пробном периоде на 7 дней, [API-ключ](/api-keys), Python 3.11 или новее и ключ к модели, которую вы тестируете.
+
+## 1. Установите пакет [#1-install-the-package]
+
+```bash
+pip install inspect-lizard anthropic
+```
+
+Пакету нужен `inspect-ai` версии 0.3.280 или новее, но ниже 0.4. Ещё ему нужен Lizard SDK ниже 0.2, поэтому, если другому вашему коду нужен SDK 1.0, создайте отдельное виртуальное окружение. `anthropic` нужен для модели из этого примера.
+
+## 2. Задайте ключи [#2-set-your-keys]
+
+```bash
+export LIZARD_API_KEY="liz_..."
+export LIZARD_PROJECT_ID="proj_123"
+export ANTHROPIC_API_KEY="sk-ant-..."
+```
+
+`LIZARD_PROJECT_ID` принимает ID проекта, а не его имя. [Lizard CLI](/install) показывает его по команде `lizard project list --json`. Эти ключи остаются в вашем процессе. Sandbox получает только то, что даёт ему [окружение](/sandboxes/environments) проекта по умолчанию: переменные, инструкции и доступ к GitHub.
+
+## 3. Запустите тест [#3-run-an-eval]
+
+```python filename="count_errors.py"
+from inspect_ai import Task, task
+from inspect_ai.dataset import Sample
+from inspect_ai.scorer import includes
+from inspect_ai.solver import generate, use_tools
+from inspect_ai.tool import bash
+from inspect_lizard import LizardSandboxConfig
+
+
+@task
+def count_errors():
+    return Task(
+        dataset=[
+            Sample(
+                input="How many lines of app.log contain ERROR?",
+                target="2",
+                files={"app.log": "ERROR a\nok\nERROR b\n"},
+            )
+        ],
+        solver=[use_tools(bash()), generate()],
+        scorer=includes(),
+        sandbox=("lizard", LizardSandboxConfig(lifetime_ms=600_000)),
+    )
+```
+
+Запустите его с моделью, которую хотите протестировать:
+
+```bash
+inspect eval count_errors.py --model anthropic/claude-sonnet-5-6
+```
+
+Перед стартом модели Inspect копирует `files` сэмпла в sandbox и запускает там его скрипт `setup`.
+
+### Запустите в Lizard свой готовый тест [#use-lizard-with-an-eval-you-have]
+
+Добавьте `--sandbox lizard`. Он заменит sandbox, указанный в задаче, в том числе `docker`:
+
+```bash
+inspect eval my_eval.py --model anthropic/claude-sonnet-5-6 --sandbox lizard
+```
+
+Это работает для тестов, которым нужны только Python и shell. Тестам со своим `Dockerfile` или `compose.yaml` нужны их образы, а пакет их не собирает. Для тестов на основе Docker смотрите [Harbor](/sandboxes/harbor).
+
+## Параметры [#options]
+
+Передайте эти параметры в `LizardSandboxConfig`:
+
+| Параметр | По умолчанию | Что задаёт |
+|---|---|---|
+| `size` | `"small"` | `"small"`, `"medium"` или `"large"`. В пробном периоде Large недоступен |
+| `lifetime_ms` | `1_800_000` | Сколько живёт sandbox одного сэмпла, по умолчанию 30 минут |
+| `project_id` | `LIZARD_PROJECT_ID` | ID вашего проекта |
+| `template` | `"interpreter"` | Единственный [шаблон](/sandboxes/templates), который он принимает: Debian с Python и библиотеками для данных |
+
+API-ключ берётся только из `LIZARD_API_KEY`.
+
+## Сколько сэмплов работает одновременно? [#parallel]
+
+Два, если не увеличить это число через `--max-sandboxes`. Максимум задаёт лимит vCPU вашего тарифа:
+
+| Тариф | На Small | На Medium |
+|---|---|---|
+| Пробный период | `--max-sandboxes 2` | `--max-sandboxes 1` |
+| Pro | `--max-sandboxes 30` | `--max-sandboxes 15` |
+
+На более крупных тарифах лимит выше: смотрите [Лимиты](/platform/limits). Сэмпл, который работает 10 минут на Small, стоит около $0.003.
+
+## Кто удаляет sandbox? [#who-deletes-the-sandboxes]
+
+Inspect удаляет sandbox, когда его сэмпл завершается, в том числе после ошибки. Если sandbox ещё существует к концу `lifetime_ms`, он удаляется в этот момент, поэтому задайте срок больше, чем работает ваш самый медленный сэмпл. Команды этот срок не продлевают.
+
+Чтобы изучить sandbox после запуска, сохраните их с `--no-sandbox-cleanup` и найдите их ID через `lizard sandbox list --project "$LIZARD_PROJECT_ID"`. Когда закончите, удалите каждый:
+
+```bash
+inspect sandbox cleanup lizard brave-otter-k3f9
+```
+
+Команде нужен ID, и она удаляет только те sandbox, которые создал этот пакет.
+
+## Лимиты [#limits]
+
+- Команды выполняются от root. `bash(user="nobody")` запускает их от имени другого пользователя Linux, он должен существовать в sandbox.
+- Inspect сохраняет последние 10 MiB из stdout команды и столько же из stderr, а файлы читает размером до 100 MiB.
+- Команда, которая превысила таймаут, останавливается и не запускается повторно.
+- Каждый сэмпл начинает работу в своей пустой папке внутри `/tmp`. Туда ведут относительные пути из `files`.
+- У команд есть доступ в интернет. Параметра, который его отключает, в пакете нет.
+
+## Если что-то пошло не так [#if-something-goes-wrong]
+
+| Что вы видите | Что сделать |
+|---|---|
+| `Set LIZARD_PROJECT_ID or config.project_id.` | Запишите в переменную ID проекта |
+| `NotFoundError: Project … not found.` | В `LIZARD_PROJECT_ID` должен быть ID, а не имя |
+| `Docker and Compose files are unsupported` | В задаче указан `Dockerfile` или файл Compose. Передайте `LizardSandboxConfig` или используйте Docker |
+| `Unknown sandbox user: …` | Создайте пользователя в `setup` сэмпла или не указывайте `user` |
+| `LimitExceededError` или `The trial runs … vCPU` | На вашем тарифе нет места ещё для одного sandbox, или вы запустили слишком много за короткое время. Уменьшите `--max-sandboxes`, удалите оставленные sandbox или подождите |
+| `NotFoundError` с текстом, что sandbox не найден | Сэмпл работал дольше, чем `lifetime_ms`. Увеличьте это значение |
+
+## Смотрите также [#related]
+
+- [Тесты Harbor](/sandboxes/harbor): Terminal-Bench и другие тесты, которым нужен Docker
+- [Агенты параллельно](/sandboxes/guides/parallel-agents): запуск многих sandbox из своего кода
+- [Исходный код inspect-lizard](https://github.com/lizard-build/integrations/tree/main/packages/inspect-lizard) на GitHub
+- [inspect-lizard на PyPI](https://pypi.org/project/inspect-lizard/)

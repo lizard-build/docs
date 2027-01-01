@@ -1,0 +1,133 @@
+---
+title: "Запуск скрипта Python в облаке: один раз или по расписанию"
+description: "Скрипт Python в облаке: работает весь день, запускается по расписанию, как cron, или отвечает по HTTP. Нужные файлы, pip, uv, Poetry, Pipenv и правила запуска."
+---
+
+# Скрипты Python
+
+Запустите скрипт Python, который работает весь день: цикл, бота или задачи в заданное время. Lizard находит `requirements.txt`, ставит пакеты на Python 3.13 и следит, чтобы скрипт работал. Если скрипт завершается, Lizard запускает его снова.
+
+Для веб-приложения см. [FastAPI](/framework-guides/fastapi), [Django](/framework-guides/django), [Flask](/framework-guides/flask) или [Streamlit](/framework-guides/streamlit).
+
+## Разверните приложение [#deploy]
+
+Этот скрипт выполняет одну задачу каждые десять минут, а другую каждую ночь в 03:00 UTC:
+
+```python filename="main.py"
+import signal
+import sys
+
+from apscheduler.schedulers.blocking import BlockingScheduler
+
+scheduler = BlockingScheduler(timezone="UTC")
+
+
+@scheduler.scheduled_job("interval", minutes=10)
+def check():
+    print("Checking")
+
+
+@scheduler.scheduled_job("cron", hour=3)
+def nightly():
+    print("Running the nightly job")
+
+
+# Lizard sends this signal before it starts a new version.
+signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
+print("Scheduler started")
+scheduler.start()
+```
+
+```text filename="requirements.txt"
+apscheduler<4
+```
+
+```text filename="Procfile"
+web: exec python main.py
+```
+
+Нужны [Lizard CLI](/install) и аккаунт Lizard на тарифе Pro или в 7-дневном пробном периоде. Выполните в папке с этими тремя файлами:
+
+```bash
+lizard up --service jobs --port 0
+```
+
+`--port 0` сообщает Lizard, что скрипт не отдаёт веб-страницу, поэтому Lizard не ждёт порт. Адрес сервис всё равно получает, но по нему ничего не отвечает. Вывод скрипта показывает `lizard logs --service jobs`. Если вместо этого нужен деплой при каждом push в `main`, [подключите GitHub](/deploy/github) и добавьте репозиторий:
+
+```bash
+lizard git connect
+lizard add -r your-org/your-app -n jobs --no-deploy
+lizard port 0 --service jobs
+lizard redeploy jobs
+```
+
+## Какой способ подходит? [#which-way-fits]
+
+| Что вам нужно | Что использовать |
+|---|---|
+| Запустить цикл, бота или много мелких задач | Воркер, как выше. Оставьте одну реплику, иначе каждая задача выполнится дважды |
+| Иногда запускать одну задачу и платить, только пока она работает | Sandbox с [расписанием](/sandboxes/schedules), которое пока есть не в каждом аккаунте |
+| Запустить скрипт один раз, со своими файлами и пакетами | [Sandbox](/sandboxes/quickstart) |
+| Запустить скрипт на своём компьютере с базой данных в Lizard | `lizard run --service postgres -- python script.py` |
+
+При каждом деплое Lizard сначала останавливает старый скрипт, а потом запускает новый. `exec` в `Procfile` передаёт сигнал остановки в Python. Без него остановка занимает до 30 секунд. Если время задачи совпало с перезапуском, она не выполнится. Если это важно, сохраняйте время последнего запуска в [Managed Postgres](/addons/postgres) и проверяйте его при старте.
+
+## Отвечайте по HTTP из скрипта [#serve-http-from-a-script]
+
+Скрипт со своим сервером должен слушать `0.0.0.0` и порт из `PORT`, который задаёт Lizard:
+
+```python filename="server.py"
+import os
+from http.server import BaseHTTPRequestHandler, HTTPServer
+
+
+class Handler(BaseHTTPRequestHandler):
+    def do_GET(self):
+        self.send_response(200)
+        self.end_headers()
+        self.wfile.write(b"Hello from Lizard\n")
+
+
+HTTPServer(("0.0.0.0", int(os.environ["PORT"])), Handler).serve_forever()
+```
+
+Положите его в отдельную папку с пустым `requirements.txt` и разверните как новый сервис без `--port 0`: `lizard up --service web`.
+
+## Менеджеры пакетов [#package-managers]
+
+Lizard берёт первое совпадение. Один из этих файлов нужен в проекте, даже если скрипт использует только стандартную библиотеку. Достаточно пустого `requirements.txt`.
+
+| Что есть в проекте | Что делает Lizard |
+|---|---|
+| `uv.lock` или `[tool.uv]` | `uv sync --no-dev`. Задайте `package = false` в `[tool.uv]` |
+| `Pipfile` | `pipenv install --deploy --system`. Закоммитьте актуальный `Pipfile.lock` |
+| `poetry.lock` или `[tool.poetry]` | `poetry install --only=main`. Задайте `package-mode = false` в `[tool.poetry]` |
+| `requirements.txt` | `pip install -r requirements.txt` |
+| Только `pyproject.toml` или `setup.py` | Сборка останавливается. Добавьте `requirements.txt` |
+
+С uv или Poetry начните команду в `Procfile` с `uv run --no-sync` или `poetry run`. Например: `web: uv run --no-sync python main.py`.
+
+## Команда запуска и версия Python [#start-command-and-python-version]
+
+Сначала Lizard берёт строку `web:` из `Procfile`, для воркеров тоже. Другие имена, такие как `worker:`, он игнорирует. Используйте в этой строке одинарные кавычки: двойные её ломают.
+
+Если строки `web:` нет, Lizard запускает Django, когда есть `manage.py`, иначе первый найденный файл из списка: `app.py`, `main.py`, `server.py`, `wsgi.py`, `asgi.py` и `run.py`. Файл, в котором упомянут FastAPI, запускается через Uvicorn, а файл с Flask через Gunicorn, оба на порту 8000. Если `main.py`, `server.py` или `run.py` запускает собственный сервер в блоке `if __name__`, Lizard выполняет сам файл.
+
+Версию Python Lizard берёт из `.python-version`, `.tool-versions` или `requires-python`, например `3.12`. Если в той же папке есть `package.json` или `go.mod`, Lizard собирает проект не на Python, а на языке этого файла.
+
+## Если что-то пошло не так [#if-something-goes-wrong]
+
+| Что вы видите | Что сделать |
+|---|---|
+| Скрипт запускается снова и снова | Он завершается, когда сделает свою работу. Перенесите её в цикл или планировщик либо используйте sandbox |
+| Сборка останавливается на `pip install --no-cache-dir -e .` | Добавьте `requirements.txt` |
+| `ModuleNotFoundError` | Добавьте пакет в `requirements.txt`. С uv или Poetry запускайте скрипт через `uv run --no-sync` или `poetry run` |
+| Сервис ждёт порт и не проходит проверку готовности | Выполните `lizard port 0 --service jobs`, затем `lizard redeploy jobs` |
+| `Syntax error: "(" unexpected` | Используйте одинарные кавычки в `Procfile` |
+
+## Смотрите также [#related]
+
+- [Воркеры](/deploy/workers): очереди, реплики и перезапуски
+- [Переменные](/variables): API-ключи и адреса баз данных
+- [Логи, метрики, события](/observability)
+- [Telegram-бот](/guides/telegram-bot): полный воркер на Python

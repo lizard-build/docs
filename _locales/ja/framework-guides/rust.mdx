@@ -1,0 +1,126 @@
+---
+title: "Rust アプリを Dockerfile でデプロイする"
+description: "axum、Actix、Rocket の Rust Web サーバーを公開。短い Dockerfile、ポート、Managed Postgres と sqlx、エラー対処を解説。"
+---
+
+# Rust
+
+axum、Actix Web、Rocket などの Rust の Web サーバーを公開します。下の Dockerfile をプロジェクトに追加すると、Lizard がリリース用のバイナリをビルドし、Debian で実行します。
+
+## デプロイする [#deploy]
+
+[Lizard CLI](/install) と、Pro または 7 日間のトライアルの Lizard アカウントが必要です。次のファイルを `Cargo.toml` と同じ場所に置き、`hello` を自分のパッケージ名に置き換えます。
+
+```dockerfile filename="Dockerfile"
+FROM rust:1-slim-bookworm AS build
+WORKDIR /app
+COPY . .
+RUN cargo build --release --locked
+
+FROM debian:bookworm-slim
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends ca-certificates \
+ && rm -rf /var/lib/apt/lists/*
+COPY --from=build /app/target/release/hello /usr/local/bin/hello
+EXPOSE 8080
+CMD ["hello"]
+```
+
+次に、デプロイします。Lizard はポートを `EXPOSE` から読み取ります。
+
+```bash
+lizard up --service web
+```
+
+Lizard はフォルダをアップロードしてビルドし、アプリのアドレスを表示します。代わりに `main` へのプッシュのたびにデプロイするには、[GitHub を接続](/deploy/github)し、リポジトリを追加します。
+
+```bash
+lizard git connect
+lizard add -r your-org/your-app -n web
+```
+
+## プロジェクトに必要なもの [#what-the-project-needs]
+
+アプリは `0.0.0.0` で、Lizard が設定する `PORT` のポートを待ち受ける必要があります。次のコードは、これだけで動くアプリです。
+
+```rust filename="src/main.rs"
+use axum::{Router, routing::get};
+
+#[tokio::main]
+async fn main() {
+    let port = std::env::var("PORT").unwrap_or_else(|_| "8080".to_string());
+    let app = Router::new().route("/", get(|| async { "Hello from Lizard\n" }));
+
+    let listener = tokio::net::TcpListener::bind(format!("0.0.0.0:{port}"))
+        .await
+        .unwrap();
+    println!("Listening on {port}");
+    axum::serve(listener, app).await.unwrap();
+}
+```
+
+```toml filename="Cargo.toml"
+[package]
+name = "hello"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+axum = "0.8"
+tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
+```
+
+- **ロックファイル:** `Cargo.lock` をコミットします。ファイルがないか古いと、`--locked` がビルドを止めます。
+- **ビルドフォルダ:** `target` を `.gitignore` と `.dockerignore` に追加します。追加しないと、アップロードが非常に大きくなります。
+- **Rust のバージョン:** 最新の安定版です。固定するには、最初の行に `rust:1.101-slim-bookworm` のように書きます。
+- **ファイル:** イメージに入るのはプログラムだけです。テンプレートやアセットは `include_str!` でプログラムに埋め込むか、2 番目のステージに `COPY` の行を追加します。
+- **Cargo ワークスペース:** Dockerfile をルートに置き、`cargo build` に `-p hello` を追加します。
+- **Rocket:** `PORT` を読み取りません。[変数](/variables)に `ROCKET_ADDRESS=0.0.0.0` と `ROCKET_PORT=8080` を設定します。
+
+## データベースを追加する [#add-a-database]
+
+プロジェクトに Managed Postgres を追加します。`lizard ps` で `running` と表示されたら、そのアドレスをサービスに渡します。
+
+```bash
+lizard add postgres
+lizard secrets set DATABASE_URL='${{postgres.DATABASE_PRIVATE_URL}}' --service web
+```
+
+シングルクォートは外さないでください。[参照](/variables#references)を値に置き換えるのは、シェルではなく Lizard です。`lizard add` が `postgres` 以外の名前を表示した場合は、その名前を使います。sqlx では、アプリの起動時に接続し、`migrations/` のファイルを実行します。
+
+```bash
+cargo add sqlx --features runtime-tokio,postgres
+```
+
+```rust
+let url = std::env::var("DATABASE_URL").expect("DATABASE_URL is not set");
+let pool = sqlx::PgPool::connect(&url).await.unwrap();
+sqlx::migrate!().run(&pool).await.unwrap();
+```
+
+`migrate!` は、ビルド時にファイルをプログラムに埋め込みます。レプリカが複数ある場合は sqlx がロックを取るので、マイグレーションを実行するのは 1 つだけです。
+
+## 変数を設定する [#set-variables]
+
+```bash
+lizard secrets set RUST_LOG=info API_KEY=... --service web
+```
+
+[変数](/variables)は `std::env::var` で読み取ります。値を変えると、サービスはビルドをやり直さずに再起動します。ビルドには変数が渡らないので、`env!("API_KEY")` は使えません。
+
+## うまくいかないとき [#if-something-goes-wrong]
+
+| 表示される内容 | 対処 |
+|---|---|
+| `"/app/target/release/hello": not found` | Dockerfile に自分のパッケージ名か `[[bin]]` の名前を書く |
+| ビルドが `openssl-sys` で止まる | `cargo build` の前に `RUN apt-get update && apt-get install -y pkg-config libssl-dev` を追加し、2 番目のステージのパッケージに `libssl3` を追加する |
+| ビルド中に `sqlx::query!` が `DATABASE_URL` を求める | 手元のコンピューターで `cargo sqlx prepare` を実行し、`.sqlx` フォルダをコミットする |
+| `/app/hello: no such file or directory` | Lizard が Dockerfile を見つけられなかった。`Cargo.toml` と同じ場所に置く |
+| アプリが healthy にならない | `0.0.0.0` と `PORT` で待ち受ける。[healthy にならない](/deploy/troubleshooting#never-healthy)を参照 |
+
+## 関連ページ [#related]
+
+- [Dockerfile からデプロイ](/deploy/dockerfile): ポート、ビルドキャッシュ、モノレポ
+- [ワーカー](/deploy/workers): ポートを使わない Rust プロセス
+- [Managed Postgres](/addons/postgres)
+- [検証済みバージョン](/framework-guides/validation)

@@ -1,0 +1,177 @@
+---
+title: "Агенты для кода параллельно: у каждого свой sandbox"
+description: "Запускайте много агентов Claude Code или Codex сразу: sandbox на каждую задачу или несколько попыток из форка или снимка. Сравните diff и оставьте один."
+---
+
+# Агенты параллельно
+
+Чтобы запустить несколько агентов для кода одновременно, дайте каждому свой sandbox: тогда ни один агент не видит файлы, порты и процессы другого. Для разных задач запускайте каждый sandbox из одного снимка. Для нескольких попыток решить одну задачу [сделайте форк](/sandboxes/pause-snapshot-fork) одного подготовленного sandbox, до 100 копий, соберите diff и оставьте лучший.
+
+Нужны `@lizard-build/sdk`, [API-ключ](/api-keys), не ограниченный областями доступа, в `LIZARD_API_KEY` и агент, подключённый к проекту: выполните `lizard link --project my-project`, затем `lizard agents add anthropic`.
+
+| | Форк | Снимок |
+|---|---|---|
+| Для чего подходит | Несколько попыток решить одну задачу, сейчас | Много задач, сегодня или на следующей неделе |
+| Что вы получаете | Все копии за один вызов | Сохранённую машину, из которой запускаете sandbox по одному |
+| Первый sandbox | Должен работать | Можно удалить |
+| Что копируется | Файлы, размер, переменные, сетевые правила | Файлы и размер |
+
+## 1. Подготовьте одну машину [#1-prepare-one-machine]
+
+Один раз клонируйте репозиторий и установите его пакеты. С ними запускается каждая копия.
+
+```ts filename="agents.ts"
+import { setTimeout as sleep } from 'node:timers/promises';
+import { LimitExceededError, Lizard, Sandbox } from '@lizard-build/sdk';
+
+const lizard = new Lizard({ project: 'my-project' });
+const APP = '/workspace/app';
+const HOUR = 60 * 60 * 1000;
+
+const machine = await lizard.create('claude', { size: 'small', timeoutMs: HOUR });
+const setup = await machine.process.exec(
+  'git clone -q https://github.com/your-org/your-app app && cd app && npm ci',
+  { workdir: '/workspace', timeoutMs: 600_000 },
+);
+if (setup.exitCode !== 0) throw new Error(setup.stderr);
+```
+
+Для приватного репозитория смотрите, [как передать токен GitHub](/sandboxes/guides/background-agent#own-token).
+
+## 2. Запустите одного агента и возьмите его diff [#2-run-one-agent-and-take-its-diff]
+
+Этот код отправляет промпт, ждёт завершения, запускает ваши тесты и возвращает diff. Его используют оба способа ниже.
+
+```ts
+async function runAgent(sandbox: Sandbox, prompt: string) {
+  const api = `/api/sandboxes/${sandbox.sandboxId}`;
+  const { promptId } = await lizard.platform.post<{ promptId: string }>(
+    `${api}/prompt`,
+    { provider: 'claude', prompt, cwd: APP }, // or 'codex' with its template
+  );
+  let status = 'running';
+  while (status === 'running' || status === 'queued') {
+    await sleep(5000);
+    const answer = await lizard.platform.get<{ prompt: { status: string } }>(
+      `${api}/prompts/${promptId}`,
+    );
+    status = answer.prompt.status;
+  }
+  if (status !== 'finished') throw new Error(`The agent stopped: ${status}`);
+
+  const options = { workdir: APP, timeoutMs: 600_000 };
+  const tests = await sandbox.process.exec('npm test', options);
+  const patch = await sandbox.process.exec(
+    'git add -A && git diff --cached --binary origin/HEAD > /tmp/agent.patch',
+    options,
+  );
+  if (patch.exitCode !== 0) throw new Error(patch.stderr);
+  const diff = await sandbox.fs.read('/tmp/agent.patch');
+  return { passed: tests.exitCode === 0, diff };
+}
+```
+
+Diff берётся относительно `origin/HEAD`, поэтому в нём есть и то, что агент закоммитил.
+
+## 3. Решите одну задачу несколько раз [#3-try-one-task-several-times]
+
+```ts
+const task = 'Fix the time zone bug in src/dates.ts and add a test.';
+const forks = await machine.fork({ count: 4, timeoutMs: HOUR });
+const tries = await Promise.allSettled(
+  forks.map(async (fork) => {
+    if (!fork.sandbox) throw new Error(fork.error);
+    try {
+      return await runAgent(fork.sandbox, task);
+    } finally {
+      await fork.sandbox.kill();
+    }
+  }),
+);
+const good = tries
+  .flatMap((t) => (t.status === 'fulfilled' && t.value.passed ? [t.value] : []))
+  .sort((a, b) => a.diff.length - b.diff.length);
+console.log(good[0]?.diff ?? 'No try passed the tests.');
+```
+
+Этот код оставляет самый короткий diff, который проходит тесты. Можно и прочитать все diff самому или поручить выбор модели. Сохраните лучший как `best.patch` и выполните `git apply best.patch` в своём репозитории. Когда копии больше не нужны, вызовите `machine.kill()`.
+
+В копиях есть и диалоги первого sandbox. Сначала дайте агенту прочитать там код, затем отправьте каждой копии её промпт с этим `conversationId`, и каждая попытка начнётся с того, что агент уже узнал.
+
+## 4. Выполните разные задачи через очередь [#4-run-different-tasks-with-a-queue]
+
+Сделайте снимок, удалите первую машину, и пусть фиксированное число воркеров берёт задачи из списка:
+
+```ts
+const snapshot = await machine.snapshot('app-ready');
+await machine.kill();
+
+async function createWhenFree() {
+  for (;;) {
+    try {
+      const from = { snapshotId: snapshot.id, timeoutMs: HOUR };
+      return await lizard.create('claude', { size: 'small', ...from });
+    } catch (err) {
+      if (!(err instanceof LimitExceededError)) throw err;
+      await sleep((err.retryAfterS ?? 15) * 1000);
+    }
+  }
+}
+
+const queue = ['Add tests for src/cart.ts', 'Remove the old API client'];
+async function worker() {
+  for (let task = queue.shift(); task; task = queue.shift()) {
+    const sandbox = await createWhenFree();
+    try {
+      console.log(task, await runAgent(sandbox, task));
+    } catch (err) {
+      console.error(task, err);
+    } finally {
+      await sandbox.kill();
+    }
+  }
+}
+await Promise.all(Array.from({ length: 10 }, worker)); // ten at once
+```
+
+Когда новых задач больше не будет, удалите снимок: `await Sandbox.deleteSnapshot(snapshot.id)`.
+
+## Сделайте форк из терминала [#fork-from-your-terminal]
+
+Нужны установленный `jq` и ID подготовленного sandbox в `SB`. Запустите четыре копии и отправьте каждой задачу:
+
+```bash
+IDS=$(lizard sandbox fork $SB -n 4 --timeout 3600000 --json |
+  jq -r '.[].sandbox.sandboxId // empty')
+for id in $IDS; do
+  lizard sandbox prompt $id --agent claude --cwd /workspace/app --no-wait \
+    "fix the time zone bug in src/dates.ts and add a test"
+done
+```
+
+`lizard sandbox conversations $id` показывает, работает ли ещё копия. Когда она закончит, [заберите её diff](/sandboxes/guides/claude-code#5-get-the-changes-back), указав `$id` вместо `$SB`, и удалите копию командой `lizard sandbox rm $id`.
+
+## Сколько агентов работает одновременно? [#how-many-agents-run-at-once]
+
+На Pro одновременно могут работать 30 sandbox Small, на Pro 25x — 900. В пробном периоде могут работать два, поэтому форк там делает по одной копии за раз (`count: 1` или `-n 1`). Все тарифы и размеры смотрите на странице [Лимиты](/platform/limits).
+
+Lizard не ставит запросы в очередь. Сверх лимита `create` выбрасывает `LimitExceededError` (429 `SANDBOX_LIMIT_REACHED`), а `createWhenFree` ждёт и пробует снова. На Pro форк запускает копии, которым хватает места, и возвращает `error` для каждой из остальных. Если места нет ни для одной, он выбрасывает ту же ошибку. В пробном периоде `create` вместо этого отвечает 403 `TRIAL_SIZE_RUNNING`, и скрипт останавливается.
+
+## Сколько это стоит? [#what-does-it-cost]
+
+За каждую копию вы платите цену её размера: десять sandbox Small за полчаса стоят $0.081 плюс токены модели. Смотрите [Цены](/sandboxes/pricing).
+
+## Если что-то пошло не так [#if-something-goes-wrong]
+
+| Что вы видите | Что сделать |
+|---|---|
+| `Sandbox limit reached` при форке | На вашем тарифе нет места для этой копии. Сделайте меньше копий или сначала удалите часть sandbox. |
+| 409 `Only a running sandbox can be forked` | Первый sandbox на паузе. Возобновите его или используйте снимок. |
+| 409 `AGENT_NOT_CONNECTED` | Подключите ключ в этом проекте: `lizard agents add anthropic`. |
+| Агенты упираются в лимит запросов к модели | У всех агентов один аккаунт модели. Запускайте меньше агентов одновременно. |
+
+## Смотрите также [#related]
+
+- [Пауза, снимок, форк](/sandboxes/pause-snapshot-fork): что копирует каждый способ.
+- [Фоновый агент для кода](/sandboxes/guides/background-agent): от issue до pull request.
+- [Тесты Harbor](/sandboxes/harbor) и [Inspect AI](/sandboxes/inspect-ai): запуск бенчмарка во многих sandbox.

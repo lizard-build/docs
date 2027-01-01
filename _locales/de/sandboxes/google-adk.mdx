@@ -1,0 +1,138 @@
+---
+title: "Google ADK Sandbox: Agenten-Code in der Cloud ausführen"
+description: "Einem Google-ADK-Agenten mit dem Plugin lizard-adk eine Lizard-Sandbox geben: vier Tools für Shell, Python und Dateien, neue Sandbox pro Nachricht, Optionen, Fehler."
+---
+
+# Google ADK
+
+`lizard-adk` ist ein Plugin für das Agent Development Kit von Google in Python. Es gibt einem Agenten vier Tools, die Befehle, Python und Dateioperationen in einer Lizard-Sandbox ausführen. ADK und der Gemini-Aufruf bleiben in Ihrem Prozess, nur die Tools laufen in der Sandbox.
+
+Sie brauchen ein Lizard-Konto mit Pro oder der 7-tägigen Testphase, einen [API-Schlüssel](/api-keys), Python 3.11 oder neuer und einen Gemini-API-Schlüssel.
+
+## 1. Das Paket installieren [#1-install-the-package]
+
+```bash
+pip install lizard-adk
+```
+
+Es nimmt `google-adk` ab 2.12 bis unter 3 an. Es braucht außerdem Lizard SDK unter 0.2. Nutzen Sie deshalb eine getrennte virtuelle Umgebung, wenn anderer Code von Ihnen SDK 1.0 braucht.
+
+## 2. Ihre Schlüssel setzen [#2-set-your-keys]
+
+```bash
+export LIZARD_API_KEY="liz_..."
+export LIZARD_PROJECT_ID="proj_123"
+export GOOGLE_API_KEY="..."
+```
+
+`LIZARD_PROJECT_ID` nimmt die ID des Projekts, nicht seinen Namen. [Lizard CLI](/install) gibt sie mit `lizard project list --json` aus. Diese Schlüssel bleiben in Ihrem Prozess. Die Sandbox bekommt nur, was ihr die Standard-[Umgebung](/sandboxes/environments) des Projekts gibt: Variablen, Anweisungen und GitHub-Zugriff.
+
+## 3. Einen Agenten ausführen [#3-run-an-agent]
+
+Registrieren Sie das Plugin zweimal: `get_tools()` gibt dem Agenten die Tools, und mit `plugins=[plugin]` kann es die Sandbox nach dem Lauf löschen.
+
+```python filename="agent.py"
+import asyncio
+
+from google.adk.agents import Agent
+from google.adk.apps import App
+from google.adk.runners import InMemoryRunner
+from google.genai import types
+from lizard_adk import LizardPlugin
+
+
+def report_error(tool, args, tool_context, error):
+    return {"error": f"{type(error).__name__}: {error}"}
+
+
+plugin = LizardPlugin()
+root_agent = Agent(
+    name="sandbox_agent",
+    model="gemini-flash-latest",
+    instruction="Use the sandbox tools to run code and check your answer.",
+    tools=plugin.get_tools(),
+    on_tool_error_callback=report_error,
+)
+app = App(name="sandbox_agent", root_agent=root_agent, plugins=[plugin])
+
+
+async def main():
+    runner = InMemoryRunner(app=app, plugin_close_timeout=120)
+    try:
+        session = await runner.session_service.create_session(
+            app_name="sandbox_agent", user_id="user"
+        )
+        text = "Use Python to add the numbers from 1 to 100."
+        async for event in runner.run_async(
+            user_id="user",
+            session_id=session.id,
+            new_message=types.UserContent(text),
+        ):
+            if event.is_final_response() and event.content:
+                print(event.content.parts[0].text)
+    finally:
+        await runner.close()
+
+
+if __name__ == "__main__":
+    asyncio.run(main())
+```
+
+- **`report_error`** sendet den Fehler eines Tools an das Modell, das dann etwas anderes versuchen kann. Ohne diese Funktion beendet ADK den Lauf, wenn ein Tool fehlschlägt, zum Beispiel wenn das Modell eine Datei liest, die es nicht gibt.
+- **`runner.close()`** löscht Sandboxes, die ein fehlgeschlagener Lauf zurückgelassen hat. `plugin_close_timeout` gibt ihm mehr als die 5 Sekunden von ADK.
+
+Weil die App `app` heißt, funktioniert dieselbe Datei mit `adk run` und `adk web`. Legen Sie sie in einen Ordner namens `sandbox_agent`.
+
+## Die Tools [#the-tools]
+
+| Tool | Was das Modell zurückbekommt |
+|---|---|
+| `lizard_execute_command` | `stdout`, `stderr` und `exit_code` eines Shell-Befehls. Er startet in `/home/user` |
+| `lizard_execute_code` | Ausgegebenen Text, Ergebnisse wie Diagramme und den Fehler von Python-Code |
+| `lizard_read_file` | Den Text einer UTF-8-Datei, bis zu 1 MiB |
+| `lizard_write_file` | Eine Bestätigung. Es schreibt bis zu 1 MiB Text und erstellt fehlende Ordner |
+
+## Optionen [#options]
+
+Übergeben Sie diese Optionen an `LizardPlugin`:
+
+| Option | Standard | Was sie festlegt |
+|---|---|---|
+| `size` | `"small"` | `"small"`, `"medium"` oder `"large"`. In der Testphase gibt es kein Large |
+| `lifetime_ms` | `900_000` | Wie lange eine Sandbox höchstens lebt, standardmäßig 15 Minuten |
+| `command_timeout_ms` | `60_000` | Wie lange ein Befehl oder Python-Code laufen darf, bis zu `120_000` |
+| `project_id` | `LIZARD_PROJECT_ID` | Die ID Ihres Projekts |
+| `api_key` | `LIZARD_API_KEY` | Ihr API-Schlüssel |
+
+Die Sandbox startet immer aus der [Vorlage `interpreter`](/sandboxes/templates), die Python mit pandas und NumPy enthält.
+
+## Wie lange lebt die Sandbox? [#how-long-does-the-sandbox-live]
+
+Für eine Nachricht des Nutzers. Der erste Tool-Aufruf erstellt die Sandbox, und das Plugin löscht sie, wenn der Agent geantwortet hat. Python-Variablen und Dateien bleiben zwischen den Tool-Aufrufen dieser Nachricht erhalten, aber die nächste Nachricht beginnt in einer leeren Sandbox. Wenn Ihr Prozess abstürzt, wird die Sandbox gelöscht, sobald `lifetime_ms` abläuft.
+
+Um Dateien über mehrere Nachrichten zu behalten, schreiben Sie eigene Tools mit [Lizard SDK](/sandboxes/sdk-reference) und speichern Sie die Sandbox-ID im Zustand der Sitzung.
+
+## Limits [#limits]
+
+- Das Modell kann das Zeitlimit eines Befehls nicht erhöhen. Starten Sie längere Arbeit mit `nohup` und `&` im Hintergrund.
+- Ein Befehl gibt höchstens 512 KiB zurück, stdout und stderr zusammen. Der Rest wird ohne Hinweis abgeschnitten. Schreiben Sie große Ausgaben deshalb in eine Datei.
+- Diagramme kommen als Base64-Text zum Modell zurück, und das verbraucht viele Tokens. Lassen Sie es Diagramme stattdessen in einer Datei speichern.
+- Jede Nachricht des Nutzers, die ein Tool braucht, belegt eine Sandbox, bis der Agent geantwortet hat. Ihr Plan legt fest, [wie viele gleichzeitig laufen können](/platform/limits).
+
+## Wenn etwas nicht klappt [#if-something-goes-wrong]
+
+| Was Sie sehen | Was Sie tun |
+|---|---|
+| `Set LIZARD_PROJECT_ID or pass project_id.` | Setzen Sie die Variable, bevor Sie das Plugin erstellen |
+| `NotFoundError: Project … not found.` | `LIZARD_PROJECT_ID` muss die ID sein, nicht der Name |
+| `NotFoundError: path '…' does not exist` | Das Modell hat eine fehlende Datei gelesen. Setzen Sie `on_tool_error_callback` wie oben |
+| `ReadTimeout: The read operation timed out` | Ein Befehl lief länger als `command_timeout_ms`. Erhöhen Sie den Wert |
+| `NotFoundError` mit dem Hinweis, dass die Sandbox nicht gefunden wurde | Ein Lauf dauerte länger als `lifetime_ms`. Erhöhen Sie den Wert |
+| `Sandbox cleanup failed; close() can be retried` | Rufen Sie `await plugin.close()` erneut auf |
+
+## Siehe auch [#related]
+
+- [Code Interpreter](/sandboxes/code-interpreter): der Teil von Lizard SDK hinter `lizard_execute_code`
+- [LangChain](/sandboxes/langchain) und [OpenAI Agents SDK](/sandboxes/openai-agents-sdk): dasselbe mit einem anderen Framework
+- [Quellcode von lizard-adk](https://github.com/lizard-build/integrations/tree/main/packages/lizard-adk) auf GitHub
+- [lizard-adk auf PyPI](https://pypi.org/project/lizard-adk/)

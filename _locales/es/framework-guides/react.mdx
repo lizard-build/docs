@@ -1,83 +1,98 @@
 ---
-description: "Implementa una app de React creada con Vite en Lizard. Compila dist, sírvela en el puerto 80, configura las rutas del cliente y las variables públicas de la API, y comprueba la app implementada."
+title: "Despliega una app de React o Vue creada con Vite"
+description: "Aloja una app de React o Vue creada con Vite: Lizard compila dist y la sirve con nginx por HTTPS. Incluye rutas de cliente, llamadas a una API y variables VITE_."
 ---
 
-<span id="deploy-react-with-vite-on-lizard" />
+# React y Vue, con Vite
 
-# Implementar React con Vite en Lizard
+Aloja una app de React o Vue que se ejecuta en el navegador. Lizard detecta `vite` en `package.json`, ejecuta tu script `build` y sirve la carpeta `dist` con nginx, así que no hay que escribir un comando de inicio.
 
-Lizard compila una app de React que usa Vite y sirve su directorio `dist/` mediante nginx en el puerto `80`. Esta guía cubre una app renderizada en el navegador. Para páginas de React que necesitan un servidor, sigue la [guía de Next.js](/framework-guides/nextjs) o proporciona un servidor de producción para el framework de React que hayas elegido.
+## Despliega [#deploy]
 
-<span id="prepare-the-build" />
+Necesitas [Lizard CLI](/install) y una cuenta de Lizard con Pro o con la prueba de 7 días. Ejecuta esto en la carpeta que tiene `package.json`:
 
-## Preparar la compilación
+```bash
+lizard up --service web
+```
 
-Usa un proyecto existente de React y Vite con un lockfile confirmado en el repositorio. Su archivo `package.json` necesita un script de compilación de producción:
+Lizard sube la carpeta, la compila e imprime la dirección de la app. Si prefieres desplegar en cada push a `main`, [conecta GitHub](/deploy/github) y agrega el repositorio:
 
-```json
+```bash
+lizard git connect
+lizard add -r your-org/your-app -n web
+```
+
+## Qué necesita el proyecto [#what-the-project-needs]
+
+Un proyecto creado con `npm create vite@latest` funciona tal cual:
+
+```json filename="package.json"
 {
   "scripts": {
-    "dev": "vite",
-    "build": "vite build",
-    "preview": "vite preview"
+    "build": "vite build"
+  },
+  "devDependencies": {
+    "vite": "^8.2.2"
   }
 }
 ```
 
-Si tu plantilla ejecuta comprobaciones de TypeScript antes de `vite build`, mantén esas comprobaciones. Conserva el directorio de salida predeterminado de Vite, `dist`. Un `build.outDir` personalizado necesita un Dockerfile correspondiente porque la ruta de detección estándar copia `dist`.
+- **Script de compilación:** puede hacer más cosas, como `tsc -b && vite build`.
+- **Carpeta de salida:** deja la predeterminada de Vite, `dist`. Si usas otro `build.outDir`, agrega tu propio [Dockerfile](/deploy/dockerfile).
+- **Archivo de bloqueo:** haz commit de `package-lock.json` o `yarn.lock`. Para pnpm y Bun, consulta [gestores de paquetes](/framework-guides/nodejs#package-managers).
+- **Node.js:** la versión 22, o la versión mayor de `.nvmrc`.
 
-| Ajuste | Valor |
+Una app creada con Create React App también funciona: Lizard detecta `react-scripts` y sirve `build`.
+
+## Rutas de cliente [#client-routes]
+
+React Router y Vue Router necesitan que el servidor responda a `/account` con `index.html`. El nginx de Lizard lo hace con toda ruta que no sea un archivo o una carpeta, así que puedes recargar una página interior sin errores.
+
+La respuesta a una ruta desconocida también es `index.html` con estado 200. Muestra una vista de «no encontrado» en la app. Si los buscadores deben recibir un 404 real, genera las páginas de antemano y consulta [rutas y 404](/framework-guides/static-sites#routes).
+
+## Vue [#vue]
+
+Los pasos son los mismos para Vue. Para las rutas de cliente, ejecuta `npm install vue-router` y pásale al router la ruta base de Vite:
+
+```ts filename="src/router/index.ts"
+import { createRouter, createWebHistory } from 'vue-router';
+
+export const router = createRouter({
+  history: createWebHistory(import.meta.env.BASE_URL),
+  routes: [
+    { path: '/', component: () => import('../views/HomeView.vue') },
+    { path: '/:path(.*)*', component: () => import('../views/NotFound.vue') },
+  ],
+});
+```
+
+Crea las dos vistas en `src/views`. En `src/main.ts`, importa `router` desde `./router` y llama a `createApp(App).use(router).mount('#app')`. Pon `<RouterView />` en la plantilla de `App.vue`.
+
+Para páginas renderizadas en un servidor, usa [Nuxt](/framework-guides/nuxt) con Vue o [Next.js](/framework-guides/nextjs) con React.
+
+## Define variables y llama a una API [#set-variables-and-call-an-api]
+
+Vite escribe los valores de `VITE_*` en el código del navegador durante la compilación. Léelos con `import.meta.env.VITE_API_URL`. Cualquiera que abra la app puede verlos, así que nunca pongas ahí una contraseña ni una clave privada.
+
+- **Servicio de GitHub:** ejecuta `lizard secrets set VITE_API_URL=https://api.example.com --service web`. Lizard pasa el valor a la compilación y vuelve a compilar cuando cambia.
+- **`lizard up`:** pon los valores en `.env.production` y haz commit del archivo. Fuera de un repositorio git, `lizard up` omite los archivos `.env`. Después de un cambio, vuelve a ejecutar `lizard up`.
+
+El navegador llama a la API en su dirección HTTPS pública. Un nombre privado como `api.lizard.internal` solo funciona entre servicios. Si la API está en otro dominio, permite la dirección de la app en la configuración de CORS de la API.
+
+## Si algo sale mal [#if-something-goes-wrong]
+
+| Qué ves | Qué hacer |
 |---|---|
-| Detección | `vite` en dependencies o dev dependencies |
-| Compilación | `npm run build` |
-| Salida | `dist/` |
-| Servidor de producción | nginx; no se necesita script de inicio de Node |
-| Puerto del servicio | `80` |
+| Una página en blanco y un script que devuelve HTML | Pon `/` en `base` de Vite, o la ruta donde está la app |
+| `import.meta.env.VITE_API_URL` es `undefined` | Faltaba el valor durante la compilación. Defínelo como se muestra arriba y vuelve a desplegar |
+| La app llama a `localhost` | La compilación usó un valor de desarrollo. Define `VITE_API_URL` para producción |
+| `Welcome to nginx!` | La compilación escribió en una carpeta distinta de `dist`. Quita `build.outDir` de la configuración de Vite |
+| `pnpm: not found` o `bun: not found` | Sigue la guía de [gestores de paquetes](/framework-guides/nodejs#package-managers) |
+| La app nunca llega a estar operativa | El servicio tiene un comando de compilación o de inicio, como `vite preview`. Borra los dos con `lizard service set web --set buildCommand= --set startCommand=` y luego ejecuta `lizard redeploy web` |
 
-<span id="test-locally" />
+## Consulta también [#related]
 
-## Probar localmente
-
-```bash
-npm ci
-npm run build
-npm run preview
-```
-
-Abre la URL de vista previa local y prueba una página que llame a tu API. El comando de vista previa comprueba la compilación localmente; no configures `vite preview` como comando de inicio de producción. Consulta [despliegue de Vite](https://vite.dev/guide/static-deploy.html).
-
-<span id="deploy-the-source" />
-
-## Implementar el código fuente
-
-Después de la [configuración de CLI](/framework-guides#prepare-the-project), ejecuta esto desde el directorio que contiene `package.json`:
-
-```bash
-lizard init --name react-app
-lizard add --service web
-lizard up --service web --port 80
-lizard logs --build --service web --json
-lizard ps --json
-```
-
-Sube el código fuente y el lockfile, excluyendo `node_modules/`, `dist/` y los secretos. Deja sin configurar las anulaciones de compilación/inicio del servicio para usar la ruta de detección estática. El contenedor de nginx escucha en el puerto 80, el que pasas con `--port`, aunque los servidores de desarrollo y vista previa usen otros puertos.
-
-<span id="connect-an-api" />
-
-## Conectar una API
-
-Usa una variable pública como `VITE_API_URL` para la dirección HTTPS de la API accesible desde el navegador. Léela como `import.meta.env.VITE_API_URL`. Con `lizard up`, Lizard no pasa ninguna variable a la compilación: haz commit del valor en `.env.production` (comprueba que `.gitignore` no lo excluya) y vuelve a subir el código cuando cambie. En un [servicio de GitHub](/deploy/github), configúralo mediante [variables y secretos](/variables) y el cambio vuelve a compilar la app. Consulta [variables en tiempo de compilación](/concepts/build-pipeline#build-time-variables). Nunca expongas una URL de base de datos, una credencial de API ni una dirección de servicio solo interna mediante una variable `VITE_*`.
-
-Para una API en otro origen, configura sus orígenes permitidos para que incluyan la URL del frontend. Un hostname de servicio privado que funciona entre servicios de backend no se resolverá en el navegador de un visitante.
-
-<span id="verify-routing" />
-
-## Verificar el enrutamiento
-
-Abre la app en vivo, sigue una ruta del cliente y luego recarga esa URL directamente. El servidor estático predeterminado vuelve a `index.html` para que el router del cliente pueda renderizar una ruta interna. Añade también una ruta para rutas desconocidas en la app de React. Ese fallback sigue devolviendo HTTP 200; usa [rutas estáticas y 404](/framework-guides/static-routing) para elegir una política del servidor para páginas que necesitan respuestas HTTP 404 reales.
-
-Si un recurso devuelve HTML o la página queda en blanco, revisa el `base` de Vite, la URL del recurso solicitada y el directorio de salida. Si la app nunca llega a estar healthy, comprueba que el puerto del servicio sea `80` y que una anulación antigua del comando de inicio no haya seleccionado una ruta de compilación diferente.
-
-Para páginas destinadas a aparecer en búsquedas, inspecciona la respuesta HTML inicial. Es posible que un shell renderizado en el navegador no contenga el texto que esperas que lea un motor de búsqueda o un motor de respuestas. Elige prerenderizado o un framework con servidor cuando necesites ese texto en la respuesta.
-
-Consulta [versiones probadas y resultados en la nube](/framework-guides/validation) para las comprobaciones de despliegue del 9 de septiembre de 2026 y sus límites.
+- [Node.js](/framework-guides/nodejs): despliega la API que usa la app
+- [Dominios y redes](/networking): usa tu propio dominio
+- [Variables](/variables)
+- [Versiones probadas](/framework-guides/validation)

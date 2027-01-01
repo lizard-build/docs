@@ -1,0 +1,162 @@
+---
+title: "Sandbox для Pydantic AI: инструменты агента в облаке"
+description: "Дайте агенту Pydantic AI sandbox Lizard через pydantic-ai-lizard: shell и файлы, свои инструменты, параметры и один sandbox для нескольких запусков."
+---
+
+# Pydantic AI
+
+`pydantic-ai-lizard` даёт агенту Pydantic AI sandbox Lizard как рабочую среду (workspace). Агент и вызов модели остаются в вашем процессе Python, а команды shell и файлы уходят в sandbox.
+
+Нужны аккаунт Lizard с тарифом Pro или пробным периодом на 7 дней, [API-ключ](/api-keys), Python 3.11 или новее и ключ для вашей модели.
+
+## 1. Установите пакет [#1-install-the-package]
+
+```bash
+pip install pydantic-ai-lizard pydantic-ai-harness "pydantic-ai-slim[anthropic]"
+```
+
+В `pydantic-ai-harness` есть готовые инструменты `Shell` и `FileSystem`. `pydantic-ai-lizard` принимает Pydantic AI от 2.57 до 3, не включая 3. Ему также нужен Lizard SDK ниже 0.2, поэтому используйте отдельное виртуальное окружение, если другому вашему коду нужен SDK 1.0.
+
+## 2. Задайте ключи [#2-set-your-keys]
+
+```bash
+export LIZARD_API_KEY="liz_..."
+export LIZARD_PROJECT_ID="proj_123"
+export ANTHROPIC_API_KEY="sk-ant-..."
+```
+
+`LIZARD_PROJECT_ID` принимает ID проекта, а не его имя. [Lizard CLI](/install) показывает его по команде `lizard project list --json`. Эти ключи остаются в вашем процессе. Sandbox получает только то, что даёт ему [окружение](/sandboxes/environments) проекта по умолчанию: переменные, инструкции и доступ к GitHub.
+
+## 3. Запустите агента [#3-run-an-agent]
+
+```python filename="agent.py"
+import asyncio
+
+from pydantic_ai import Agent
+from pydantic_ai_harness import FileSystem, Shell
+from pydantic_ai_lizard import LizardSandboxBackend
+
+agent = Agent("anthropic:claude-sonnet-5-6", capabilities=[Shell(), FileSystem()])
+
+
+async def main():
+    workspace = LizardSandboxBackend(lifetime_ms=600_000)
+    try:
+        result = await agent.run(
+            "Write fib.py that prints ten Fibonacci numbers, and run it.",
+            workspace=workspace,
+        )
+        print(result.output)
+    finally:
+        await workspace.destroy()
+
+
+asyncio.run(main())
+```
+
+Sandbox создаётся в начале запуска из [шаблона `interpreter`](/sandboxes/templates), даже если потом модель не вызовет ни одного инструмента. Команды работают от имени root и начинают в `/workspace`.
+
+## Используйте один sandbox для нескольких запусков [#keep-one-sandbox-for-several-runs]
+
+Добавьте `LizardSandbox` в capabilities агента. Тогда запуск создаёт собственный sandbox, а запуск, который продолжает диалог, работает в том же. Импорты из шага 3 оставьте:
+
+```python
+from pydantic_ai_lizard import LizardSandbox
+
+lizard = LizardSandbox(lifetime_ms=1_800_000)
+agent = Agent(
+    "anthropic:claude-sonnet-5-6",
+    capabilities=[lizard, Shell(), FileSystem()],
+)
+
+
+async def main():
+    first = await agent.run("Write a plan to plan.md.")
+    ref = first.workspace.ref
+    try:
+        await agent.run(
+            "Read plan.md and do step one.",
+            message_history=first.all_messages(),
+        )
+    finally:
+        await lizard.destroy(ref)
+
+
+asyncio.run(main())
+```
+
+Чтобы вернуться из другого процесса, сохраните `ref.id` вместо вызова `destroy` и передайте ссылку на него. Импорты и агент остаются теми же:
+
+```python
+from pydantic_ai.workspaces import WorkspaceRef
+
+
+async def main():
+    ref = WorkspaceRef(provider="lizard", id="brave-otter-k3f9")
+    try:
+        result = await agent.run("What is in plan.md?", workspace=ref)
+        print(result.output)
+    finally:
+        await lizard.destroy(ref)
+
+
+asyncio.run(main())
+```
+
+## Используйте sandbox в своих инструментах [#use-the-sandbox-in-your-own-tools]
+
+`ctx.workspace` — это sandbox текущего запуска. Он работает и с инструментами Harness, и без них:
+
+```python
+from pydantic_ai import RunContext
+
+
+@agent.tool
+async def run_tests(ctx: RunContext) -> str:
+    """Run the workspace's unittest suite."""
+    result = await ctx.workspace.run("python -m unittest", shell=True, timeout=300)
+    return result.stdout + result.stderr
+```
+
+## Параметры [#options]
+
+`LizardSandboxBackend` и `LizardSandbox` принимают одни и те же параметры, кроме отмеченных в таблице:
+
+| Параметр | По умолчанию | Что задаёт |
+|---|---|---|
+| `size` | `"small"` | `"small"`, `"medium"` или `"large"`. В пробном периоде Large недоступен |
+| `lifetime_ms` | `3_600_000` | Сколько живёт sandbox, по умолчанию один час |
+| `working_dir` | `"/workspace"` | Папка, в которой начинают команды. Если её нет, она создаётся |
+| `env` | нет | Переменные для каждой команды. Из вашего собственного окружения ничего не копируется |
+| `project_id` | `LIZARD_PROJECT_ID` | ID вашего проекта |
+| `api_key` | `LIZARD_API_KEY` | Ваш API-ключ. Есть только у `LizardSandboxBackend` |
+| `ref` | нет | Уже существующий sandbox. Есть только у `LizardSandboxBackend` |
+
+## Сколько живёт sandbox? [#how-long-does-the-sandbox-live]
+
+Пока вы не вызовете `destroy()` или пока не закончится `lifetime_ms`. Конец запуска его не удаляет, а команды не продлевают его жизнь. Если ваш процесс упадёт, sandbox и расходы на него закончатся вместе со сроком жизни, поэтому не задавайте срок дольше, чем нужно.
+
+## Лимиты [#limits]
+
+- По умолчанию `Shell` даёт `run_command` 30 секунд. Для более долгих команд задайте `Shell(default_timeout=300)`.
+- Одна команда может вывести 10 MiB в stdout и 10 MiB в stderr. Если больше, возникает `WorkspaceOutputLimitError`.
+- У команд есть доступ в интернет. Параметра, который его отключает, в пакете нет.
+- Пакет работает с asyncio, всегда на шаблоне `interpreter`, и не возобновляет sandbox, который стоит на паузе.
+
+## Если что-то пошло не так [#if-something-goes-wrong]
+
+| Что вы видите | Что сделать |
+|---|---|
+| `No module named 'pydantic_ai_harness.filesystem'` | Импортируйте оба с верхнего уровня: `from pydantic_ai_harness import FileSystem, Shell` |
+| `Set LIZARD_PROJECT_ID or pass project_id.` | Укажите в переменной ID проекта |
+| `The sandbox no longer exists.` при первом запуске | `LIZARD_PROJECT_ID` — это не ID одного из ваших проектов. Имя не подходит |
+| `The sandbox no longer exists.` при следующем запуске | Sandbox удалён, или его срок жизни закончился. Передайте `workspace="new"`, чтобы запустить другой |
+| `Lizard rejected the API key.` | Проверьте ключ и `LIZARD_PROJECT_ID`. То же сообщение приходит, когда sandbox не проходит по правилам [пробного периода](/platform/limits#trial) |
+| `Command 'rm' is denied.` | `Shell` блокирует некоторые команды. В sandbox можно разрешить все через `Shell(denied_commands=[])` |
+
+## Смотрите также [#related]
+
+- [Команды и файлы](/sandboxes/commands-and-files): что ещё можно делать в sandbox
+- [LangChain](/sandboxes/langchain) и [OpenAI Agents SDK](/sandboxes/openai-agents-sdk): то же с другим фреймворком
+- [Исходный код pydantic-ai-lizard](https://github.com/lizard-build/integrations/tree/main/packages/pydantic-ai-lizard) на GitHub
+- [pydantic-ai-lizard на PyPI](https://pypi.org/project/pydantic-ai-lizard/)

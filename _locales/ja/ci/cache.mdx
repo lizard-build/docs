@@ -1,0 +1,184 @@
+---
+title: "GitHub Actions のキャッシュ: Docker と依存関係"
+description: "Lizard ランナーで動く GitHub Actions のジョブの間で、Docker レイヤー、依存関係、ツール、git の履歴を残します。書き込むジョブ、上限、料金も説明します。"
+---
+
+# キャッシュ
+
+Lizard は、非公開リポジトリの Docker レイヤーとツールを、そのジョブを実行するマシンに残します。以後のジョブはそれを再利用できます。キャッシュを使えない[リポジトリもあります](#which-repositories-get-a-cache-disk)。GitHub のキャッシュを使っているワークフローは、そのまま動きます。
+
+## キャッシュされるものと保存先 [#what-is-cached-and-where]
+
+| 対象 | 保存先 | 必要な操作 |
+| --- | --- | --- |
+| `docker build` の Docker イメージとレイヤー | Lizard のキャッシュディスク | なし |
+| Docker 公式アクションの Docker レイヤー | Lizard のキャッシュディスク | [2 つのアクションを置き換える](#docker-layers) |
+| `setup-*` アクションがダウンロードするツール | Lizard のキャッシュディスク | なし |
+| `actions/cache` と、`setup-*` アクションの `cache:` | GitHub のキャッシュ | なし。Lizard にファイルを残すには [`actions/cache` を置き換える](#dependencies) |
+| git の履歴 | Lizard のキャッシュディスク | [`actions/checkout` を置き換える](#checkout) |
+
+4 つのアクションには Lizard 版があります。入力は同じで、ほかのランナーでも動くので、`runs-on` を元に戻すときも変更は不要です。
+
+| 元のアクション | Lizard 版 |
+| --- | --- |
+| `actions/checkout` | `lizard-build/checkout@v1` |
+| `actions/cache` | `lizard-build/cache@v1` |
+| `docker/setup-buildx-action` | `lizard-build/setup-docker-builder@v1` |
+| `docker/build-push-action` | `lizard-build/build-push-action@v1` |
+
+[Migration wizard](/ci/quickstart) を使うと自動で置き換わります。`lizard gha migrate --cache --docker` でも同じです。
+
+## 依存関係をキャッシュする [#dependencies]
+
+`lizard-build/cache` は、GitHub からダウンロードせず、ランナー自体のディスクからファイルを復元します。
+
+```yaml filename=".github/workflows/ci.yml"
+name: CI
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  test:
+    runs-on: lizard-medium-ubuntu-2404
+    steps:
+      - uses: lizard-build/checkout@v1
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 22
+      - uses: lizard-build/cache@v1
+        with:
+          path: ~/.npm
+          key: npm-${{ hashFiles('package-lock.json') }}
+          restore-keys: npm-
+      - run: npm ci
+      - run: npm test
+```
+
+このアクションがファイルを保存するのは、ジョブが成功したときだけです。デフォルトブランチのジョブは、Lizard のディスクに保存します。ほかのブランチやプルリクエストのジョブは GitHub のキャッシュに保存し、ディスクに完全に一致するキーがない場合は GitHub のキャッシュも探します。一致するものがない場合、`cache-hit` は `'false'` になります。`actions/cache` では空になります。
+
+`actions/cache/restore` と `actions/cache/save` に Lizard 版はありません。そのままにしておけば、GitHub のキャッシュを使います。
+
+## Docker レイヤーをキャッシュする [#docker-layers]
+
+Lizard ランナーで `docker build` を実行すると、ワークフローを変更しなくても、保存済みのレイヤーが再利用されます。ワークフローで Docker 公式のアクションを使っている場合は、両方を置き換えます。
+
+```yaml filename=".github/workflows/ci.yml"
+name: Image
+on:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+  packages: write
+
+jobs:
+  image:
+    runs-on: lizard-large-ubuntu-2404
+    steps:
+      - uses: lizard-build/checkout@v1
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - uses: lizard-build/setup-docker-builder@v1
+      - uses: lizard-build/build-push-action@v1
+        with:
+          context: .
+          push: true
+          tags: ghcr.io/your-org/your-app:latest
+```
+
+この 2 つは、レイヤーがあるランナー自体の Docker でビルドします。`driver`、`cache-from`、`cache-to` は削除できます。Lizard ランナーでは、Lizard のアクションはこれらを無視します。
+
+`linux/amd64,linux/arm64` のような複数プラットフォーム向けのイメージでは、Docker 公式のアクションを使い続けてください。Migration wizard と CLI もそうします。ランナーの Docker が一度にビルドできるプラットフォームは 1 つです。
+
+## チェックアウトをキャッシュする [#checkout]
+
+`lizard-build/checkout` は、リポジトリのコピーをキャッシュディスクに残し、新しいコミットだけを GitHub から取得します。履歴が長い場合や `fetch-depth: 0` の場合に最も効果があります。`ssh-key` の入力を使うと、通常のチェックアウトになります。
+
+## キャッシュを読み書きするジョブ [#who-writes]
+
+リポジトリ自体のジョブは、すべてキャッシュを読みます。書き込むのはデフォルトブランチのジョブだけなので、プルリクエストが `main` のビルドに使われる内容を変えることはできません。
+
+| ジョブ | 読み取り | 変更の保存 |
+| --- | --- | --- |
+| デフォルトブランチ: `push`、`schedule`、`workflow_dispatch`、`repository_dispatch` | する | する |
+| ほかのブランチ、タグ、プルリクエスト | する | しない |
+| フォークからのプルリクエスト | しない | しない |
+
+コピーはマシンごとに別で、リポジトリのすべてのワークフローが共有します。デフォルトブランチのジョブがそのマシンにコピーを保存するまで、そこで動くジョブは空の状態から始まります。
+
+## キャッシュディスクを使えるリポジトリ [#which-repositories-get-a-cache-disk]
+
+有料の GitHub プランの Organization にある非公開リポジトリと、[自分のアカウント](/ci/personal-repositories)の非公開リポジトリです。次の場合は、ジョブごとに空のディスクが用意され、ランナーと一緒に削除されます。
+
+- 公開リポジトリ。
+- GitHub Free の Organization。リポジトリごとにランナーグループを作れません。Lizard は、ディスクを分けるためにランナーグループを使います。
+- フォークからのジョブを一度でも実行したことのあるリポジトリ。
+
+これらの場合も Lizard のアクションは動き、GitHub のキャッシュか通常の取得を使います。
+
+## 上限と料金 [#limits-and-price]
+
+| 上限 | 値 |
+| --- | --- |
+| キャッシュディスク | 24 GB（Big は 64 GB） |
+| 次のジョブのために残る容量 | 20 GB。これより多い場合、ジョブは空のキャッシュで始まる |
+| `lizard-build/cache` のエントリ | キャッシュディスクごとに 10 GB。Lizard は、最後に使われた時刻が古いものから削除する |
+| キャッシュの保存期間 | ジョブが最後に保存してから 8 日。マシンに空き容量が必要な場合はそれより短い |
+
+使用中の容量の料金は 1 GB あたり月約 $0.14 で、10 分単位で課金されます。1 つのリポジトリのコピーが複数のマシンにあることもあり、それぞれに料金がかかります。
+
+ジョブが終わるたびに、Lizard はコンテナ、Docker ボリューム、ネットワークを削除します。イメージとレイヤーは残ります。
+
+Persistent Volumes と Shared Volumes は、アプリと sandbox に接続するもので、ランナーには接続できません。ワークフローから名前でマウントできるディスクはありません。
+
+## キャッシュを確認、削除する [#clear]
+
+リポジトリで `lizard gha --json` を実行すると、プロジェクトの ID が `billedTo.projectId` として出力されます。このコマンドには自分のログインが必要なので、`LIZARD_API_KEY` を設定する前に実行してください。次に、[API キー](/api-keys)を使ってプロジェクトのキャッシュを一覧表示します。
+
+```bash
+curl https://lizard.build/api/projects/proj_123/build-cache \
+  -H "Authorization: Bearer $LIZARD_API_KEY"
+```
+
+`caches` の各項目には、`key`、`name`、`type`（ランナーの場合は `gha`）、サイズを表す `bytes`、`monthlyCost` があります。キーを指定して 1 つ削除するには、次を実行します。
+
+```bash
+curl -X POST https://lizard.build/api/projects/proj_123/build-cache/clear \
+  -H "Authorization: Bearer $LIZARD_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{"keys": ["gha-123456789-i98765432"]}'
+```
+
+`keys` を省くと、アプリのものも含めて、プロジェクトのすべてのビルドキャッシュが削除されます。
+
+プロジェクトのビルドキャッシュの保存期間を短くするには、`retentionHours` を `6`、`24`、`72`、`168` のいずれかに設定します。`0` にすると、ジョブの終了から約 10 分以内にキャッシュが削除されます。`null` にするとデフォルトに戻ります。
+
+```bash
+curl -X PUT https://lizard.build/api/projects/proj_123/build-cache/settings \
+  -H "Authorization: Bearer $LIZARD_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{"retentionHours": 24}'
+```
+
+## うまくいかないとき [#if-something-goes-wrong]
+
+| 表示される内容 | 対処 |
+| --- | --- |
+| どのジョブも空の状態から始まる | リポジトリがキャッシュディスクの対象か、ワークフローがデフォルトブランチで実行済みかを確認する |
+| Docker がすべてのレイヤーをビルドし直す | `docker build` か、Lizard の 2 つの Docker アクションを使う。Docker 公式の `setup-buildx-action` は、レイヤーのない新しいビルダーを作る |
+| あるステップ以降のレイヤーがビルドし直される | そのステップより前でコピーしたファイルが変わっている。ロックファイルのコピーと依存関係のインストールを、残りのコードより先に行う |
+| あったはずのキャッシュが消えた | 20 GB を超えた、8 日間どのジョブも保存しなかった、またはジョブが別のマシンで動いた。デフォルトブランチのジョブで古いイメージを削除する |
+| `No space left on device` | [ディスクの空き不足](/ci/troubleshooting#disk-full)を参照 |
+
+## 関連ページ [#related]
+
+- [最初のワークフローを移す](/ci/quickstart): Migration wizard が 1 つのプルリクエストでアクションを置き換える
+- [ランナーのサイズと料金](/ci/runners): 各サイズのディスクとメモリ
+- [`lizard gha migrate`](/cli/gha#lizard-gha-migrate): ターミナルからアクションを置き換える
+- [プランと請求](/platform/billing): 含まれる利用分と支出上限

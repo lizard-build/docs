@@ -1,53 +1,62 @@
 ---
-description: "Aktuelle Hinweise zum Lebenszyklus von Sandboxes, Grenzen bei der Wiederherstellung von Bereitstellungen und Vorrangregeln für Build-Einstellungen, die Sie prüfen sollten, bevor Sie sich auf einen Workflow verlassen."
+title: "Bekannte Probleme: Lizard-Sandboxes und Deployments"
+description: "Was Lizard bei Sandboxes, Volumes, Deployments und Domains heute nicht kann und was Sie stattdessen tun: Pause, Fork, SSH, Rollback, Dockerfiles, Wildcards."
 ---
-
-<span id="known-issues" />
 
 # Bekannte Probleme
 
-Diese Seite listet Verhalten von Lizard auf, das Sie prüfen sollten, bevor Sie sich auf einen Workflow verlassen: Pause und Ablauf von Sandboxen, Redeploys, die keine Rollbacks sind, Vorrang des Dockerfile und behobene Probleme mit dem Datum ihrer Überprüfung. Ein zur Prüfung eingereichter Code-Fix ist keine Garantie für einen laufenden Dienst.
+Was Lizard heute nicht kann und was Sie stattdessen tun. Mengen, zum Beispiel gleichzeitige vCPU, stehen unter [Limits](/platform/limits).
 
-<span id="sandbox-pause-and-expiration" />
+## Sandboxes [#sandboxes]
 
-## Pause und Ablauf von Sandboxen
+| Was Ihnen begegnen kann | Was Sie tun |
+|---|---|
+| `connect` weckt eine pausierte Sandbox nicht auf. Es liest nur ihren Zustand | Rufen Sie zuerst `resume` auf |
+| Eine Pause beendet alle Prozesse und Netzwerkverbindungen. Dateien bleiben | Starten Sie Ihre Server nach dem Fortsetzen neu |
+| Wenn eine Pause fehlschlägt, läuft die Sandbox weiter und kostet Geld | Lesen Sie den Grund in `pauseError`, dann pausieren Sie erneut oder löschen die Sandbox |
+| Forken können Sie nur eine laufende Sandbox ohne Volume. Mit Volume bekommen Sie 409 | [Erstellen Sie einen Snapshot](/sandboxes/pause-snapshot-fork) oder kopieren Sie die Dateien |
+| Sie können kein eigenes Image als Vorlage hochladen | Installieren Sie Ihre Tools in einer Sandbox und erstellen Sie einen Snapshot |
+| `lizard sandbox ssh` öffnet eine Shell, spricht aber nicht das SSH-Protokoll. `ssh`, `scp` und Port-Weiterleitung funktionieren nicht | Nutzen Sie die [Befehle für Dateien](/sandboxes/commands-and-files) und [Vorschau-URLs](/sandboxes/preview-urls) |
 
-`connect` setzt eine pausierte oder gestoppte Sandbox nicht fort, und Fork gibt bei angehängtem Volume HTTP 409 zurück; siehe den [Lebenszyklus](/sandboxes#lifecycle) von Sandboxes.
+## Volumes [#volumes]
 
-Eine Pause beendet laufende Prozesse und schließt offene Netzwerkverbindungen. Schlägt eine Pause fehl, läuft die Sandbox weiter und meldet den Grund in `pauseError`.
+> Ein Persistent Volume liegt auf der Festplatte eines einzigen Servers. Geht dieser Server verloren, sind auch die Dateien verloren. Bewahren Sie von Dateien, die Sie nicht ersetzen können, eine Kopie an einem anderen Ort auf, zum Beispiel in [Managed Object Storage](/addons/storage).
 
-Eine Pause behält die ganze Festplatte. Nach einem Stopp (Kill oder Ablauf) bleiben nur Dateien auf einem angehängten Volume aus Persistent Volumes unter `/workspace` oder in einem selbst erstellten Snapshot erhalten; ein Snapshot enthält die ganze Festplatte. Volumes liegen auf einem einzelnen Knoten. Exportieren Sie Dateien, die einen Knotenausfall überstehen müssen. Siehe [Speicher und Abrechnung](/sandboxes#storage-and-billing).
+- Ein Persistent Volume können Sie nur beim Erstellen einer Sandbox anhängen, und es kann immer nur eine Sandbox zugleich nutzen.
+- Um Dateien zwischen laufenden Sandboxes zu teilen, nutzen Sie ein [Shared Volume](/sandboxes/shared-volumes).
 
-<span id="redeploy-is-not-rollback" />
+## Deployments [#deploys]
 
-## Redeploy ist kein Rollback
+### Kein Rollback auf einen älteren Build [#there-is-no-rollback-to-an-older-build]
 
-`lizard redeploy` baut die ausgewählte Quelle mit der aktuellen Konfiguration erneut. Dabei wird kein vorheriger Build ausgewählt. Ein fehlgeschlagener Build und ein fehlgeschlagener Start haben unterschiedliche Auswirkungen; prüfen Sie den aktiven Dienst und seine Logs, bevor Sie einen Wiederherstellungsschritt wählen. Gehen Sie nicht davon aus, dass jede Runtime bei einem fehlgeschlagenen Start weiterhin das alte Release ausliefert.
+`lizard redeploy` baut Ihren Quellcode neu, mit den Einstellungen von heute. Um zurückzugehen, machen Sie den Commit rückgängig und pushen, oder laden Sie die alte Version mit `lizard up` hoch.
 
-<span id="dockerfile-precedence" />
+Was ein fehlgeschlagenes Deployment mit der Version macht, die gerade läuft:
 
-## Vorrang des Dockerfile
+| Was fehlgeschlagen ist | Web-App ohne Volume | Worker oder App mit Volume |
+|---|---|---|
+| Der Build | Läuft weiter | Läuft weiter |
+| Der Start | Läuft weiter | Stoppt. Der Dienst ist nicht erreichbar, bis Sie eine Version bereitstellen, die startet |
 
-Explizite Build- oder Start-Befehle haben Vorrang vor einem Dockerfile im Repository. Entfernen Sie diese Überschreibungen, wenn Sie `dockerfilePath` auswählen. Schon eine Aktualisierung der Einstellungen kann einen Build starten, prüfen Sie daher die Ereignisse, bevor Sie ein weiteres Redeploy auslösen. Siehe [Fehlerbehebung für Dockerfile](/deploy/troubleshooting/incomplete-dockerfile).
+### Build-Befehle haben Vorrang vor einem Dockerfile [#build-commands-win-over-a-dockerfile]
 
-<span id="templates-and-mcp" />
+Wenn ein Dienst einen eigenen Build- oder Startbefehl hat, nutzt Lizard diesen und ignoriert das `Dockerfile` im Repository. Um aus dem Dockerfile zu bauen, leeren Sie diese Befehle. Wenn Sie `dockerfilePath` setzen, kommt das Image aus dieser Datei, und ein Startbefehl ersetzt trotzdem ihr `CMD`. Siehe [Aus einem Dockerfile bereitstellen](/deploy/dockerfile).
 
-## Vorlagen und MCP
+### Eine geänderte Einstellung kann einen Build starten [#a-settings-change-can-start-a-build]
 
-Die Verfügbarkeit von Vorlagen hängt von Region und Pool-Kapazität ab, und die öffentliche CLI bietet keinen Upload eigener Vorlagen. Prüfen Sie die Werkzeugversionen in der Sandbox. Der Katalog steht unter [Laufzeit und Vorlagen](/sandboxes#runtime-and-templates).
+Wenn Sie Repository, Branch oder Build-Einstellungen eines laufenden Dienstes ändern, kann das von selbst einen Build starten. Prüfen Sie `lizard events`, bevor Sie `lizard redeploy` ausführen, sonst bauen Sie vielleicht doppelt.
 
-Lizard Skill verwendet Lizard CLI und stellt keinen MCP-Transport bereit. Für MCP-Clients verwenden Sie den gehosteten Lizard MCP Server; siehe [Lizard MCP](/agents#lizard-mcp). Das Hosting eines eigenen entfernten MCP-Servers ist ein separates Application-Deployment; siehe den [Leitfaden](/guides/deploy-mcp-server).
+## Domains [#domains]
 
-<span id="service-port-changes-fixed-and-verified-on-2026-09-09" />
+Lizard unterstützt keine Wildcard-Domains wie `*.example.com`. [Fügen Sie jeden Namen](/networking) einzeln hinzu.
 
-## Änderungen am Service-Port: behoben und verifiziert am 2026-09-09
+## Ein Problem melden [#report-a-problem]
 
-Die Prüfung vom 7. September ergab HTTP 503, nachdem ein Upload-Dienst von Port `3000` auf `80` geändert wurde, obwohl ein bereiter Prozess vorhanden war. Der Fix in Produktion wendet den gewählten Port jetzt auf den laufenden Dienst an und behält einen expliziten Port beim Upload und beim Rebuild bei. Eine Live-Prüfung der Portänderung war am 9. September erfolgreich. Prüfen Sie nach einem Deployment sowohl die öffentliche URL als auch den Zustand des Dienstes.
+Wenn etwas fehlschlägt, das nicht auf dieser Seite steht, [öffnen Sie ein Ticket](/platform/support).
 
-<span id="upload-archives-and-failed-build-exit-codes-fixed" />
+## Siehe auch [#related]
 
-## Upload-Archive und Exit-Codes bei fehlgeschlagenen Builds: behoben
-
-Lizard CLI 0.3.95 schließt macOS-`._*`-Metadateneinträge aus Source-Uploads aus und gibt bei fehlgeschlagenen Cloud-Builds einen Exit-Code ungleich null zurück. Aktualisieren Sie ältere CLI-Versionen; `COPYFILE_DISABLE` wird nicht mehr benötigt. Die [Framework-Prüfungen](/framework-guides/validation) decken Uploads von macOS mit der aktuellen CLI ab.
-
-Ein erfolgreicher Build allein beweist noch nicht, dass die App funktioniert. Prüfen Sie nach dem Deployment die öffentliche URL, Routen, Formulare und Datenoperationen.
+- [Limits](/platform/limits): Größen, Lebensdauer und was jeder Plan erlaubt
+- [Backups und Wiederherstellung](/platform/storage-and-recovery): was erhalten bleibt und was Sie selbst sichern müssen
+- [Fehlgeschlagenes Deployment beheben](/deploy/troubleshooting): vom Fehler zur Lösung
+- [Fehlerbehebung für GitHub Actions](/ci/troubleshooting): Jobs, die warten oder fehlschlagen

@@ -1,0 +1,112 @@
+---
+title: "sandbox のセキュリティ: 分離、ネットワーク、シークレット"
+description: "Lizard が sandbox を分離する仕組み。専用の microVM とカーネル、コードがアクセスできる範囲、シークレットの扱い、アクセスできる人、ファイルの削除を説明します。"
+---
+
+# 分離とセキュリティ
+
+Lizard の sandbox は、それぞれが専用の Linux カーネル、ディスク、メモリを持つ Firecracker microVM です。中で `root` として動くコードからも、ほかの sandbox、アプリ、手元のコンピューターは見えません。デフォルトではインターネットにアクセスできますが、オフにできます。
+
+## sandbox 内のコードがアクセスできるもの [#what-can-code-in-a-sandbox-reach]
+
+| | デフォルト | 変更方法 |
+|---|---|---|
+| この sandbox のファイル、プログラム、メモリ | できる（`root` として） | |
+| ほかの sandbox（同じプロジェクト内も含む） | できない | [Shared Volume](/sandboxes/shared-volumes) またはプレビュー URL を使う |
+| アプリとデータベースのプライベートアドレス | できない。公開アドレスには、パスワードがあればアクセスできる | |
+| インターネット | できる | [オフにする、または一部のホストだけを許可する](/sandboxes/network) |
+| Lizard アカウント | 中にキーはない | `--with-token` で[プロジェクトのキーを渡す](/api-keys) |
+| プロジェクトの変数と GitHub トークン | `default` 環境のもの | [別の環境を選ぶ、または環境なしにする](/sandboxes/environments#none) |
+| コーディングエージェントのログイン | プロジェクトに接続したもの | [一部だけ選ぶ、またはなしにする](/sandboxes/environments#none) |
+
+Lizard はマシンの外側で通信をブロックするので、中のプログラムは `root` でもルールを解除できません。[ポートを開く](/sandboxes/preview-urls)まで、インターネットから sandbox に接続することは誰にもできません。開いたポートのアドレスにもトークンが必要です。
+
+## 信頼できないコードを実行しても安全か [#is-it-safe-to-run-code-you-do-not-trust]
+
+安全です。sandbox はそのためのものです。マシンはコードをほかのすべてから切り離しますが、中に入れたものはコードから使えます。次の 5 つのルールを守ってください。
+
+1. **ユーザーやタスクごとに sandbox を 1 つ用意する。** 2 人の顧客のコードを 1 台のマシンで実行しないでください。
+2. **中にシークレットを置かない。** sandbox 内のプログラムはすべて、変数とファイルを読めます。API キーは自分のサーバーに置き、コードに必要なデータだけを送ってください。
+3. **インターネットをなしにするか、必要なホストだけにする。** データとインターネットの両方にアクセスできるコードは、データを外に送れます。
+4. **有効期間を短くする。** プログラムがクラッシュしても、Lizard がマシンを削除します。
+5. **結果はデータとして読む。** sandbox から返るテキストには、モデルへの指示が含まれていることがあります。
+
+次の sandbox はインターネットにアクセスできず、プロジェクトの環境から何も受け取らず、有効期間は最長 5 分です。
+
+```ts
+import { Sandbox } from '@lizard-build/sdk';
+
+const sandbox = await Sandbox.create('interpreter', {
+  project: 'my-project',
+  environment: 'none',
+  internetAccess: false,
+  timeoutMs: 5 * 60 * 1000,
+});
+```
+
+```python
+from lizard import Sandbox
+
+sandbox = Sandbox.create(
+    "interpreter",
+    project="my-project",
+    environment="none",
+    internet_access=False,
+    timeout_ms=5 * 60 * 1000,
+)
+```
+
+```bash
+lizard sandbox create -t interpreter -p my-project \
+  -e none --agents none --no-internet --timeout 5m
+```
+
+```bash tab=rest
+curl -X POST https://lizard.build/api/sandboxes \
+  -H "Authorization: Bearer $LIZARD_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{"template": "interpreter", "projectId": "proj_123",
+       "environment": "none", "agents": [],
+       "internetAccess": false, "timeoutMs": 300000}'
+```
+
+## エージェントにシークレットを渡す [#how-do-you-give-an-agent-a-secret]
+
+エージェントは、渡されたキーをすべて読めます。キーでできることを制限してください。
+
+- **この作業専用のキーを使い**、プロバイダー側で支出上限を設定します。メインのキーは使わないでください。
+- **エージェントに必要なホストだけを許可します。** キーをほかの場所に送ることが難しくなります。それでも、DNS リクエストで少量のデータを外に送ることはできます。[ネットワークアクセス](/sandboxes/network#allow-only-some-hosts)を参照してください。
+- エージェントがデプロイする必要があるときは、**1 つのプロジェクトのキーを渡します。** [API キー](/api-keys)を参照してください。
+- **使い終わったら取り除きます。** sandbox を削除してから、プロバイダー側でキーを取り消してください。
+
+Lizard は、変数、環境、エージェントのログイン情報を暗号化して保存し、sandbox には平文の値として渡します。
+
+## sandbox を開ける人 [#who-can-open-a-sandbox]
+
+- **ワークスペースのメンバー全員**が、sandbox でコマンドを実行し、ファイルを読めます。[ロール](/platform/team#roles)を参照してください。
+- **API キー**でアクセスできるのは、キーの対象になっているワークスペースやプロジェクトの sandbox です。制限のないキーは、すべての sandbox にアクセスできます。
+- **プレビュー URL とトークンを持っている人**は誰でも、公開したポートを開けます。sandbox が存在する間、トークンは変わりません。
+
+## ファイルの扱い [#what-happens-to-the-files]
+
+| 操作 | ファイル |
+|---|---|
+| sandbox を削除する、または有効期間が終わる | 削除される。ゴミ箱はなく、復元できない |
+| 一時停止する、または Pro で[有効期間の終わりに一時停止するように設定する](/sandboxes#pause-at-the-end-instead-of-deleting) | 削除するまで残る |
+| スナップショットを作成する | スナップショットを削除するまで、コピーが残る |
+| Persistent Volume に置く | ボリュームを削除するまで残る |
+
+ファイルは、選んだ[リージョン](/sandboxes/templates#regions)（米国またはドイツ）に保存されます。マシンが別の顧客に渡ることはありません。どの sandbox も、テンプレートか自分のスナップショットから新しく起動します。
+
+## Lizard の認証取得状況 [#which-certificates-does-lizard-have]
+
+Lizard にはまだ SOC 2 レポートがなく、HIPAA の対象データは受け付けていません。GDPR については [Data Processing Addendum](https://lizard.build/dpa) があります。その Annex 2 に、保存時と転送時の暗号化を含むセキュリティ対策を記載しています。[復処理者の一覧](https://lizard.build/subprocessors)もあります。
+
+セキュリティの問題を報告するには、[サポート](/platform/support)に連絡してください。
+
+## 関連ページ [#related]
+
+- [ネットワークアクセス](/sandboxes/network): インターネットなし、許可するホスト、自分のプロキシ
+- [コードインタープリター](/sandboxes/code-interpreter): モデルが書いたコードを実行する
+- [Lizard の仕組み](/concepts/architecture): どこで何が動くか
+- [What is a microVM?](https://lizard.build/blog/microvm): コンテナとの違い（Lizard のブログ）

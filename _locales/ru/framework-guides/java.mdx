@@ -1,0 +1,125 @@
+---
+title: "Деплой приложения на Java или Spring Boot"
+description: "Хостинг Spring Boot или любого исполняемого jar без Dockerfile: Maven и Gradle Wrapper, Java 21, порт, Managed Postgres, Flyway и Java 25."
+---
+
+# Java
+
+Разместите приложение Spring Boot или другой сервер на Java или Kotlin. Lizard находит `pom.xml`, `build.gradle` или `build.gradle.kts`, собирает проект через его Maven Wrapper или Gradle Wrapper на Java 21 и запускает jar.
+
+## Разверните приложение [#deploy]
+
+Нужны [Lizard CLI](/install) и аккаунт Lizard на тарифе Pro или в 7-дневном пробном периоде. Для Spring Boot сначала добавьте эту строку, чтобы приложение слушало порт, который задаёт Lizard:
+
+```properties filename="src/main/resources/application.properties"
+server.port=${PORT:8080}
+```
+
+Затем выполните в корневой папке проекта:
+
+```bash
+lizard up --service web
+```
+
+Lizard загружает папку, собирает её и печатает адрес приложения. Если деплой нужен при каждом push в `main`, вместо этого [подключите GitHub](/deploy/github) и добавьте репозиторий:
+
+```bash
+lizard git connect
+lizard add -r your-org/your-app -n web
+```
+
+## Что нужно проекту [#what-the-project-needs]
+
+В проекте из [Spring Initializr](https://start.spring.io) с Java 21 и Spring Web есть всё, что нужно. Вот полное приложение:
+
+```java filename="src/main/java/com/example/demo/DemoApplication.java"
+package com.example.demo;
+
+import org.springframework.boot.SpringApplication;
+import org.springframework.boot.autoconfigure.SpringBootApplication;
+import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.RestController;
+
+@SpringBootApplication
+@RestController
+public class DemoApplication {
+
+	public static void main(String[] args) {
+		SpringApplication.run(DemoApplication.class, args);
+	}
+
+	@GetMapping("/")
+	public String hello() {
+		return "Hello from Lizard\n";
+	}
+}
+```
+
+- **Wrapper:** закоммитьте `mvnw` вместе с `.mvn/` или `gradlew` вместе с `gradle/wrapper/`, в том числе `.jar` оттуда. Другого Maven или Gradle в сборке нет.
+- **Версия Java:** не выше 21. Для более новой см. [Java 25](#java-25).
+- **Jar:** один исполняемый jar в `target/` или `build/libs/`. Его создаёт плагин Spring Boot.
+- **Без Spring:** читайте `PORT` через `System.getenv("PORT")` и слушайте `0.0.0.0`.
+- **Тесты:** сборка их пропускает.
+
+Если в проекте есть файлы и Maven, и Gradle, Lizard использует Maven. Если рядом с ними лежит `package.json`, Lizard собирает приложение Node.js: перенесите фронтенд в отдельную папку или добавьте Dockerfile.
+
+## Java 25 [#java-25]
+
+Для другой версии Java или для проекта из нескольких модулей добавьте этот Dockerfile. Lizard использует его вместо своей сборки и берёт порт из `EXPOSE`:
+
+```dockerfile filename="Dockerfile"
+FROM eclipse-temurin:25-jdk-alpine AS build
+WORKDIR /app
+COPY . .
+RUN chmod +x mvnw && ./mvnw package -DskipTests
+
+FROM eclipse-temurin:25-jre-alpine
+WORKDIR /app
+COPY --from=build /app/target/*.jar app.jar
+EXPOSE 8080
+CMD ["java", "-jar", "app.jar"]
+```
+
+Для Gradle выполните `./gradlew bootJar` и копируйте из `build/libs/`. Если модулей несколько, скопируйте исполняемый jar, например `/app/web/target/*.jar`.
+
+## Добавьте базу данных [#add-a-database]
+
+Добавьте в проект Spring Data JPA или JDBC, драйвер PostgreSQL и Flyway для миграций.
+
+Добавьте в проект Managed Postgres. Когда `lizard ps` покажет для него `running`, передайте сервису адрес базы по частям, потому что Java не принимает обычную строку подключения:
+
+```bash
+lizard add postgres
+lizard secrets set \
+  SPRING_DATASOURCE_URL='jdbc:postgresql://${{postgres.LIZARD_PRIVATE_DOMAIN}}:5432/postgres' \
+  SPRING_DATASOURCE_USERNAME=postgres \
+  SPRING_DATASOURCE_PASSWORD='${{postgres.PGPASSWORD}}' --service web
+```
+
+Одинарные кавычки обязательны: [ссылки](/variables#references) подставляет Lizard, а не ваш shell. Если `lizard add` вывел не `postgres`, а другое имя, используйте его. Flyway выполняет файлы из `src/main/resources/db/migration` при запуске приложения.
+
+## Задайте переменные [#set-variables]
+
+```bash
+lizard secrets set SPRING_PROFILES_ACTIVE=prod --service web
+```
+
+Spring Boot читает [переменные](/variables) как свойства: `SPRING_PROFILES_ACTIVE` задаёт `spring.profiles.active`. После изменения сервис перезапускается без новой сборки. Сборка их не получает.
+
+## Если что-то пошло не так [#if-something-goes-wrong]
+
+| Что вы видите | Что сделать |
+|---|---|
+| `mvn: not found` или `gradle: not found` | Нет wrapper. Выполните `mvn wrapper:wrapper` или `gradle wrapper` и закоммитьте файлы |
+| `./gradlew: Permission denied` | Перед `lizard up` выполните `chmod +x gradlew`. Для GitHub выполните `git update-index --chmod=+x gradlew`, сделайте коммит и push |
+| `release version 25 not supported` или нет подходящего toolchain | Задайте для проекта Java 21 или используйте Dockerfile, приведённый выше |
+| `no main manifest attribute, in app.jar` | Этот jar — библиотека. Используйте плагин Spring Boot или задайте `Main-Class` |
+| Приложение не проходит проверку готовности | Добавьте строку `server.port`. См. [Проверка готовности не проходит](/deploy/troubleshooting#never-healthy) |
+| `OOMKilled` | Дайте сервису больше памяти. См. [Не хватает памяти](/deploy/troubleshooting#out-of-memory) |
+
+## Смотрите также [#related]
+
+- [Managed Postgres](/addons/postgres)
+- [Масштабирование и регионы](/deploy/scaling): CPU, память и реплики
+- [Как работает сборка](/concepts/build-pipeline): как Lizard выбирает способ сборки
+- [Проверенные версии](/framework-guides/validation)

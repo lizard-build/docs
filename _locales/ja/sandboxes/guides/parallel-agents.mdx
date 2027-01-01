@@ -1,0 +1,177 @@
+---
+title: "コーディングエージェントを専用の sandbox で並列実行"
+description: "多数の Claude Code や Codex を同時に実行。タスクごとに sandbox を分けるか、1 つのタスクをフォークやスナップショットで何度も試し、差分を比べて 1 つ残します。"
+---
+
+# エージェントの並列実行
+
+複数のコーディングエージェントを同時に動かすには、それぞれに専用の sandbox を用意します。こうすると、ほかのエージェントのファイル、ポート、プロセスは見えません。別々のタスクを動かすときは、1 つのスナップショットから各 sandbox を起動します。1 つのタスクを何度も試すときは、準備済みの sandbox を最大 100 個に[フォーク](/sandboxes/pause-snapshot-fork)し、差分を集めて最も良いものを残します。
+
+必要なものは、`@lizard-build/sdk`、スコープを設定していない [API キー](/api-keys)（`LIZARD_API_KEY` に入れておく）、プロジェクトに接続したエージェントです。エージェントを接続するには、`lizard link --project my-project` に続けて `lizard agents add anthropic` を実行します。
+
+| | フォーク | スナップショット |
+|---|---|---|
+| 向いている用途 | 1 つのタスクを今すぐ何度も試す | 多数のタスクを今日や来週に動かす |
+| 得られるもの | 1 回の呼び出しですべてのコピー | 起動元になる保存済みマシン。1 台ずつ起動する |
+| 最初の sandbox | 実行中であること | 削除してよい |
+| コピーされるもの | ファイル、サイズ、変数、ネットワークルール | ファイルとサイズ |
+
+## 1. マシンを 1 台準備する [#1-prepare-one-machine]
+
+リポジトリのクローンとパッケージのインストールを一度だけ行います。どのコピーも、その状態から始まります。
+
+```ts filename="agents.ts"
+import { setTimeout as sleep } from 'node:timers/promises';
+import { LimitExceededError, Lizard, Sandbox } from '@lizard-build/sdk';
+
+const lizard = new Lizard({ project: 'my-project' });
+const APP = '/workspace/app';
+const HOUR = 60 * 60 * 1000;
+
+const machine = await lizard.create('claude', { size: 'small', timeoutMs: HOUR });
+const setup = await machine.process.exec(
+  'git clone -q https://github.com/your-org/your-app app && cd app && npm ci',
+  { workdir: '/workspace', timeoutMs: 600_000 },
+);
+if (setup.exitCode !== 0) throw new Error(setup.stderr);
+```
+
+非公開リポジトリの場合は、[GitHub トークンを渡す方法](/sandboxes/guides/background-agent#own-token)を参照してください。
+
+## 2. エージェントを 1 つ実行し、差分を取得する [#2-run-one-agent-and-take-its-diff]
+
+このコードはプロンプトを送り、終了を待ち、テストを実行して差分を返します。以下の 2 つの方法は、どちらもこれを使います。
+
+```ts
+async function runAgent(sandbox: Sandbox, prompt: string) {
+  const api = `/api/sandboxes/${sandbox.sandboxId}`;
+  const { promptId } = await lizard.platform.post<{ promptId: string }>(
+    `${api}/prompt`,
+    { provider: 'claude', prompt, cwd: APP }, // or 'codex' with its template
+  );
+  let status = 'running';
+  while (status === 'running' || status === 'queued') {
+    await sleep(5000);
+    const answer = await lizard.platform.get<{ prompt: { status: string } }>(
+      `${api}/prompts/${promptId}`,
+    );
+    status = answer.prompt.status;
+  }
+  if (status !== 'finished') throw new Error(`The agent stopped: ${status}`);
+
+  const options = { workdir: APP, timeoutMs: 600_000 };
+  const tests = await sandbox.process.exec('npm test', options);
+  const patch = await sandbox.process.exec(
+    'git add -A && git diff --cached --binary origin/HEAD > /tmp/agent.patch',
+    options,
+  );
+  if (patch.exitCode !== 0) throw new Error(patch.stderr);
+  const diff = await sandbox.fs.read('/tmp/agent.patch');
+  return { passed: tests.exitCode === 0, diff };
+}
+```
+
+差分は `origin/HEAD` との比較なので、エージェントがコミットした内容も含みます。
+
+## 3. 1 つのタスクを何度も試す [#3-try-one-task-several-times]
+
+```ts
+const task = 'Fix the time zone bug in src/dates.ts and add a test.';
+const forks = await machine.fork({ count: 4, timeoutMs: HOUR });
+const tries = await Promise.allSettled(
+  forks.map(async (fork) => {
+    if (!fork.sandbox) throw new Error(fork.error);
+    try {
+      return await runAgent(fork.sandbox, task);
+    } finally {
+      await fork.sandbox.kill();
+    }
+  }),
+);
+const good = tries
+  .flatMap((t) => (t.status === 'fulfilled' && t.value.passed ? [t.value] : []))
+  .sort((a, b) => a.diff.length - b.diff.length);
+console.log(good[0]?.diff ?? 'No try passed the tests.');
+```
+
+このコードは、テストに通った中で最も短い差分を残します。自分で読んで選ぶことも、モデルに選ばせることもできます。選んだものを `best.patch` として保存し、リポジトリで `git apply best.patch` を実行します。コピーがもう必要なければ、`machine.kill()` を呼びます。
+
+コピーは、最初の sandbox の会話も引き継ぎます。先に最初の sandbox でエージェントにコードを読ませ、その `conversationId` を付けて各コピーにプロンプトを送ると、どの試行もエージェントが把握した内容から始まります。
+
+## 4. 別々のタスクをキューで実行する [#4-run-different-tasks-with-a-queue]
+
+スナップショットを作成し、最初のマシンを削除して、決まった数のワーカーにリストからタスクを取らせます。
+
+```ts
+const snapshot = await machine.snapshot('app-ready');
+await machine.kill();
+
+async function createWhenFree() {
+  for (;;) {
+    try {
+      const from = { snapshotId: snapshot.id, timeoutMs: HOUR };
+      return await lizard.create('claude', { size: 'small', ...from });
+    } catch (err) {
+      if (!(err instanceof LimitExceededError)) throw err;
+      await sleep((err.retryAfterS ?? 15) * 1000);
+    }
+  }
+}
+
+const queue = ['Add tests for src/cart.ts', 'Remove the old API client'];
+async function worker() {
+  for (let task = queue.shift(); task; task = queue.shift()) {
+    const sandbox = await createWhenFree();
+    try {
+      console.log(task, await runAgent(sandbox, task));
+    } catch (err) {
+      console.error(task, err);
+    } finally {
+      await sandbox.kill();
+    }
+  }
+}
+await Promise.all(Array.from({ length: 10 }, worker)); // ten at once
+```
+
+タスクがもう来なければ、スナップショットを削除します: `await Sandbox.deleteSnapshot(snapshot.id)`。
+
+## ターミナルからフォークする [#fork-from-your-terminal]
+
+`jq` をインストールし、準備済みの sandbox の ID を `SB` に入れておきます。次のコマンドはコピーを 4 つ起動し、それぞれにタスクを送ります。
+
+```bash
+IDS=$(lizard sandbox fork $SB -n 4 --timeout 3600000 --json |
+  jq -r '.[].sandbox.sandboxId // empty')
+for id in $IDS; do
+  lizard sandbox prompt $id --agent claude --cwd /workspace/app --no-wait \
+    "fix the time zone bug in src/dates.ts and add a test"
+done
+```
+
+コピーがまだ作業中かどうかは、`lizard sandbox conversations $id` で確認できます。終わったら、`$SB` の代わりに `$id` を使って[差分を取得](/sandboxes/guides/claude-code#5-get-the-changes-back)し、`lizard sandbox rm $id` でコピーを削除します。
+
+## 同時に実行できるエージェントの数 [#how-many-agents-run-at-once]
+
+Pro では Small の sandbox を同時に 30 個、Pro 25x では 900 個実行できます。トライアルでは 2 個なので、フォークで作れるコピーは一度に 1 つです（`count: 1` または `-n 1`）。全プランと全サイズの値は[上限](/platform/limits)にあります。
+
+Lizard はキューに入れません。上限を超えると `create` は `LimitExceededError`（429 `SANDBOX_LIMIT_REACHED`）を投げ、`createWhenFree` は待ってからもう一度試します。Pro のフォークは、枠に収まる分のコピーを起動し、残りのコピーにはそれぞれ `error` を返します。1 つも収まらなければ、同じエラーを投げます。トライアルでは、`create` が代わりに 403 `TRIAL_SIZE_RUNNING` を返し、スクリプトは止まります。
+
+## 料金 [#what-does-it-cost]
+
+コピー 1 つの料金は、そのサイズの料金と同じです。Small の sandbox 10 個を 30 分動かすと $0.081 で、ほかにモデルのトークンの料金がかかります。[料金](/sandboxes/pricing)を参照してください。
+
+## うまくいかないとき [#if-something-goes-wrong]
+
+| 表示される内容 | 対処 |
+|---|---|
+| フォークで `Sandbox limit reached` と出る | プランにこのコピーの枠がない。フォークの数を減らすか、先にいくつか削除する |
+| 409 `Only a running sandbox can be forked` | 最初の sandbox が一時停止している。再開するか、スナップショットを使う |
+| 409 `AGENT_NOT_CONNECTED` | このプロジェクトにキーを接続する: `lizard agents add anthropic` |
+| エージェントがモデルのレート制限に達する | すべてのエージェントが 1 つのモデルアカウントを共有している。同時に動かす数を減らす |
+
+## 関連ページ [#related]
+
+- [一時停止、スナップショット、フォーク](/sandboxes/pause-snapshot-fork): それぞれがコピーするもの
+- [バックグラウンドのコーディングエージェント](/sandboxes/guides/background-agent): issue からプルリクエストまで
+- [Harbor の評価](/sandboxes/harbor) と [Inspect AI](/sandboxes/inspect-ai): 多数の sandbox でベンチマークを実行する

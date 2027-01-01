@@ -1,0 +1,125 @@
+---
+title: "Java- oder Spring-Boot-App deployen"
+description: "Spring-Boot-App oder ein ausführbares JAR ohne Dockerfile hosten: Maven- und Gradle-Wrapper, Java 21, Port, Managed Postgres, Flyway und Java 25."
+---
+
+# Java
+
+Hosten Sie eine Spring-Boot-App oder einen anderen Java- oder Kotlin-Server. Lizard findet `pom.xml`, `build.gradle` oder `build.gradle.kts`, baut das Projekt mit seinem Maven- oder Gradle-Wrapper unter Java 21 und führt das JAR aus.
+
+## Bereitstellen [#deploy]
+
+Sie brauchen [Lizard CLI](/install) und ein Lizard-Konto mit Pro oder in der 7-tägigen Testphase. Bei Spring Boot fügen Sie zuerst diese Zeile hinzu, damit die App auf dem Port lauscht, den Lizard setzt:
+
+```properties filename="src/main/resources/application.properties"
+server.port=${PORT:8080}
+```
+
+Führen Sie dies dann im Stammordner des Projekts aus:
+
+```bash
+lizard up --service web
+```
+
+Lizard lädt den Ordner hoch, baut ihn und gibt die Adresse der App aus. Soll stattdessen jeder Push auf `main` ein Deployment auslösen, [verbinden Sie GitHub](/deploy/github) und fügen Sie das Repository hinzu:
+
+```bash
+lizard git connect
+lizard add -r your-org/your-app -n web
+```
+
+## Was das Projekt braucht [#what-the-project-needs]
+
+Ein Projekt aus [Spring Initializr](https://start.spring.io) mit Java 21 und Spring Web bringt alles mit. Das ist eine vollständige App:
+
+```java filename="src/main/java/com/example/demo/DemoApplication.java"
+package com.example.demo;
+
+import org.springframework.boot.SpringApplication;
+import org.springframework.boot.autoconfigure.SpringBootApplication;
+import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.RestController;
+
+@SpringBootApplication
+@RestController
+public class DemoApplication {
+
+	public static void main(String[] args) {
+		SpringApplication.run(DemoApplication.class, args);
+	}
+
+	@GetMapping("/")
+	public String hello() {
+		return "Hello from Lizard\n";
+	}
+}
+```
+
+- **Wrapper:** Committen Sie `mvnw` mit `.mvn/` oder `gradlew` mit `gradle/wrapper/`, samt dem `.jar` darin. Der Build hat kein anderes Maven oder Gradle.
+- **Java-Version:** Höchstens 21. Für eine neuere siehe [Java 25](#java-25).
+- **JAR:** Ein ausführbares JAR in `target/` oder `build/libs/`. Das Spring-Boot-Plugin erzeugt es.
+- **Ohne Spring:** Lesen Sie `PORT` mit `System.getenv("PORT")` und lauschen Sie auf `0.0.0.0`.
+- **Tests:** Der Build überspringt sie.
+
+Hat ein Projekt Dateien für Maven und für Gradle, verwendet Lizard Maven. Liegt eine `package.json` daneben, baut Lizard eine Node.js-App: Verschieben Sie das Frontend in einen eigenen Ordner oder fügen Sie ein Dockerfile hinzu.
+
+## Java 25 [#java-25]
+
+Für eine andere Java-Version oder ein Projekt mit mehreren Modulen fügen Sie dieses Dockerfile hinzu. Lizard verwendet es statt des eigenen Builds und übernimmt den Port aus `EXPOSE`:
+
+```dockerfile filename="Dockerfile"
+FROM eclipse-temurin:25-jdk-alpine AS build
+WORKDIR /app
+COPY . .
+RUN chmod +x mvnw && ./mvnw package -DskipTests
+
+FROM eclipse-temurin:25-jre-alpine
+WORKDIR /app
+COPY --from=build /app/target/*.jar app.jar
+EXPOSE 8080
+CMD ["java", "-jar", "app.jar"]
+```
+
+Mit Gradle führen Sie `./gradlew bootJar` aus und kopieren aus `build/libs/`. Bei mehreren Modulen kopieren Sie das ausführbare JAR, zum Beispiel `/app/web/target/*.jar`.
+
+## Datenbank hinzufügen [#add-a-database]
+
+Fügen Sie dem Projekt Spring Data JPA oder JDBC, den PostgreSQL-Treiber und für Migrationen Flyway hinzu.
+
+Fügen Sie dem Projekt Managed Postgres hinzu. Sobald `lizard ps` die Datenbank als `running` anzeigt, geben Sie dem Dienst die Teile ihrer Adresse, denn Java akzeptiert die übliche Verbindungszeichenfolge nicht:
+
+```bash
+lizard add postgres
+lizard secrets set \
+  SPRING_DATASOURCE_URL='jdbc:postgresql://${{postgres.LIZARD_PRIVATE_DOMAIN}}:5432/postgres' \
+  SPRING_DATASOURCE_USERNAME=postgres \
+  SPRING_DATASOURCE_PASSWORD='${{postgres.PGPASSWORD}}' --service web
+```
+
+Behalten Sie die einfachen Anführungszeichen bei: Lizard löst die [Referenzen](/variables#references) auf, nicht Ihre Shell. Hat `lizard add` einen anderen Namen als `postgres` ausgegeben, verwenden Sie diesen. Flyway führt die Dateien in `src/main/resources/db/migration` beim Start der App aus.
+
+## Variablen setzen [#set-variables]
+
+```bash
+lizard secrets set SPRING_PROFILES_ACTIVE=prod --service web
+```
+
+Spring Boot liest [Variablen](/variables) als Properties: `SPRING_PROFILES_ACTIVE` setzt `spring.profiles.active`. Eine Änderung startet den Dienst neu, ohne neuen Build. Der Build bekommt sie nicht.
+
+## Wenn etwas nicht klappt [#if-something-goes-wrong]
+
+| Was Sie sehen | Was Sie tun |
+|---|---|
+| `mvn: not found` oder `gradle: not found` | Der Wrapper fehlt. Führen Sie `mvn wrapper:wrapper` oder `gradle wrapper` aus und committen Sie die Dateien |
+| `./gradlew: Permission denied` | Führen Sie `chmod +x gradlew` vor `lizard up` aus. Für GitHub führen Sie `git update-index --chmod=+x gradlew` aus, committen und pushen |
+| `release version 25 not supported`, oder es gibt keine passende Toolchain | Setzen Sie die Java-Version des Projekts auf 21 oder verwenden Sie das Dockerfile oben |
+| `no main manifest attribute, in app.jar` | Das JAR ist eine Bibliothek. Verwenden Sie das Spring-Boot-Plugin oder setzen Sie eine `Main-Class` |
+| Die App wird nie betriebsbereit | Fügen Sie die Zeile `server.port` hinzu. Siehe [Nie betriebsbereit](/deploy/troubleshooting#never-healthy) |
+| `OOMKilled` | Geben Sie dem Dienst mehr Arbeitsspeicher. Siehe [Arbeitsspeicher reicht nicht](/deploy/troubleshooting#out-of-memory) |
+
+## Siehe auch [#related]
+
+- [Managed Postgres](/addons/postgres)
+- [Skalierung und Regionen](/deploy/scaling): CPU, Arbeitsspeicher und Replikate
+- [So funktionieren Builds](/concepts/build-pipeline): wie Lizard einen Build auswählt
+- [Getestete Versionen](/framework-guides/validation)

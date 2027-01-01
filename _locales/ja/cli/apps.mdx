@@ -1,0 +1,403 @@
+---
+title: "Lizard CLI: アプリのデプロイ、スケーリング、管理"
+description: "アプリやデータベースの追加、フォルダのデプロイ、再デプロイ、再起動、設定変更、スケーリング、一時停止、アイドル時のスリープ、GitHub 接続、リージョン一覧のコマンドです。"
+---
+
+# アプリ
+
+サービス（アプリ、ワーカー、マネージドデータベース）を作成、変更するコマンドです。対象は、[このフォルダにリンクした](/cli#how-the-cli-finds-the-project)プロジェクトとサービス、または指定したものです。
+
+| やりたいこと | 実行するコマンド |
+|---|---|
+| このフォルダをデプロイする | `lizard up` |
+| GitHub リポジトリをデプロイする | `lizard add -r your-org/your-app` |
+| データベースを追加する | `lizard add postgres` |
+| 最新のコミットで再ビルドする | `lizard redeploy api` |
+| 設定を変更する | `lizard service set api --set branch=main` |
+
+## `lizard add`
+
+データベース、GitHub リポジトリから作るサービス、または空のサービスをプロジェクトに追加します。
+
+```bash
+lizard add [types...] [options]
+```
+
+| 引数またはオプション | 内容 |
+|---|---|
+| `[types...]` | `postgres`、`redis`、`s3`。1 つ以上 |
+| `-a, --addon <type...>` | 同じ種類をオプションで指定する |
+| `-r, --repo <repo>` | GitHub リポジトリからサービスを作成する: `your-org/your-app` またはその URL |
+| `-s, --service <name>` | この名前で空のサービスを作成する |
+| `-n, --name <name>` | ダッシュボードと `${{name.KEY}}` 参照で使う名前。`a`〜`z`、`0`〜`9`、`-` で 40 文字まで。先頭と末尾に `-` は使えない |
+| `-v, --variables <KEY=value>` | 新しいサービスの変数。複数ある場合は繰り返す。データベースでは無視される |
+| `--region <code>` | [リージョン](#lizard-regions)。デフォルト: `us-east-1` |
+| `--no-deploy` | `-r` と併用: サービスを作成するが、まだビルドしない |
+| `-w, --workspace <ws>` | ここでは効果がない。ワークスペースは [`lizard link`](/cli/projects#lizard-link) で選ぶ |
+| `--list` | データベースの種類を表示する |
+| `--instance-name <name>` | `--name` の旧名 |
+
+`add` には `--project` がありません。リンクしたプロジェクト、またはデフォルトのプロジェクトを使います。ターミナルで `lizard add` を引数なしで実行すると、何を追加するか質問します。
+
+```bash
+lizard add postgres redis
+lizard add -r your-org/your-app -n api -v LOG_LEVEL=info
+```
+
+リンクしたフォルダでは、新しいサービスがリンク先になります。データベースはリンク先になりません。`Dockerfile` がある公開リポジトリでは、サービスのポートは `EXPOSE` 行から決まります。非公開リポジトリでは、先に [GitHub を接続](#lizard-git)してください。
+
+## `lizard up`
+
+フォルダをアップロードし、ビルドしてデプロイします。
+
+```bash
+lizard up [path] [options]
+```
+
+| 引数またはオプション | 内容 |
+|---|---|
+| `[path]` | アップロードするフォルダ。デフォルト: 現在のフォルダ |
+| `-s, --service <name>` | デプロイ先のサービス。この名前のサービスがプロジェクトになければ作成する |
+| `-p, --project <id>` | プロジェクト。リンクのないフォルダではリンクも行い、プロジェクトがなければ作成する |
+| `-d, --detach` | アップロードが終わると戻る |
+| `-c, --ci` | ビルドログだけを出力し、ビルドが終わると終了する |
+| `--build-command <cmd>` | アプリをビルドするコマンド |
+| `--start-command <cmd>` | アプリを起動するコマンド |
+| `--pre-deploy-command <cmd>` | インスタンスが起動するたびに、起動コマンドの前に実行するコマンド。起動コマンドが必要 |
+| `--port <number>` | アプリが待ち受けるポート。ワーカーは `0`。新しいサービスのデフォルト: `Dockerfile` の `EXPOSE`、なければ `3000` |
+| `--region <code>` | 新しいサービスのリージョン。デフォルト: `us-east-1` |
+| `--no-gitignore` | `.gitignore` に書かれたファイルもアップロードする |
+
+```bash
+lizard up
+lizard up ./web --service web --port 8080
+```
+
+`-s` を付けない場合、`up` はリンクしたサービスにデプロイします。リンクがなければ、`package.json` の名前またはフォルダ名と同じ名前のサービスを使います。別のプロジェクトにリンクしたフォルダで `-p` を渡すときは、`-s` も渡してください。GitHub からビルドしていたサービスは、`up` の後はアップロードした内容からビルドされます。
+
+ビルドまたはデプロイが失敗すると、`--ci` を付けた場合も `1` で終了します。`up` が終わった時点でデプロイがまだ動いている場合は、`lizard up status <app-id>` で確認します。
+
+git リポジトリでは、`up` は git が追跡しているすべてのファイルと、`.gitignore` に書かれていない新しいファイルをアップロードします。git リポジトリの外、または `--no-gitignore` を付けた場合は、`node_modules` や `dist` などのビルド用フォルダ、ログ、`.env` や秘密鍵などシークレットらしいファイルを除き、すべてをアップロードします。`.gitignore` と同じ書き方の `.lizardignore` ファイルを置くと、さらに除外できます。[フォルダからデプロイする](/deploy/upload)を参照してください。
+
+### `lizard up status`
+
+アプリの状態、URL、最新のビルドを表示します。
+
+```bash
+lizard up status <app-id>
+```
+
+## `lizard redeploy`
+
+最新のコミットまたはアップロードから、現在の設定と変数でアプリを再ビルドします。
+
+```bash
+lizard redeploy [name-or-id] [options]
+```
+
+| 引数またはオプション | 内容 |
+|---|---|
+| `[name-or-id]`、`-s, --service <name>` | ビルドするアプリ |
+| `-p, --project <id>` | プロジェクトの名前、スラッグ、または ID |
+| `--detach` | すぐに戻る |
+| `--wait` | 新しいバージョンの準備ができるまで待つ。失敗すると `1` で終了する |
+| `--timeout <seconds>` | `--wait` と併用: ビルド後に待つ秒数。デフォルト: `120` |
+
+```bash
+lizard redeploy api --wait
+```
+
+`redeploy` はリンクしたサービスを使いません。名前を省略すると、プロジェクトに 1 つだけあるアプリを使います。複数ある場合は質問します。スクリプトでは名前を渡してください。一時停止中のアプリは、先に[再開](#lizard-resume)する必要があります。
+
+## `lizard restart`
+
+新しくビルドせずにアプリを再起動します。
+
+```bash
+lizard restart [name-or-id] [options]
+```
+
+| 引数またはオプション | 内容 |
+|---|---|
+| `[name-or-id]`、`-s, --service <name>` | 再起動するアプリ |
+| `-p, --project <id>` | プロジェクトの名前、スラッグ、または ID |
+| `--detach` | すぐに戻る |
+| `--wait` | アプリの準備ができるまで待つ。失敗すると `1` で終了する |
+| `--timeout <seconds>` | `--wait` と併用: 待つ秒数。デフォルト: `120` |
+
+アプリの探し方は [`lizard redeploy`](#lizard-redeploy) と同じです。
+
+## `lizard service`
+
+サービスの設定を表示、変更します。`lizard service <name>` は `lizard service link <name>` の古い書き方です。
+
+### `lizard service set`
+
+設定を変更し、適用します。
+
+```bash
+lizard service set [service] --set <field>=<value> [options]
+lizard service set -f <file> [options]
+```
+
+| 引数またはオプション | 内容 |
+|---|---|
+| `[service]`、`-s, --service <name>` | 変更するサービス。`--set` を使うときは必須 |
+| `--set <field>=<value>` | 1 つの変更。複数ある場合は繰り返す |
+| `-f, --file <path>` | JSON ファイルから変更を読み取る。stdin からも渡せる |
+| `-p, --project <id>` | プロジェクトの名前、スラッグ、または ID |
+| `--force` | 同時に誰かが設定を変更していても、変更を適用する |
+
+ターミナルで `--set` もファイルも指定しない場合は、何を変更するか CLI が質問します。
+
+| フィールド | 値 | 適用のタイミング |
+|---|---|---|
+| `name` | 新しい名前 | すぐ |
+| `sourceType` | `github` または `upload` | 新しいビルド |
+| `repoUrl`、`branch` | リポジトリとブランチ | 新しいビルド |
+| `rootDirectory` | リポジトリ内のアプリのフォルダ | 新しいビルド |
+| `dockerfilePath` | `Dockerfile` のパス | 新しいビルド |
+| `buildCommand` | アプリをビルドするコマンド | 新しいビルド |
+| `cpuLimit`、`memoryLimit` | `2000m`（2 vCPU）、`4Gi` | 再起動 |
+| `variables.<KEY>` | 変数の値 | 再起動。`NEXT_PUBLIC_…` と `VITE_…` は新しいビルド |
+| `watchPatterns` | デプロイを開始するパス: `src/**,package.json` | 次のプッシュ |
+| `startCommand` | アプリを起動するコマンド | 次のデプロイ |
+| `preDeployCommand` | 起動のたびに `startCommand` の前に実行するコマンド。`startCommand` が必要 | 次のデプロイ |
+| `containerPort` | ポート。ワーカーは `0` | 次のデプロイ |
+
+新しいビルドが自動で始まるのは、アプリが動いていて、同じコマンドで CPU やメモリを変更しない場合だけです。それ以外の場合や、次のデプロイで適用されるフィールドを変更した場合は、`lizard redeploy` を実行します。
+
+```bash
+lizard service set api --set startCommand="node dist/index.js"
+lizard redeploy api
+```
+
+1 つのファイルで複数のサービスを変更できます。キーはサービス名です。
+
+```json filename="services.json"
+{
+  "services": {
+    "api": {
+      "startCommand": "node dist/index.js",
+      "variables": { "LOG_LEVEL": "info" }
+    }
+  },
+  "sharedVariables": { "REGION": "us" }
+}
+```
+
+CLI が `config revision mismatch` と表示した場合は、その間に誰かがプロジェクトを変更しています。`lizard service show` で確認してから、コマンドをもう一度実行するか、`--force` を付けてください。
+
+### `lizard service show`
+
+1 つのサービス、またはプロジェクト全体の設定を JSON で出力します。
+
+```bash
+lizard service show [service]
+```
+
+| 引数またはオプション | 内容 |
+|---|---|
+| `[service]`、`-s, --service <name>` | このサービスだけ |
+| `-p, --project <id>` | プロジェクトの名前、スラッグ、または ID |
+
+### `lizard service link`
+
+サービスをこのフォルダにリンクします。フォルダには[リンクしたプロジェクト](/cli/projects#lizard-link)が必要です。名前を省略すると質問します。スクリプトでは名前を渡してください。
+
+```bash
+lizard service link [name]
+```
+
+### `lizard service rename`
+
+アプリまたはデータベースの名前を変更します。
+
+```bash
+lizard service rename <new-name> [options]
+```
+
+| 引数またはオプション | 内容 |
+|---|---|
+| `<new-name>` | 新しい名前 |
+| `-s, --service <name>` | 名前を変更するサービス。デフォルト: リンクしたサービス |
+| `-p, --project <id>` | プロジェクトの名前、スラッグ、または ID |
+
+`${{postgres.DATABASE_URL}}` のような古い名前への参照は動かなくなります。名前を変更したら、参照も直してください。
+
+### `lizard service delete`
+
+サービスを削除します。エイリアス: `lizard service rm`。
+
+```bash
+lizard service delete [service] [options]
+```
+
+| 引数またはオプション | 内容 |
+|---|---|
+| `[service]`、`-s, --service <name>` | 削除するサービス。デフォルト: リンクしたサービス |
+| `-p, --project <id>` | プロジェクトの名前、スラッグ、または ID |
+| `-y, --yes` | 確認しない |
+
+> GitHub からビルドしたアプリは、すぐに削除されます。データベースと、`lizard up` でデプロイしたアプリは 3 日間ゴミ箱に残り、その間はダッシュボードから復元できます。
+
+### `lizard service logs`
+
+1 つのアプリのログを出力します。古い行へページをさかのぼることもできます。フィルターと再起動の表示は [`lizard logs`](/cli/logs#lizard-logs) にあります。
+
+```bash
+lizard service logs [service] [options]
+```
+
+| 引数またはオプション | 内容 |
+|---|---|
+| `[service]`、`-s, --service <name>` | アプリ。デフォルト: リンクしたアプリ |
+| `-p, --project <id>` | プロジェクトの名前、スラッグ、または ID |
+| `--build` | 最新のビルドログを表示する。`--tail` と `--page` は効かない |
+| `-n, --tail <n>` | 末尾の行を出力して終了する。`2000` までの数値、または 2,000 行を表す `all` |
+| `--page <n>` | 古いログを 200 行ずつのページで出力する。`1` が最新 |
+
+## `lizard port`
+
+アプリが待ち受けるポートを表示または設定します。
+
+```bash
+lizard port [port] [options]
+```
+
+| 引数またはオプション | 内容 |
+|---|---|
+| `[port]` | `1`〜`65535`。ポートのないワーカーは `0`。省略すると現在のポートを表示する |
+| `-s, --service <name>` | アプリ。デフォルト: リンクしたアプリ |
+| `-p, --project <id>` | プロジェクトの名前、スラッグ、または ID |
+
+変更は次のデプロイで適用されます。
+
+```bash
+lizard port 8080 -s api
+lizard redeploy api
+```
+
+## `lizard scale`
+
+アプリのレプリカ数とサイズ、またはデータベースのサイズを設定します。
+
+```bash
+lizard scale [service] [options]
+```
+
+| 引数またはオプション | 内容 |
+|---|---|
+| `[service]`、`-s, --service <name>` | アプリまたはデータベース。デフォルト: リンクしたサービス |
+| `-p, --project <id>` | プロジェクトの名前、スラッグ、または ID |
+| `--replicas <n>` | インスタンスの数。アプリのみ |
+| `--cpu <cores>` | 使える vCPU の上限: `1`、`2`、`3`、`4` |
+| `--memory <mb>` | 使えるメモリの上限（MB 単位）: `128`〜`8192` |
+| `--storage <mb>` | データベースのディスク: `512`、`1024`、`2048`、`4096`、`8192`、`16384`。増やすことだけできる |
+
+オプションを 1 つ以上渡してください。
+
+```bash
+lizard scale api --replicas 3 --cpu 2 --memory 2048
+lizard scale postgres --storage 4096
+```
+
+Lizard Pro では、アプリのレプリカは 5 個までです。CLI は、上限が高いアカウントのために `10` まで受け付けます。[トライアル](/platform/limits#trial)中は、アプリは 1 レプリカ、2 vCPU、4096 MB までで、データベースは大きくできません。[スケーリング](/deploy/scaling)を参照してください。
+
+## `lizard pause`
+
+アプリまたはデータベースを停止します。URL、パスワード、設定、ボリューム上のデータは残ります。
+
+```bash
+lizard pause [service] [options]
+```
+
+| 引数またはオプション | 内容 |
+|---|---|
+| `[service]`、`-s, --service <name>` | アプリまたはデータベース。デフォルト: リンクしたサービス |
+| `-p, --project <id>` | プロジェクトの名前、スラッグ、または ID |
+
+一時停止中のサービスには CPU とメモリの料金がかかりませんが、ディスクの料金はかかります。再開するまで、URL は `503` を返し、データベースは接続を拒否し、再デプロイと再起動は `409` で失敗します。Managed Object Storage は一時停止できません。すべてを一時停止するには、[`lizard project pause`](/cli/projects#lizard-project-pause) を使います。
+
+## `lizard resume`
+
+一時停止したサービスを起動します。引数とオプションは同じです。
+
+```bash
+lizard resume [service] [-s <name>] [-p <project>]
+```
+
+請求が原因で Lizard が一時停止したサービスは、このコマンドでは起動しません。[請求](/platform/billing)でプランの問題を解決すると、再び起動します。
+
+## `lizard sleep`
+
+誰も使っていないサービスを停止し、次のリクエストで起動するようにします。エイリアス: `lizard serverless`。
+
+```bash
+lizard sleep [service] [options]
+```
+
+| 引数またはオプション | 内容 |
+|---|---|
+| `[service]`、`-s, --service <name>` | アプリまたはデータベース。デフォルト: リンクしたサービス |
+| `-p, --project <id>` | プロジェクトの名前、スラッグ、または ID |
+| `--on` | スリープを有効にし、必要ならサービスを再起動する |
+| `--off` | サービスを常に動かす |
+| `--idle <minutes>` | トラフィックがなくなってからスリープするまでの分数: `5`〜`1440`。デフォルト: `10` |
+
+オプションを付けないと、現在の設定を表示します。
+
+```bash
+lizard sleep web --on --idle 30
+```
+
+使えるのは、レプリカが 1 つでポートのあるアプリ、Managed Postgres 14 以降、Managed Redis です。開いたままの接続があると、サービスはスリープしません。
+
+## `lizard git`
+
+GitHub を接続し、サービスのビルドに使うブランチを選びます。
+
+### `lizard git connect`
+
+Lizard が非公開リポジトリをビルドできるように、Lizard GitHub App をインストールします。
+
+```bash
+lizard git connect
+```
+
+`--json` を付けた場合やターミナルがない場合は、ブラウザで開く `installUrl`、または `"alreadyConnected": true` を出力します。
+
+### `lizard git status`
+
+GitHub の接続と、このプロジェクトのビルドに使うリポジトリを表示します。
+
+```bash
+lizard git status [-p <project>]
+```
+
+| オプション | 内容 |
+|---|---|
+| `-p, --project <id>` | プロジェクトの名前、スラッグ、または ID |
+
+### `lizard git checkout`
+
+サービスを別のブランチに切り替えてデプロイします。
+
+```bash
+lizard git checkout <service> <branch> [options]
+```
+
+| 引数またはオプション | 内容 |
+|---|---|
+| `<service>` | アプリの名前 |
+| `<branch>` | ビルドに使うブランチ |
+| `--detach` | ビルドログを表示せずに戻る |
+| `-p, --project <id>` | プロジェクトの名前、スラッグ、または ID |
+
+## `lizard regions`
+
+リージョンとそのコードを一覧表示します。コードは、`lizard add`、`lizard up`、`lizard sandbox create`、`lizard volume create` の `--region` に指定します。
+
+```bash
+lizard regions
+```

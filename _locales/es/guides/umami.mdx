@@ -1,124 +1,106 @@
 ---
-description: "Implementa Umami con Managed Postgres, configura sus secretos de cifrado y revisa las analíticas después de un reinicio y una nueva implementación."
+title: "Aloja Umami Analytics con Managed Postgres"
+description: "Despliega Umami, la app de analítica web de código abierto, en Lizard con su propio Managed Postgres: Dockerfile, secretos, primer acceso y cómo actualizarla."
 ---
 
-<span id="run-umami" />
+# Umami
 
-# Ejecutar Umami
+Ejecuta tu propia copia de [Umami](https://umami.is), una app de analítica web de código abierto, en una dirección HTTPS. Sus datos están en una base de datos Managed Postgres de tu proyecto. Necesitas [Lizard CLI](/install), con la sesión iniciada, y OpenSSL en tu máquina.
 
-Esta guía ejecuta la imagen oficial de Docker de Umami en Lizard con una base de datos PostgreSQL independiente. Usa Lizard CLI para implementar un Dockerfile local pequeño y exponer Umami por HTTPS.
-
-<span id="prerequisites" />
-
-## Requisitos previos
-
-- Una cuenta de Lizard en Pro o en la prueba de Pro de 7 días (requiere tarjeta). Hasta que empiece la prueba, `lizard add` y `lizard up` devuelven un enlace de Checkout; `lizard billing start` lo abre.
-- OpenSSL en tu equipo para generar secretos.
-
-Instala Lizard CLI e inicia sesión:
+## 1. Crea el proyecto y la base de datos [#1-create-the-project-and-the-database]
 
 ```bash
-curl -fsSL https://lizard.build/install.sh | bash
-lizard login
-```
-
-Completa el inicio de sesión en tu navegador antes de continuar. Los comandos siguientes se probaron en septiembre de 2026 con Lizard CLI 0.3.95, antes de Lizard CLI 4, y Umami 3.3.1.
-
-<span id="create-the-project-and-database" />
-
-## Crear el proyecto y la base de datos
-
-Usa un directorio nuevo para esta implementación:
-
-```bash
-mkdir umami-on-lizard
-cd umami-on-lizard
-lizard init --name umami-on-lizard
-lizard add postgres --name umami-db
+mkdir umami && cd umami
+lizard init --name umami
+lizard add postgres
 lizard add --service umami
 ```
 
-Si perteneces a más de un workspace, pasa `--workspace <workspace>` a `lizard init` para elegir uno. Espera a que la base de datos llegue a `running` antes de implementar Umami.
+## 2. Indica la imagen [#2-name-the-image]
 
-<span id="set-the-image-and-secrets" />
+Lizard ejecuta la imagen del propio Umami con un Dockerfile de dos líneas:
 
-## Configurar la imagen y los secretos
-
-Crea un archivo llamado `Dockerfile`:
-
-```dockerfile
-FROM ghcr.io/umami-software/umami:3.3.1
+```dockerfile filename="Dockerfile"
+FROM ghcr.io/umami-software/umami:3.5.1
 EXPOSE 3000
 ```
 
-Indica a Lizard que use este archivo tal como está escrito:
+Pon ahí un número de versión, no `latest`, para decidir tú cuándo actualizar.
 
-```bash
-lizard service set umami --set dockerfilePath=Dockerfile
-```
-
-Conecta la base de datos y genera dos secretos independientes:
+## 3. Define los secretos [#3-set-the-secrets]
 
 ```bash
 lizard secrets set \
-  DATABASE_URL='${{umami-db.DATABASE_PRIVATE_URL}}' \
+  DATABASE_URL='${{postgres.DATABASE_PRIVATE_URL}}' \
   APP_SECRET="$(openssl rand -hex 32)" \
   TWO_FACTOR_ENCRYPTION_KEY="$(openssl rand -hex 32)" \
   --service umami
 ```
 
-Mantén las comillas simples alrededor de la referencia de la base de datos: Lizard la resuelve cuando se inicia el servicio, con la dirección de la base de datos en la red privada del proyecto. Los valores pertenecen a este servicio, por lo que otras aplicaciones del proyecto no los reciben.
+Conserva las comillas simples en la primera línea: la [dirección de la base de datos](/variables#references) la pone Lizard, no tu shell.
 
-Guarda ambos secretos generados en tu gestor de contraseñas. Configúralos una sola vez durante la instalación; no los regeneres al reiniciar o actualizar. `TWO_FACTOR_ENCRYPTION_KEY` es obligatorio para la autenticación de dos factores.
+| Variable | Qué hace |
+|---|---|
+| `DATABASE_URL` | Le indica a Umami dónde está la base de datos |
+| `APP_SECRET` | Protege los inicios de sesión |
+| `TWO_FACTOR_ENCRYPTION_KEY` | Cifra las claves de la autenticación de dos factores. Debe tener 64 caracteres hexadecimales |
 
-<span id="deploy-and-sign-in" />
+> Define las dos claves una vez y consérvalas. Con una `TWO_FACTOR_ENCRYPTION_KEY` nueva, los usuarios con autenticación de dos factores solo pueden iniciar sesión con un código de respaldo.
 
-## Implementar e iniciar sesión
+Para verlas más adelante, ejecuta `lizard secrets list --show --service umami`.
 
-Desde el directorio que contiene el Dockerfile, ejecuta:
-
-```bash
-lizard up --service umami --port 3000
-```
-
-La imagen de Umami ejecuta la configuración de su base de datos y las migraciones al iniciarse. No se necesita un comando de migración independiente para esta imagen.
-
-Abre la URL HTTPS que devuelve la implementación. Para una base de datos nueva de Umami 3.3.1, inicia sesión con el nombre de usuario `admin` y la contraseña `umami`, y luego cambia inmediatamente la contraseña en tu perfil antes de compartir la URL. Añade un sitio web e instala su script de seguimiento en una página que controles.
-
-Si la implementación falla, revisa su estado y sus registros:
+## 4. Despliega [#4-deploy]
 
 ```bash
-lizard events --service umami
-lizard logs --build --service umami
-lizard logs --service umami
+lizard up --service umami
 ```
 
-Si el primer inicio supera el tiempo de espera, revisa `lizard events` para comprobar si el contenedor está listo. Una vez que el contenedor se haya iniciado, vuelve a intentar la carga con `lizard up --service umami --port 3000`.
+Umami crea sus tablas en el primer inicio, y el comando termina mostrando la dirección.
 
-Para un panel que poca gente abre, activa [dormir en reposo](/cli/sleep) con `lizard sleep --on --service umami`; al activarlo, el servicio se reinicia una vez. Las páginas vistas registradas cuentan como solicitudes, así que un sitio con mucho tráfico sigue despierto. Tras un rato sin actividad, la primera solicitud tarda más mientras el servicio despierta.
+## 5. Inicia sesión y agrega tu sitio web [#5-sign-in-and-add-your-website]
 
-<span id="check-data-persistence" />
+> Hazlo justo después del despliegue. Hasta que cambies la contraseña, cualquiera que encuentre la dirección puede iniciar sesión.
 
-## Comprobar la persistencia de los datos
+1. Abre la dirección e inicia sesión como `admin` con la contraseña `umami`.
+2. Cambia la contraseña.
+3. Agrega tu sitio web en Umami y copia su código de seguimiento en el `<head>` de tus páginas.
+4. Abre una de esas páginas. La visita aparece en Umami.
 
-Visita la página rastreada y confirma que Umami registra una vista de página. Reinicia la aplicación:
+Para usar una dirección propia, como `stats.example.com`, [agrega un dominio](/networking#add-your-own-domain).
+
+## Actualiza Umami [#update-umami]
+
+1. Lee las [notas de la versión](https://github.com/umami-software/umami/releases).
+2. [Haz una copia de seguridad de la base de datos](/platform/storage-and-recovery#back-up-postgres). Una versión nueva cambia las tablas, y es posible que la anterior no funcione con ellas.
+3. Cambia la versión en el Dockerfile y vuelve a ejecutar `lizard up --service umami`.
+
+`lizard redeploy` no basta aquí: compila el Dockerfile que subiste la última vez.
+
+## Paga menos por un sitio con pocas visitas [#pay-less-for-a-quiet-site]
+
+Pagas por la CPU, la memoria y el disco que usan Umami y la base de datos. Si tu sitio tiene pocas visitas, deja que Umami [duerma en inactividad](/deploy/scaling#sleep-when-idle):
 
 ```bash
-lizard restart --service umami
+lizard sleep --on --service umami
 ```
 
-Espera a que el servicio vuelva a ejecutarse. Confirma que tu nueva contraseña funciona y que el sitio web y la vista de página se mantienen. Luego repite la comprobación después de una nueva implementación:
+Cada página vista lo despierta, así que un sitio con mucho tráfico lo mantiene despierto.
 
-```bash
-lizard redeploy --service umami
-```
+## Si algo sale mal [#if-something-goes-wrong]
 
-Umami almacena las cuentas, la configuración del sitio web y las analíticas en PostgreSQL. La aplicación no necesita un volumen de archivos para esos registros. Conserva la base de datos y los secretos de cifrado al reemplazar o actualizar la aplicación. Una comprobación tras reiniciar no sustituye un plan probado de copia de seguridad y restauración de la base de datos.
+| Qué ves | Qué hacer |
+|---|---|
+| `Unable to connect to the database` en el log | Comprueba que `lizard ps` muestre la base de datos en ejecución y que `DATABASE_URL` esté definida, y luego ejecuta `lizard redeploy --service umami`. |
+| `Deploy is taking longer than expected` | El primer inicio crea las tablas y puede tardar más de lo que Lizard espera. Revisa `lizard ps` después de un minuto. Si Umami no tiene dirección ahí, ejecuta `lizard redeploy --service umami`. |
+| `APP_SECRET must be set to a non-empty secret` | Define `APP_SECRET`, como en el paso 3. |
+| `TWO_FACTOR_ENCRYPTION_KEY is missing or invalid` | Define un valor de 64 caracteres hexadecimales, como en el paso 3. |
+| No aparece ninguna visita | Mira las solicitudes de red de tu página. Puede que un bloqueador de anuncios detenga el script o que la dirección del código de seguimiento sea antigua. |
+| La base de datos está llena | [Amplía el disco](/addons/postgres#grow-the-disk). Para esto hace falta un plan de pago. |
 
-<span id="update-umami" />
+## Consulta también [#related]
 
-## Actualizar Umami
-
-Haz una copia de seguridad de PostgreSQL y lee las notas de la versión antes de actualizar. Cambia la etiqueta de la imagen en el Dockerfile local y luego ejecuta `lizard up --service umami --port 3000` de nuevo. Para esta configuración basada en cargas, `lizard redeploy` recompila los últimos archivos cargados; no carga las ediciones locales.
-
-Consulta la [guía de PostgreSQL de Lizard](https://lizard.build/es/docs/addons/postgres/) para el acceso a la base de datos y [almacenamiento y recuperación](https://lizard.build/es/docs/platform/storage-and-recovery/) para la planificación de copias de seguridad.
+- [Managed Postgres](/addons/postgres): conéctate a los datos y amplía el disco.
+- [Copias de seguridad y recuperación](/platform/storage-and-recovery): guarda y restaura la base de datos.
+- [Desplegar desde un Dockerfile](/deploy/dockerfile#run-a-public-image): ejecuta otra imagen pública.
+- [Flowise](/guides/flowise): otra app con Managed Postgres.
+- [Documentación de Umami](https://umami.is/docs): ajustes y opciones de seguimiento.

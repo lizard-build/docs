@@ -1,122 +1,166 @@
 ---
-description: "Подключите именованный том в /workspace, чтобы сохранять файлы между запусками Sandbox. Размеры, цены на хранение и примеры для TypeScript, Python и CLI."
+title: "Persistent Volumes: файлы sandbox между запусками"
+description: "Создайте том с именем, подключите его к sandbox Lizard в /workspace и найдите те же файлы в следующем sandbox. Размеры, цена, увеличение, лимиты и бэкапы."
 ---
-
-<span id="persistent-volumes" />
 
 # Persistent Volumes
 
-Том в Lizard (lizard.build) хранит данные после остановки Sandbox. Он подключается в **`/workspace`**, к **одной Sandbox за раз**. Sandbox работает на том же узле, что и том.
+Persistent Volume — это диск с именем, который остаётся после удаления sandbox. Подключите его к новому sandbox, и его файлы будут в `/workspace`. Когда sandbox удаляется, том остаётся, и следующий sandbox видит те же файлы.
 
-Чтобы несколько запущенных Sandbox одновременно работали с одним диском, используйте [Shared Volumes](/sandboxes/shared-volumes).
+В каждый момент том подключён только к одному sandbox. Чтобы использовать один диск в нескольких работающих sandbox, смотрите [Shared Volumes](/sandboxes/shared-volumes). Если вы лишь прерываете работу на время, [пауза](/sandboxes/pause-snapshot-fork) сохранит файлы и без тома.
 
-<span id="create-and-attach-by-name" />
-
-## Создание и подключение по имени
-
-Имена уникальны в пределах проекта. Используйте строчные латинские буквы, цифры и дефисы, до 64 символов. Имя должно начинаться и заканчиваться буквой или цифрой.
-
-Чтобы повторно использовать том с заданным именем, вызовите `getOrCreate`. Размер действует только при создании нового тома; метод не меняет размер существующего. `Volume.create` возвращает конфликт, если имя занято.
+## 1. Создайте том и подключите его [#1-create-a-volume-and-attach-it]
 
 ```ts
-import { Sandbox, Volume } from '@lizard-build/sdk';
+import { Lizard } from '@lizard-build/sdk';
 
-await Volume.getOrCreate('proj_123', 'agent-workdir', { sizeGb: 10 });
-const sandbox = await Sandbox.create('base', {
-  projectId: 'proj_123', volumeName: 'agent-workdir',
-});
-try {
-  await sandbox.fs.write('/workspace/state.json', JSON.stringify({ step: 1 }));
-} finally {
-  await sandbox.kill();
-}
+const lizard = new Lizard({ project: 'my-project' });
+await lizard.volumes.getOrCreate('agent-workdir', { sizeGb: 10 });
 
-// A later sandbox mounts the same data by name.
-const next = await Sandbox.create('base', {
-  projectId: 'proj_123', volumeName: 'agent-workdir',
+const sandbox = await lizard.create('base', {
+  volumeName: 'agent-workdir',
 });
-try {
-  console.log(await next.fs.read('/workspace/state.json'));
-} finally {
-  await next.kill();
-}
 ```
 
 ```python
-from lizard import Sandbox, Volume
+from lizard import Lizard
 
-Volume.get_or_create("proj_123", "agent-workdir", size_gb=10)
-sandbox = Sandbox.create("base", project_id="proj_123", volume_name="agent-workdir")
-try:
-    sandbox.process.exec_("echo hello > /workspace/state.txt")
-finally:
-    sandbox.kill()
+lizard = Lizard(project="my-project")
+lizard.volumes.get_or_create("agent-workdir", size_gb=10)
+
+sandbox = lizard.create("base", volume_name="agent-workdir")
 ```
-
-<span id="size-and-price" />
-
-## Размер и цена
-
-Новые тома допускают **1–50 GB**, только целые GB, по умолчанию **5 GB**. Сервер может менять предел через `VOLUME_MAX_SIZE_GB`; панель управления и CLI читают текущие ограничения и цену хранения из `GET /api/projects/:projectId/volume-limits`.
-
-Вы платите за **занятое место**, а не за весь выделенный объём. Существующие тома больше нового предела сохраняют размер и остаются доступны. Тома одного рабочего пространства могут занимать в сумме до **200 GB** выделенного размера; создание или изменение размера сверх этого возвращает `403` с кодом `volume_quota_exceeded`. На платных тарифах Pro 5x, Pro 10x и Pro 25x том может быть до **1 TB** (1,000 GB), а общий лимит на тома одного рабочего пространства не меньше 1 TB.
-
-<span id="manage-volumes" />
-
-## Управление томами
-
-```ts
-await Volume.list('proj_123');
-const volume = await Volume.get('proj_123', 'agent-workdir');
-await volume.getInfo('proj_123');
-await Volume.resize('proj_123', 'agent-workdir', 20);
-await Volume.delete('proj_123', 'agent-workdir'); // detach first
-```
-
-| TypeScript | Python | Назначение |
-|---|---|---|
-| `Volume.getOrCreate(projectId, name, options)` | `Volume.get_or_create(project_id, name, size_gb=5)` | Использовать том или создать его |
-| `Volume.create(projectId, name, options)` | `Volume.create(project_id, name, size_gb=5)` | Создать; вернуть ошибку, если имя занято |
-| `Volume.list(projectId)` | `Volume.list(project_id)` | Список томов проекта |
-| `Volume.get(projectId, nameOrId)` | `Volume.get(project_id, name_or_id)` | Найти том |
-| `Volume.resize(projectId, nameOrId, sizeGb)` | `Volume.resize(project_id, name_or_id, size_gb)` | Изменить размер |
-| `Volume.delete(projectId, nameOrId)` | `Volume.remove(project_id, name_or_id)` | Удалить отключённый том |
-
-Сгенерированные ID и поля `volumeId` / `volume_id` по-прежнему работают. В новом коде используйте имена.
-
-`Volume.resize` увеличивает том на месте. Sandbox, к которой подключён том, продолжает работать, но видит прежний размер; новый размер видит следующая Sandbox, которая подключит том. Том можно только увеличивать. Некоторые тома, созданные до октября 2026 года, можно и уменьшать, если после этого останется свободным не менее 10% нового размера.
-
-<span id="cli" />
-
-## CLI
 
 ```bash
-lizard volume create agent-workdir --size 10 --project proj_123
-lizard volume list --project proj_123
-lizard sandbox create --volume agent-workdir --project proj_123
-lizard volume resize agent-workdir --size 20 --project proj_123
-# After stopping the sandbox:
-lizard volume rm agent-workdir --project proj_123
+lizard volume create agent-workdir --size 10 -p my-project
+lizard sandbox create -p my-project --volume agent-workdir
+SB=brave-otter-k3f9   # the ID it prints
 ```
 
-`--size` принимает целые GB и проверяет текущий предел сервера до создания тома. `volume list` показывает имена; для ID используйте `--json`.
+```bash tab=rest
+curl -X POST https://lizard.build/api/projects/proj_123/volumes \
+  -H "Authorization: Bearer $LIZARD_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{"name": "agent-workdir", "sizeGb": 10, "getOrCreate": true}'
+curl -X POST https://lizard.build/api/sandboxes \
+  -H "Authorization: Bearer $LIZARD_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{"template": "base", "projectId": "proj_123",
+       "volumeName": "agent-workdir"}'
+```
 
-<span id="dashboard" />
+- **Имя.** Строчные латинские буквы, цифры и дефисы, до 64 символов, без дефиса в начале и в конце. Имя не повторяется в пределах проекта.
+- **`getOrCreate`** берёт том с этим именем или создаёт его. Размер существующего тома он никогда не меняет. `create` завершается ошибкой, если имя занято.
+- **Подключение при старте.** Том можно подключить, только когда вы создаёте или [восстанавливаете](/sandboxes/pause-snapshot-fork) sandbox, но не позже.
+- **Регион.** Sandbox работает в регионе своего тома.
 
-## Панель управления
+## 2. Найдите файлы в следующем sandbox [#2-find-the-files-in-the-next-sandbox]
 
-Создавайте и подключайте тома через SDK или CLI. Страница **Volumes** в боковой панели показывает для каждого тома занятое и выделенное место, статус и подключённую Sandbox. Там же можно просматривать файлы, менять размер или удалять том.
+Запишите файл, удалите sandbox и прочитайте файл из нового:
 
-<span id="storage-lifecycle" />
+```ts
+await sandbox.fs.write('/workspace/state.txt', 'step 1');
+await sandbox.kill();
 
-## Жизненный цикл хранения
+const next = await lizard.create('base', { volumeName: 'agent-workdir' });
+console.log(await next.fs.read('/workspace/state.txt'));
+```
 
-- Остановка Sandbox или истечение её срока отключает том и сохраняет данные.
-- Подключённый том нельзя подключить к другой Sandbox или удалить.
-- Удаление тома удаляет его данные. Тома хранят данные на узле; экспортируйте данные, которые нужны после отказа узла. См. [хранение и восстановление](/platform/storage-and-recovery).
+```python
+sandbox.fs.write("/workspace/state.txt", "step 1")
+sandbox.kill()
 
-- Без тома `/workspace` лежит на диске sandbox: пауза и снимок сохраняют её файлы, а kill или истечение срока их удаляет.
-- Sandbox с подключённым томом нельзя скопировать через fork (HTTP 409).
-- Снимок Sandbox с подключённым томом содержит копию файлов тома на момент снимка. Каждое восстановление получает эту копию, а не сам том, и не может подключить другой том. Любой, кто может восстановить снимок, может прочитать эти файлы; см. [снимки](/sandboxes/quickstart#pause-and-resume).
+next_sandbox = lizard.create("base", volume_name="agent-workdir")
+print(next_sandbox.fs.read("/workspace/state.txt"))
+```
 
-Параметры Sandbox описаны в [справочнике SDK](/sandboxes/sdk-reference), а паузу, снимки и fork описывает раздел [жизненный цикл](/sandboxes#lifecycle).
+```bash
+lizard sandbox exec $SB -- sh -c 'echo "step 1" > /workspace/state.txt'
+lizard sandbox rm $SB -y
+
+lizard sandbox create -p my-project --volume agent-workdir
+SB=quick-heron-x7d2   # the new ID
+lizard sandbox files cat $SB /workspace/state.txt
+```
+
+```output
+step 1
+```
+
+На томе лежит только `/workspace`. Файлы в других папках, например установленные пакеты, удаляются вместе с sandbox.
+
+## 3. Увеличьте или удалите том [#3-resize-or-delete-a-volume]
+
+Том можно увеличить, пока его использует sandbox. Новое место может появиться в sandbox не сразу: проверьте через `df -h /workspace`. Sandbox на паузе получит его после возобновления.
+
+```ts
+await lizard.volumes.resize('agent-workdir', 20);
+await next.kill();
+await lizard.volumes.delete('agent-workdir');
+```
+
+```python
+lizard.volumes.resize("agent-workdir", 20)
+next_sandbox.kill()
+lizard.volumes.delete("agent-workdir")
+```
+
+```bash
+lizard volume list -p my-project
+lizard volume resize agent-workdir --size 20 -p my-project
+lizard sandbox rm "$SB" -y
+lizard volume rm agent-workdir -p my-project
+```
+
+```bash tab=rest
+curl -X PATCH \
+  https://lizard.build/api/projects/proj_123/volumes/agent-workdir \
+  -H "Authorization: Bearer $LIZARD_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{"sizeGb": 20}'
+SB=brave-otter-k3f9   # the sandbox ID
+curl -X DELETE "https://lizard.build/api/sandboxes/$SB" \
+  -H "Authorization: Bearer $LIZARD_API_KEY"
+curl -X DELETE \
+  https://lizard.build/api/projects/proj_123/volumes/agent-workdir \
+  -H "Authorization: Bearer $LIZARD_API_KEY"
+```
+
+Прежде чем удалять том, удалите sandbox, который его использует, даже если он на паузе. Уменьшить том нельзя: чтобы платить меньше, создайте том меньшего размера и скопируйте файлы.
+
+Вкладка **Volumes** в дашборде показывает каждый том с его размером и sandbox и позволяет увеличить или удалить его:
+
+![Вкладка Volumes: три тома с занятым и выделенным местом, sandbox, к которым они подключены, и их статус](/images/sandbox-volumes.webp)
+
+> При удалении тома его файлы удаляются навсегда.
+
+## Сколько стоит том? [#what-does-a-volume-cost]
+
+Том стоит $0.14 за GB в месяц. Вы платите за выбранный размер со дня создания тома до его удаления, даже если не пользуетесь томом. За некоторые старые тома вы платите не по размеру, а по занятому месту.
+
+| Лимит | Pro | Pro 5x, 10x и 25x |
+|---|---|---|
+| Минимальный размер и размер по умолчанию | 1 GB, 5 GB | 1 GB, 5 GB |
+| Самый большой том | 50 GB | 1,000 GB |
+| Все тома рабочего пространства | 200 GB | 1,000 GB или больше |
+
+## Том — это бэкап? [#is-a-volume-a-backup]
+
+Нет. Том находится на одной машине, поэтому при её сбое файлы могут пропасть. То, что нельзя создать заново, копируйте в другое место, например в репозиторий Git или бакет. Смотрите [Бэкапы и восстановление](/platform/storage-and-recovery).
+
+## Если что-то пошло не так [#if-something-goes-wrong]
+
+| Что вы видите | Что сделать |
+|---|---|
+| 409 `volume_attached` | Том использует другой sandbox, возможно, на паузе. Удалите этот sandbox. |
+| 409 при создании тома | Имя занято. Используйте `getOrCreate` или другое имя. |
+| 400 `volume_too_large` | На вашем тарифе максимальный размер меньше. Смотрите таблицу выше. |
+| 403 `volume_quota_exceeded` | Ваше рабочее пространство достигло общего лимита. Удалите том или перейдите на больший тариф. |
+| 400 `volume_shrink_unsupported` | Том можно только увеличить. |
+| 409 при форке sandbox | Форк sandbox с томом сделать нельзя. Скопируйте нужные файлы из `/workspace` в `/root`, затем [сделайте снимок](/sandboxes/pause-snapshot-fork): том он не сохраняет. |
+
+## Смотрите также [#related]
+
+- [Shared Volumes](/sandboxes/shared-volumes): один диск в нескольких работающих sandbox.
+- [Пауза, снимок, форк](/sandboxes/pause-snapshot-fork): сохраните или скопируйте собственный диск sandbox.
+- [CLI: хранилище](/cli/storage) и [справочник SDK](/sandboxes/sdk-reference).

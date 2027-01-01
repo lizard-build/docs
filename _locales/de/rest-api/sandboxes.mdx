@@ -1,734 +1,633 @@
 ---
-title: "Sandbox-REST-API-Referenz"
-description: "Jeder HTTP-Endpunkt hinter Lizard Sandboxes: Erstellen, Auflisten, Pausieren, Fortsetzen, Fork, Befehle, Dateien, Ports, Snapshots, Volumes, Shared Volumes, Zeitpläne, Agent-Prompts, Umgebungen und Proxy, mit curl-Beispielen."
+title: "REST API für Sandboxes: alle Endpunkte mit curl"
+description: "Alle HTTP-Endpunkte der Lizard Sandboxes mit Feldern, Standardwerten, Fehlercodes und curl-Beispielen: Befehle, Dateien, Ports, Snapshots, Volumes, Agenten."
 ---
 
-<span id="sandbox-rest-api-reference" />
+# Sandboxes-Endpunkte
 
-# Sandbox-REST-API-Referenz
+Erstellen und steuern Sie Sandboxes über HTTP. Sie brauchen einen API-Schlüssel und ein Projekt. [Schlüssel und Fehler](/rest-api) erklärt den Header, das Fehlerformat und die Codes, die für alle Endpunkte gelten.
 
-Diese Seite listet die HTTP-Endpunkte auf, die Lizard SDK und CLI für Sandboxes aufrufen. Verwenden Sie sie direkt mit `curl`, `fetch` oder einem beliebigen HTTP-Client.
+Die Beispiele verwenden diese zwei Variablen:
 
-- **Basis-URL:** `https://lizard.build`
-- **Authentifizierung:** Senden Sie einen API-Schlüssel im Header `X-API-Key`. Erstellen Sie einen unter Settings → API keys oder mit `lizard keys create`; siehe [API-Schlüssel](/rest-api). `Authorization: Bearer <key>` wird ebenfalls akzeptiert und ist die einzige Form, die der Terminal-WebSocket liest.
-- **Körper:** JSON, mit `Content-Type: application/json`. `null` und ein fehlendes Feld bedeuten beim Erstellungs-Endpunkt dasselbe.
-- **Fehler:** ein JSON-Objekt mit `error` (eine Meldung) und oft `code` (ein stabiler String zum Verzweigen). Ein Validierungsfehler ist `400` mit `error: "Invalid request"` und `details` (der Liste der Probleme).
-- **Regionen:** Eine Sandbox läuft in einer Region (`us-east-1`, `eu-west-lim-a`). Jede Anfrage kann an `lizard.build` gehen; die Plattform leitet sie an die Region der Sandbox weiter.
-
-Alle Beispiele setzen voraus:
-
-```sh
+```bash
 export LIZARD_API_KEY="liz_..."
+SB=brave-otter-k3f9   # a sandbox ID
 ```
 
-<span id="sandboxes" />
+| Gruppe | Endpunkte |
+|---|---|
+| [Sandboxes](#sandboxes) | Erstellen, auflisten, abrufen, löschen, pausieren, fortsetzen, Lebensdauer, Fork, Limits |
+| [Befehle](#commands) | Ausführen, streamen, Prozesse, Terminal |
+| [Dateien](#files) | Schreiben, lesen, auflisten, verschieben, löschen |
+| [Ports](#ports) und [Desktop](#desktop) | Vorschau-URLs, der Bildschirm |
+| [Snapshots](#snapshots) | Dateien speichern und daraus starten |
+| [Persistent Volumes](#persistent-volumes) und [Shared Volumes](#shared-volumes) | Festplatten, die eine Sandbox überdauern |
+| [Zeitpläne](#schedules) | Befehle und Prompts nach Zeitplan |
+| [Agenten](#agents) | Prompts an einen Coding-Agenten senden |
+| [Umgebungen](#environments) und [Proxy](#proxy) | Variablen, Anweisungen, ausgehender Traffic |
+| [Browser](/browsers#rest-api) | Chrome in der Cloud, auf einer eigenen Seite |
 
-## Sandboxes
+## Sandboxes [#sandboxes]
 
-<span id="create-a-sandbox" />
+### Eine Sandbox erstellen [#create-a-sandbox]
 
-### Eine Sandbox erstellen
+```http
+POST /api/sandboxes
+```
 
-`POST /api/sandboxes`
+Die Antwort kommt, sobald die Sandbox läuft. Alle Felder sind optional.
 
-Startet eine neue Sandbox aus einer Vorlage oder aus einem Ihrer Snapshots und antwortet, sobald sie läuft.
-
-| Name | Typ | Erforderlich | Bedeutung |
+| Feld | Typ | Standard | Wirkung |
 |---|---|---|---|
-| `projectId` | string | ja | Das Projekt, zu dem die Sandbox gehört und dem sie berechnet wird. Ohne es ist die Antwort `400` `PROJECT_REQUIRED`; mit `snapshotId` ist der Standard das Projekt des Snapshots. |
-| `template` | string | nein | Name der Vorlage, z. B. `base`, `claude`, `codex`, `interpreter`, `desktop`. Standard `base`. Siehe [Vorlagen auflisten](#list-templates). |
-| `size` | string | nein | `nano`, `mini`, `small`, `medium`, `large` oder `big`. Standard `medium`. Siehe die Größentabelle unten. |
-| `snapshotId` | string | nein | Aus einem Snapshot (`snap-` + 24 Hex-Zeichen) statt aus einer Vorlage starten. |
-| `timeoutMs` | integer | nein | Lebensdauer in Millisekunden. `0` (Standard) heißt keine Frist. |
-| `onTimeout` | string | nein | Was am Ende der Lebensdauer passiert: `delete` (Standard) oder `pause` (Dateien bleiben erhalten, die Abrechnung der Rechenleistung endet). |
-| `idleTimeoutMs` | integer | nein | Die Sandbox pausieren (nur Dateien), sobald sie so lange im Leerlauf war: `60000` (1 Minute) bis `604800000` (7 Tage). `0` oder fehlend: nie. |
-| `region` | string | nein | Region, in der sie läuft. Lassen Sie es bei einem Volume oder Snapshot weg: Die Sandbox geht in deren Region. |
-| `volumeId` | string | nein | Ein [Persistent Volume](#persistent-volumes) per ID anhängen, eingehängt unter `/workspace`. |
-| `volumeName` | string | nein | Ein Persistent Volume per Name anhängen (innerhalb von `projectId`). |
-| `envs` | object | nein | Umgebungsvariablen für jeden Prozess, `{"NAME": "value"}`. Bis zu 256; Namen passen zu `^[A-Za-z_][A-Za-z0-9_]*$`, Werte bis 32.768 Zeichen. |
-| `metadata` | object | nein | Ihre eigenen String-Labels, bis zu 64 Schlüssel. Werden beim Abrufen und Auflisten zurückgegeben. |
-| `internetAccess` | boolean | nein | `false`: kein Internet für die ganze Lebenszeit der Sandbox (Fortsetzen und Forks eingeschlossen) und keine öffentlichen Ports. Standard `true`. |
-| `allowedHosts` | string[] | nein | Ohne Internet, was erreichbar bleibt: Hostnamen (`pypi.org`, `*.pythonhosted.org`) auf den Ports 80 und 443 oder IPv4-Adressen und -Bereiche auf jedem Port. Impliziert `internetAccess: false`. Bis zu 50. Steht ein Hostname in der Liste, erreicht die Sandbox auch einen öffentlichen DNS-Resolver, der jeden Namen auflöst; Daten können also über DNS-Abfragen nach außen gelangen. Nur eine Liste aus IP-Adressen hält DNS geschlossen. |
-| `proxy` | string | nein | Jede ausgehende TCP-Verbindung über diesen Proxy leiten: `http://user:pass@host:port`, `https://...` oder `socks5://...`. Siehe [Proxy](#proxy). |
-| `environment` | string | nein | Eine [Umgebung](#sandbox-environments) des Projekts, per Name oder ID: Die Sandbox startet mit deren Variablen, Anweisungsdateien und GitHub-Zugriff. `none`: ohne all das. Fehlend oder `default`: die Standardumgebung. |
-| `agents` | string[] | nein | Die Agenten, die ihre Anmeldung erhalten: `codex`, `claude`, `pi`, `opencode`, `prime`, `gemini` oder `grok`. `[]`: keiner. Fehlend: alle verbundenen Agenten. |
-| `repo` | string | nein | Ein GitHub-Repository (`owner/name`), das Ihre eigene GitHub-Anmeldung über die Lizard GitHub App erreicht. Es wird nach `/workspace/<name>` geklont, und die Sandbox erhält ein Token, um dorthin zu pushen. Nicht mit einem eingeschränkten Schlüssel. |
-| `repoWorkflows` | boolean | nein | Mit `repo`: Das Token darf auch `.github/workflows` ändern. |
-| `withSessionKey` | boolean | nein | Einen neuen, eigenen API-Schlüssel der Sandbox in `~/.lizard/config.json` darin schreiben, damit die `lizard`-CLI dort funktioniert. Der Schlüssel erreicht diese Sandbox, die damit gestarteten Sandboxes und den Rest des Projekts der Sandbox (oder mit `sessionKeyScope` ihres Workspace, was ein eingeschränkter API-Schlüssel nicht anfordern kann); eine Anfrage, die eine andere Sandbox nennt, erhält `404`. Er wird mit der Sandbox gelöscht. Siehe [was der Schlüssel erreicht](/cli/keys#sign-in-lizard-inside-a-sandbox). |
-| `sessionKeyScope` | string | nein | Mit `withSessionKey`: `project` (Standard) oder `workspace`. |
+| `projectId` | string | Das Projekt des Schlüssels oder Ihr ältestes | Das Projekt, dem die Sandbox gehört und über das sie abgerechnet wird. Senden Sie es immer. `projectDefaulted: true` in der Antwort heißt, dass Lizard Ihr ältestes genommen hat |
+| `template` | string | `base` | Was installiert ist. Siehe [Vorlagen](/sandboxes/templates#templates) |
+| `size` | string | `medium`, in der Testphase `small`. Mit einem Snapshot dessen Größe | `nano`, `mini`, `small`, `medium`, `large` oder `big`. Siehe [Größen](/sandboxes/templates#sizes) |
+| `timeoutMs` | integer | `0` | Lebensdauer in Millisekunden, bis zu `2147483647`. `0` heißt: kein Ende. In der Testphase ergibt `0` das Maximum von einer Stunde |
+| `onTimeout` | string | `delete` | Was am Ende der Lebensdauer passiert: `delete` oder `pause` |
+| `idleTimeoutMs` | integer | aus | Pausiert nach so langem Leerlauf: `60000` bis `604800000` |
+| `region` | string | Die erste offene [Region](#list-sandbox-regions) | Wo sie läuft. Lassen Sie das Feld bei einem Volume oder Snapshot weg: Die Sandbox kommt in deren Region |
+| `snapshotId` | string | keine | Startet aus einem [Snapshot](#start-from-a-snapshot) statt aus einer Vorlage |
+| `volumeId` | string | keine | Hängt dieses [Persistent Volume](#persistent-volumes) unter `/workspace` ein |
+| `volumeName` | string | keiner | Dasselbe nach Name. Braucht `projectId` |
+| `envs` | object | keine | Umgebungsvariablen für jeden Prozess. Bis zu 256, Werte mit bis zu 32,768 Zeichen |
+| `environment` | string | `default` | Name oder ID der [Umgebung](#environments) des Projekts, mit der sie startet. `none` startet ohne. `envs` haben Vorrang vor ihr |
+| `agents` | string[] | alle verbundenen | Die [Agenten](#agents), die ihre Logins bekommen: `codex`, `claude`, `pi`, `opencode`, `prime`, `gemini` oder `grok`. Eine leere Liste meldet keinen an |
+| `metadata` | object | keine | Ihre eigenen Labels: bis zu 64 Schlüssel, Werte mit bis zu 1,024 Zeichen. [Sandbox abrufen](#get-a-sandbox) gibt sie zurück |
+| `internetAccess` | boolean | `true` | `false`: kein Internet und keine öffentlichen Ports, dauerhaft. Siehe [Netzwerk](/sandboxes/network) |
+| `allowedHosts` | string[] | keine | Was ohne Internet erreichbar bleibt: bis zu 50 Namen (`pypi.org`, `*.pythonhosted.org`; Ports 80 und 443), IPv4-Adressen oder -Bereiche (alle Ports). Schaltet `internetAccess` aus, außer die Liste ist leer |
+| `proxy` | string | keiner | Schickt ausgehendes TCP durch diesen [Proxy](#proxy). Das hat noch nicht jedes Konto |
+| `repo` | string | keines | `owner/name` eines GitHub-Repositorys, das nach `/workspace/<name>` geklont wird. Ihr GitHub-Konto muss es über die Lizard GitHub App erreichen. `environment: "none"` überspringt das Klonen |
+| `repoWorkflows` | boolean | `false` | Mit `repo`: Die Sandbox darf auch Änderungen an `.github/workflows` pushen |
+| `withSessionKey` | boolean | `false` | Legt einen eigenen API-Schlüssel in die Sandbox, damit Lizard CLI dort funktioniert. Er wird mit der Sandbox gelöscht |
+| `sessionKeyScope` | string | `project` | Was dieser Schlüssel erreicht: `project` oder `workspace`. Von den Sandboxes erreicht er nur diese und die, die aus ihr gestartet wurden |
 
-Größen (CPU und RAM sind im pauschalen Stundenpreis enthalten, sekundengenau abgerechnet, solange sie läuft):
-
-| `size` | vCPU | RAM | Festplatte |
-|---|---|---|---|
-| `nano` | 1 (auf einen halben Kern begrenzt) | 1 GB | 5 GB |
-| `mini` | 1 | 2 GB | 10 GB |
-| `small` | 2 | 4 GB | 20 GB |
-| `medium` | 4 | 8 GB | 40 GB |
-| `large` | 8 | 16 GB | 80 GB |
-| `big` | 16 | 32 GB | 120 GB |
-
-`nano`, `mini` und `big` funktionieren nur mit einigen Vorlagen; sonst ist die Antwort `400` `SANDBOX_SIZE_NOT_ALLOWED`.
-
-```sh
+```bash
 curl -X POST https://lizard.build/api/sandboxes \
-  -H "X-API-Key: $LIZARD_API_KEY" \
+  -H "Authorization: Bearer $LIZARD_API_KEY" \
   -H "Content-Type: application/json" \
   -d '{
     "projectId": "proj_123",
     "template": "base",
     "size": "small",
     "timeoutMs": 3600000,
-    "envs": { "NODE_ENV": "test" },
-    "metadata": { "task": "build-42" }
+    "envs": {"NODE_ENV": "test"},
+    "metadata": {"task": "build-42"}
   }'
 ```
+
+Die Antwort ist ein 201 mit der Sandbox. Die wichtigsten Felder:
 
 ```json
 {
   "sandboxId": "brave-otter-k3f9",
-  "id": "brave-otter-k3f9",
   "projectId": "proj_123",
   "status": "running",
-  "runtime": "firecracker",
   "template": "base",
   "region": "us-east-1",
   "size": "small",
   "cpus": 2,
   "memoryMb": 4096,
-  "onTimeout": "delete",
-  "idleTimeoutMs": null,
-  "internetAccess": true,
-  "allowedHosts": [],
-  "proxy": null,
-  "pricePerHour": 0.0162,
   "startedAt": "2026-12-25T10:00:00.000Z",
-  "endAt": "2026-12-25T11:00:00.000Z",
   "expiresAt": "2026-12-25T11:00:00.000Z"
 }
 ```
 
-Die Antwort ist `201`. Sie enthält außerdem `environment` (`{"id", "name"}`), wenn eine benannte Umgebung verwendet wurde, `repo` (`{"fullName", "path", "status"}`, Status `cloned`, `cloning` oder `failed`) mit `repo`, `repos` (die beim Erstellen geklonten Repositorys des Projekts) und `sessionKey` mit `withSessionKey`.
+Wenn Sie `agents` senden, stehen sie auch in der Antwort. Mit `repo` enthält die Antwort auch `repo`: `{"fullName", "path", "status"}`. Der Status ist `cloned`, `cloning` oder `failed`.
 
-Wichtige Fehler:
-
-| Status | `code` | Wann |
+| Status | Code | Grund |
 |---|---|---|
-| 400 | `PROJECT_REQUIRED` | Kein `projectId`. |
-| 400 | `SANDBOX_SIZE_NOT_ALLOWED` | Die Größe passt nicht zur Vorlage, zum Volume oder zum Plan. |
-| 400 | `INVALID_ALLOWED_HOSTS` | `allowedHosts` ist nicht lesbar oder kam zusammen mit `internetAccess: true`. |
-| 400 | `INVALID_PROXY` | Die Proxy-URL ist nicht verwendbar. |
-| 400 | `ON_TIMEOUT_PAUSE_UNSUPPORTED`, `IDLE_PAUSE_UNSUPPORTED`, `INTERNET_ACCESS_UNSUPPORTED`, `PROXY_UNSUPPORTED` | Die Option ist für diese Sandbox nicht verfügbar (zum Beispiel mit einem Container-Volume). |
-| 400 | `SANDBOX_ENVIRONMENT_NOT_FOUND` | Keine Umgebung mit diesem Namen; die Antwort listet die Namen auf. |
-| 400 | `UNKNOWN_AGENT` | Ein unbekannter Name in `agents`; die Antwort listet die Agenten auf. |
-| 403 | `SNAPSHOT_SCOPE` | `snapshotId` wird außerhalb des eigenen Projekts des Snapshots verwendet (oder, bei einem kontoweiten Snapshot, außerhalb der Workspaces des Owners). |
-| 403 | `TRIAL_SANDBOX_SIZE`, `TRIAL_SIZE_RUNNING`, `TRIAL_SANDBOX_REGION`, `TRIAL_SANDBOX_LIFETIME`, `TRIAL_ON_TIMEOUT_PAUSE`, `TRIAL_STARTS_USED` | Limits der Pro-Testphase. |
-| 403 | `GITHUB_REPO_SCOPED_KEY` | `repo` mit einem eingeschränkten API-Schlüssel. |
-| 409 | `SNAPSHOT_RESUMING` | Der Snapshot wird nach einer Abrechnungssperre wieder aktiviert; versuchen Sie es in einer Minute erneut. |
-| 409 | `volume_attached` | Das Volume ist an eine andere Sandbox angehängt. |
-| 429 | `SANDBOX_LIMIT_REACHED` | Im Konto oder Workspace laufen so viele Sandboxes, wie erlaubt sind. |
-| 429 | `SANDBOX_RATE_LIMITED` | Zu viele Erstellungen in der letzten Minute. |
-| 429 | `WORKSPACE_USAGE_LIMIT` | Ein vom Owner gesetztes Workspace-Limit ist erreicht. |
-| 503 | `region_unavailable` | Die Region nimmt gerade keine neuen Sandboxes an; die Antwort listet `availableRegions` auf. |
+| 400 | `PROJECT_REQUIRED` | `projectId` fehlt, und der Workspace hat kein Projekt |
+| 404 | `PROJECT_NOT_FOUND` | Dieses Projekt gibt es nicht |
+| 403 | `PROJECT_FORBIDDEN`, `PROJECT_OUT_OF_SCOPE`, `PROJECT_SCOPE_MISMATCH` | Sie sind kein Mitglied des Projekts, oder der Schlüssel deckt es nicht ab |
+| 400 | keiner | Unbekannte Vorlage: `availableTemplates` listet die auf, die Sie verwenden können |
+| 400, 403 | `SANDBOX_SIZE_NOT_ALLOWED` | Die Größe ist für diese Vorlage, diese Region oder dieses Konto nicht verfügbar |
+| 400 | `INVALID_ALLOWED_HOSTS` | Ein Host in der Liste ist nicht erlaubt, oder `internetAccess` ist `true` |
+| 400 | `INVALID_PROXY`, `PROXY_UNSUPPORTED` | Die Proxy-URL ist falsch, oder diese Sandbox kann keinen Proxy haben |
+| 403 | `PROXY_NOT_AVAILABLE` | Ihr Konto hat den Proxy noch nicht |
+| 400 | `SANDBOX_ENVIRONMENT_NOT_FOUND` | Keine Umgebung mit diesem Namen. Die Meldung nennt die vorhandenen des Projekts |
+| 400 | `UNKNOWN_AGENT` | Ein Name in `agents` ist falsch. Die Meldung nennt die Agenten |
+| 403 | `GITHUB_REPO_SCOPED_KEY`, `GITHUB_REPO_OAUTH_TOKEN` | `repo` braucht einen Schlüssel ohne Scopes |
+| 404 | `GITHUB_REPO_NOT_REACHABLE` | Die Lizard GitHub App ist nicht für das Repository installiert, oder Sie können es nicht öffnen |
+| 409 | `GITHUB_NOT_CONNECTED` | Ihr Lizard-Konto hat keine GitHub-Anmeldung |
+| 502 | `GITHUB_UNAVAILABLE` | GitHub hat nicht geantwortet. Versuchen Sie es erneut |
+| 403 | `SESSION_KEY_SCOPE` | Ein Schlüssel mit Scopes hat einen Session-Schlüssel für den ganzen Workspace angefordert |
+| 409 | `volume_attached` | Eine andere Sandbox nutzt das Volume |
+| 429 | `SANDBOX_LIMIT_REACHED` | Dieser Start würde Ihr Limit für vCPU oder Sandboxes überschreiten. Die Zahlen stehen in `limit` und `needed` |
+| 429 | `SANDBOX_RATE_LIMITED` | Zu viele Starts. Warten Sie `retryAfterS` Sekunden, falls der Wert vorhanden ist |
+| 503 | `region_unavailable` | Die Region kann diese Sandbox gerade nicht aufnehmen. Die Antwort nennt die offenen Regionen |
 
-<span id="list-sandboxes" />
+In der 7-tägigen Testphase können Sie auch einen 403 mit einem dieser Codes bekommen:
 
-### Sandboxes auflisten
+| Code | Grund |
+|---|---|
+| `TRIAL_SIZE_RUNNING` | Mehr als 4 vCPU würden gleichzeitig laufen |
+| `TRIAL_STARTS_USED` | Die Starts der Testphase für diese Größe sind verbraucht |
+| `TRIAL_SANDBOX_SIZE` | Die Größe gehört nicht zur Testphase |
+| `TRIAL_SANDBOX_REGION` | Die Testphase läuft nur in US-Regionen |
+| `TRIAL_SANDBOX_LIFETIME` | `timeoutMs` ist länger als eine Stunde |
+| `TRIAL_ON_TIMEOUT_PAUSE` | In der Testphase gibt es `onTimeout: "pause"` nicht |
 
-`GET /api/sandboxes`
+### Sandboxes auflisten [#list-sandboxes]
 
-Listet die Sandboxes aller Workspaces auf, denen Sie angehören (oder, mit einem eingeschränkten Schlüssel, die seines Bereichs), neueste zuerst.
-
-```sh
-curl https://lizard.build/api/sandboxes -H "X-API-Key: $LIZARD_API_KEY"
+```http
+GET /api/sandboxes
 ```
 
-```json
-[
-  {
-    "sandboxId": "brave-otter-k3f9",
-    "id": "brave-otter-k3f9",
-    "template": "base",
-    "status": "running",
-    "region": "us-east-1",
-    "cpus": 2,
-    "memoryMb": 4096,
-    "size": "small",
-    "startedAt": "2026-12-25T10:00:00.000Z",
-    "endAt": "2026-12-25T11:00:00.000Z",
-    "expiresAt": "2026-12-25T11:00:00.000Z",
-    "onTimeout": "delete",
-    "idleTimeoutMs": null
-  }
-]
+Listet die Sandboxes in jedem Workspace auf, den der Schlüssel erreicht, die neuesten zuerst. Jede hat `sandboxId`, `template`, `status`, `region`, `size`, `cpus`, `memoryMb`, `startedAt`, `expiresAt`, `onTimeout` und `idleTimeoutMs`. `metadata` steht nicht in Listen.
+
+```bash
+curl https://lizard.build/api/sandboxes \
+  -H "Authorization: Bearer $LIZARD_API_KEY"
 ```
 
-<span id="list-a-projects-sandboxes" />
+### Sandboxes eines Projekts auflisten [#list-a-projects-sandboxes]
 
-### Die Sandboxes eines Projekts auflisten
-
-`GET /api/projects/:projectId/sandboxes`
-
-Listet die Sandboxes des Projekts auf, die `running`, `pausing`, `paused`, `resuming` oder `crashed` sind, mit mehr Feldern als die kontoweite Liste.
-
-| Name | Typ | Erforderlich | Bedeutung |
-|---|---|---|---|
-| `projectId` | path | ja | Die ID des Projekts. |
-
-```sh
-curl https://lizard.build/api/projects/proj_123/sandboxes -H "X-API-Key: $LIZARD_API_KEY"
+```http
+GET /api/projects/:projectId/sandboxes
 ```
 
-```json
-[
-  {
-    "sandboxId": "brave-otter-k3f9",
-    "id": "brave-otter-k3f9",
-    "template": "base",
-    "status": "paused",
-    "region": "us-east-1",
-    "size": "small",
-    "timeoutMs": 0,
-    "onTimeout": "delete",
-    "idleTimeoutMs": 900000,
-    "projectId": "proj_123",
-    "workspaceId": "ws_123",
-    "pauseError": null,
-    "exposedPorts": [3000],
-    "pausedWithMemory": false,
-    "internetAccess": true,
-    "allowedHosts": [],
-    "crashReason": null,
-    "createdAt": "2026-12-25T10:00:00.000Z"
-  }
-]
+Listet die Sandboxes eines Projekts auf, die `running`, `pausing`, `paused`, `resuming` oder `crashed` sind. Sie haben auch `timeoutMs`, `createdAt`, `exposedPorts`, `internetAccess`, `allowedHosts`, `pauseError` und `crashReason`.
+
+```bash
+curl https://lizard.build/api/projects/proj_123/sandboxes \
+  -H "Authorization: Bearer $LIZARD_API_KEY"
 ```
 
-Ein Projekt, das Sie nicht erreichen können, ergibt `403`.
+### Sandbox abrufen [#get-a-sandbox]
 
-<span id="get-a-sandbox" />
+```http
+GET /api/sandboxes/:id
+```
 
-### Eine Sandbox abrufen
+Liefert alles über eine Sandbox. Fragen Sie erneut ab, um eine Pause oder das Fortsetzen zu verfolgen.
 
-`GET /api/sandboxes/:id`
-
-Gibt eine Sandbox zurück, einschließlich Status, Größe, Preis und des `accessToken`, das ihre öffentlichen Ports öffnet. Fragen Sie diesen Endpunkt ab, um eine Pause oder ein Fortsetzen zu verfolgen.
-
-| Name | Typ | Erforderlich | Bedeutung |
-|---|---|---|---|
-| `id` | path | ja | Die ID der Sandbox. |
-
-```sh
-curl https://lizard.build/api/sandboxes/brave-otter-k3f9 -H "X-API-Key: $LIZARD_API_KEY"
+```bash
+curl https://lizard.build/api/sandboxes/$SB \
+  -H "Authorization: Bearer $LIZARD_API_KEY"
 ```
 
 ```json
 {
   "sandboxId": "brave-otter-k3f9",
-  "id": "brave-otter-k3f9",
-  "template": "base",
   "status": "running",
-  "pauseError": null,
-  "pausedWithMemory": null,
-  "crashReason": null,
-  "crashedAt": null,
+  "template": "base",
   "region": "us-east-1",
+  "size": "small",
   "cpus": 2,
   "memoryMb": 4096,
-  "size": "small",
-  "internetAccess": true,
-  "allowedHosts": [],
-  "proxy": null,
-  "runtime": "firecracker",
   "pricePerHour": 0.0162,
   "metadata": { "task": "build-42" },
   "timeoutMs": 3600000,
   "onTimeout": "delete",
   "idleTimeoutMs": null,
   "startedAt": "2026-12-25T10:00:00.000Z",
-  "endAt": "2026-12-25T11:00:00.000Z",
   "expiresAt": "2026-12-25T11:00:00.000Z",
-  "exposedPorts": [],
-  "accessToken": "…"
+  "internetAccess": true,
+  "allowedHosts": [],
+  "proxy": null,
+  "exposedPorts": [3000],
+  "accessToken": "...",
+  "pauseError": null,
+  "crashReason": null,
+  "crashedAt": null
 }
 ```
 
-`status` ist eines von `running`, `pausing`, `paused`, `resuming`, `crashed`, `stopped`. `404`, wenn die Sandbox nicht existiert, `403`, wenn sie nicht Ihnen gehört.
+`status` ist `running`, `pausing`, `paused`, `resuming`, `crashed` oder `stopped`. `accessToken` öffnet die [Ports](#ports) der Sandbox, behandeln Sie es also wie ein Passwort.
 
-<span id="delete-a-sandbox" />
+### Sandbox löschen [#delete-a-sandbox]
 
-### Eine Sandbox löschen
-
-`DELETE /api/sandboxes/:id`
-
-Löscht die Sandbox und ihre Dateien. Ein angehängtes Persistent Volume bleibt erhalten.
-
-```sh
-curl -X DELETE https://lizard.build/api/sandboxes/brave-otter-k3f9 -H "X-API-Key: $LIZARD_API_KEY"
+```http
+DELETE /api/sandboxes/:id
 ```
 
-```json
-{ "status": "deleted" }
+Löscht die Sandbox und ihre Dateien. Ein Volume bleibt.
+
+```bash
+curl -X DELETE https://lizard.build/api/sandboxes/$SB \
+  -H "Authorization: Bearer $LIZARD_API_KEY"
 ```
 
-Ein zweites Löschen ergibt `404` mit `code` `ALREADY_DELETED`.
+Sie bekommen `{"status": "deleted"}`. Ein zweites Löschen antwortet mit 404 und `ALREADY_DELETED`. Nach einem 502 versucht Lizard weiter, die Sandbox zu stoppen.
 
-<span id="pause-a-sandbox" />
+### Sandbox pausieren [#pause-a-sandbox]
 
-### Eine Sandbox pausieren
-
-`POST /api/sandboxes/:id/pause`
-
-Speichert die Dateien der Sandbox und stoppt sie: Die Abrechnung der Rechenleistung endet, laufende Prozesse enden, und die ID bleibt. Ein Fortsetzen startet sie frisch mit ihren Dateien. Es ist kein Körper nötig.
-
-```sh
-curl -X POST https://lizard.build/api/sandboxes/brave-otter-k3f9/pause -H "X-API-Key: $LIZARD_API_KEY"
+```http
+POST /api/sandboxes/:id/pause
 ```
 
-```json
-{ "id": "brave-otter-k3f9", "status": "pausing", "snapshotId": null, "pausedWithMemory": false }
+Speichert die Dateien, beendet alle Prozesse und stoppt die Abrechnung der Rechenleistung. Siehe [Pause, Snapshot, Fork](/sandboxes/pause-snapshot-fork).
+
+```bash
+curl -X POST https://lizard.build/api/sandboxes/$SB/pause \
+  -H "Authorization: Bearer $LIZARD_API_KEY"
 ```
 
-`202`, solange die Pause läuft (`status: "pausing"`); fragen Sie [Eine Sandbox abrufen](#get-a-sandbox) ab, bis `status` `paused` ist. `200`, wenn sie bereits pausiert war. `409`, wenn die Sandbox nicht läuft; `409` `PAUSE_FILES_ONLY_UNAVAILABLE` für eine Sandbox, die sich so nicht pausieren lässt. Die Körperfelder `fast`, `full` und `memory` werden von älteren Clients akzeptiert und ignoriert.
+Sie bekommen einen 202 mit `"status": "pausing"`. [Rufen Sie die Sandbox ab](#get-a-sandbox), bis dort `paused` steht. Steht dort wieder `running`, ist die Pause fehlgeschlagen, und `pauseError` nennt den Grund. Ein 200 bedeutet, dass sie schon pausiert war. Ein 409 bedeutet, dass sie nicht läuft oder nicht pausiert werden kann (`PAUSE_FILES_ONLY_UNAVAILABLE`).
 
-<span id="resume-a-sandbox" />
+### Sandbox fortsetzen [#resume-a-sandbox]
 
-### Eine Sandbox fortsetzen
-
-`POST /api/sandboxes/:id/resume`
-
-Startet eine pausierte Sandbox wieder mit ihren gespeicherten Dateien. Das zählt wie ein Erstellen gegen Ihr Limit laufender Sandboxes.
-
-```sh
-curl -X POST https://lizard.build/api/sandboxes/brave-otter-k3f9/resume -H "X-API-Key: $LIZARD_API_KEY"
+```http
+POST /api/sandboxes/:id/resume
 ```
 
-```json
-{ "id": "brave-otter-k3f9", "status": "running", "memoryRestored": false }
+Startet eine pausierte Sandbox mit ihren Dateien. Prozesse kommen nicht zurück: Starten Sie sie neu.
+
+```bash
+curl -X POST https://lizard.build/api/sandboxes/$SB/resume \
+  -H "Authorization: Bearer $LIZARD_API_KEY"
 ```
 
-`200`, sobald sie läuft; `202` mit `status: "resuming"`, wenn sie noch startet. `memoryRestored: false` heißt, dass sie frisch gestartet ist: Starten Sie Ihre Prozesse erneut. Ein Fortsetzen, das auf eine noch laufende Pause trifft, wartet auf sie (bis zu 30 Sekunden). Fehler: `403` für einen eingefrorenen Workspace, `429` `SANDBOX_LIMIT_REACHED`, die Testphasen-Codes aus [Eine Sandbox erstellen](#create-a-sandbox) und `400` `volume_attach_at_create`, wenn der Körper ein Volume nennt (ein Volume lässt sich nur beim Erstellen anhängen).
+Ein 200 enthält `"status": "running"`. Ein 202 enthält `"status": "resuming"`: Die Sandbox startet noch. Läuft gerade eine Pause, wartet der Aufruf bis zu 30 Sekunden darauf.
 
-<span id="set-the-lifetime" />
+| Status | Code | Grund |
+|---|---|---|
+| 400 | `volume_attach_at_create` | Der Body nennt ein Volume. Ein Persistent Volume hängen Sie nur beim Erstellen der Sandbox an |
+| 403 | keiner | Der Workspace ist wegen der Abrechnung pausiert |
+| 403 | `TRIAL_SIZE_RUNNING` | Mehr als die 4 vCPU der Testphase würden gleichzeitig laufen |
+| 429 | `SANDBOX_LIMIT_REACHED` | Die Sandbox würde Ihr Limit für vCPU oder Sandboxes überschreiten |
 
-### Die Lebensdauer setzen
+### Lebensdauer setzen [#set-the-lifetime]
 
-`POST /api/sandboxes/:id/timeout`
+```http
+POST /api/sandboxes/:id/timeout
+```
 
-Setzt eine neue Frist, ab jetzt gerechnet.
-
-| Name | Typ | Erforderlich | Bedeutung |
+| Feld | Typ | Standard | Wirkung |
 |---|---|---|---|
-| `timeoutMs` | integer | ja | Millisekunden ab jetzt, mindestens `1000`. |
-| `onTimeout` | string | nein | `delete` oder `pause`. Weggelassen: unverändert. |
+| `timeoutMs` | integer | erforderlich | Die neue Lebensdauer, ab jetzt gerechnet: `1000` bis `2147483647` |
+| `onTimeout` | string | unverändert | `delete` oder `pause` |
 
-```sh
-curl -X POST https://lizard.build/api/sandboxes/brave-otter-k3f9/timeout \
-  -H "X-API-Key: $LIZARD_API_KEY" -H "Content-Type: application/json" \
+```bash
+curl -X POST https://lizard.build/api/sandboxes/$SB/timeout \
+  -H "Authorization: Bearer $LIZARD_API_KEY" \
+  -H "Content-Type: application/json" \
   -d '{"timeoutMs": 7200000, "onTimeout": "pause"}'
 ```
 
-```json
-{
-  "id": "brave-otter-k3f9",
-  "status": "running",
-  "timeoutMs": 7200000,
-  "expiresAt": "2026-12-25T12:00:00.000Z",
-  "onTimeout": "pause",
-  "proxy": null
-}
+Die Antwort enthält das neue `expiresAt`. In der Testphase können Sie einen 403 mit `TRIAL_SANDBOX_LIFETIME` und `latestExpiresAt` oder mit `TRIAL_ON_TIMEOUT_PAUSE` bekommen.
+
+### Leerlauf-Timeout setzen [#set-the-idle-timeout]
+
+```http
+POST /api/sandboxes/:id/idle-timeout
 ```
 
-Die Antwort ist der gespeicherte Datensatz der Sandbox (hier gekürzt). Fehler: `400` `ON_TIMEOUT_PAUSE_UNSUPPORTED`; in der Testphase `403` `TRIAL_SANDBOX_LIFETIME` (mit `latestExpiresAt`) und `403` `TRIAL_ON_TIMEOUT_PAUSE`.
+Pausiert die Sandbox, wenn darin so lange nichts passiert ist. Was als Aktivität zählt, steht unter [Im Leerlauf pausieren](/sandboxes#pause-when-idle).
 
-<span id="set-the-idle-timeout" />
-
-### Das Leerlauf-Timeout setzen
-
-`POST /api/sandboxes/:id/idle-timeout`
-
-Pausiert die Sandbox (nur Dateien), sobald sie so lange im Leerlauf war. Leerlauf heißt, die ganze Zeit über: unter 0.1 vCPU an CPU, unter 2 KB/s gesendet und empfangen und keine API-Aufrufe an die Sandbox (Befehle, Dateien, Tippen im Terminal, Anfragen an ihre öffentlichen Ports; das Lesen ihrer Infos zählt nicht). Die Leerlaufuhr beginnt jetzt neu.
-
-| Name | Typ | Erforderlich | Bedeutung |
+| Feld | Typ | Standard | Wirkung |
 |---|---|---|---|
-| `idleTimeoutMs` | integer or null | ja | `60000` bis `604800000`, oder `0`/`null`, um es auszuschalten. |
+| `idleTimeoutMs` | integer oder null | erforderlich | `60000` bis `604800000`. `0` oder `null` schaltet es aus |
 
-```sh
-curl -X POST https://lizard.build/api/sandboxes/brave-otter-k3f9/idle-timeout \
-  -H "X-API-Key: $LIZARD_API_KEY" -H "Content-Type: application/json" \
+```bash
+curl -X POST https://lizard.build/api/sandboxes/$SB/idle-timeout \
+  -H "Authorization: Bearer $LIZARD_API_KEY" \
+  -H "Content-Type: application/json" \
   -d '{"idleTimeoutMs": 900000}'
 ```
 
-```json
-{ "id": "brave-otter-k3f9", "status": "running", "idleTimeoutMs": 900000 }
+Die Zeit, die sie schon inaktiv ist, zählt mit.
+
+### Sandbox forken [#fork-a-sandbox]
+
+```http
+POST /api/sandboxes/:id/fork
 ```
 
-Fehler: `400` `IDLE_PAUSE_UNSUPPORTED` (keine Firecracker-Sandbox), `403` `IDLE_PAUSE_UNAVAILABLE`.
+Kopiert die Dateien einer laufenden Sandbox in neue Sandboxes. Jede Kopie bootet frisch, mit derselben Größe und denselben Netzwerkeinstellungen. Sie bekommt die Variablen, die Anweisungen für Agenten und die Auswahl der Agenten der Quelle. Die Quelle läuft weiter.
 
-<span id="fork-a-sandbox" />
-
-### Eine Sandbox forken
-
-`POST /api/sandboxes/:id/fork`
-
-Kopiert die Dateien einer laufenden Sandbox in neue Sandboxes. Jede Kopie startet frisch mit den Dateien, der Größe, den Umgebungsvariablen, den Netzwerkeinstellungen und dem Proxy der Quelle; Arbeitsspeicher und laufende Prozesse werden nicht kopiert. Die Quelle läuft weiter.
-
-| Name | Typ | Erforderlich | Bedeutung |
+| Feld | Typ | Standard | Wirkung |
 |---|---|---|---|
-| `count` | integer | nein | Wie viele Kopien, 1 bis 100. Standard 1. |
-| `timeoutMs` | integer | nein | Lebensdauer jeder Kopie. `0` oder fehlend: die der Quelle. |
+| `count` | integer | `1` | Wie viele Kopien: 1 bis 100 |
+| `timeoutMs` | integer | der Wert der Quelle | Lebensdauer jeder Kopie |
 
-```sh
-curl -X POST https://lizard.build/api/sandboxes/brave-otter-k3f9/fork \
-  -H "X-API-Key: $LIZARD_API_KEY" -H "Content-Type: application/json" \
+```bash
+curl -X POST https://lizard.build/api/sandboxes/$SB/fork \
+  -H "Authorization: Bearer $LIZARD_API_KEY" \
+  -H "Content-Type: application/json" \
   -d '{"count": 2}'
 ```
 
+Sie bekommen einen 201 mit einem Eintrag für jede Kopie. Eine Kopie, die nicht gestartet ist, hat `error` statt `sandbox`, prüfen Sie also jede:
+
 ```json
 [
-  {
-    "sandbox": {
-      "sandboxId": "quiet-heron-p2x7",
-      "id": "quiet-heron-p2x7",
-      "status": "running",
-      "runtime": "firecracker",
-      "template": "base",
-      "region": "us-east-1",
-      "size": "small",
-      "cpus": 2,
-      "memoryMb": 4096,
-      "internetAccess": true,
-      "allowedHosts": [],
-      "proxy": null,
-      "pricePerHour": 0.0162,
-      "forkedFrom": "brave-otter-k3f9",
-      "withMemory": false,
-      "startedAt": "2026-12-25T10:05:00.000Z",
-      "endAt": null,
-      "expiresAt": null,
-      "idleTimeoutMs": null
-    }
-  },
+  { "sandbox": { "sandboxId": "quiet-heron-p2x7", "status": "running" } },
   { "error": "Sandbox limit reached" }
 ]
 ```
 
-`201` mit einem Eintrag pro angeforderter Kopie, in Reihenfolge: `sandbox` für eine Kopie, die gestartet ist, `error` für eine, die nicht gestartet ist. Jede Kopie zählt als Sandbox-Start. Fehler: `409`, wenn die Quelle nicht läuft oder ein Volume angehängt hat, `409` `FORK_UNAVAILABLE` (wiederholbar), wenn ihre Dateien nicht erfasst werden können, `429` `SANDBOX_LIMIT_REACHED`, `501` für eine Sandbox, die keine Firecracker-Sandbox ist.
+Ein 409 bedeutet, dass die Quelle nicht läuft oder ein Volume hat. Beim Code `FORK_UNAVAILABLE` versuchen Sie es erneut.
 
-<span id="list-regions" />
+### Session-Schlüssel erstellen [#create-a-session-key]
 
-### Regionen auflisten
-
-`GET /api/sandboxes/regions`
-
-Listet die Regionen auf, in denen Sandboxes laufen, und ob jede gerade neue Sandboxes annimmt.
-
-```sh
-curl https://lizard.build/api/sandboxes/regions -H "X-API-Key: $LIZARD_API_KEY"
+```http
+POST /api/sandboxes/:id/session-key
 ```
 
-```json
-[
-  { "id": "us-east-1", "name": "US East", "available": true },
-  { "id": "eu-west-lim-a", "name": "EU West", "available": false }
-]
-```
+Gibt einer laufenden Sandbox einen eigenen API-Schlüssel und ersetzt den bisherigen. Der Schlüssel landet in `~/.lizard/config.json` in der Sandbox. Die Antwort enthält ihn nicht.
 
-`available: false`: Die Region nimmt vorerst keine neuen Sandboxes an; erstellen Sie sie in einer anderen.
-
-<span id="get-your-sandbox-limits" />
-
-### Ihre Sandbox-Limits abrufen
-
-`GET /api/sandboxes/limits`
-
-Gibt die Sandbox-Stufe des Kontos, seine Limits und die aktuelle Nutzung zurück.
-
-| Name | Typ | Erforderlich | Bedeutung |
+| Feld | Typ | Standard | Wirkung |
 |---|---|---|---|
-| `projectId` | query | nein | Die Limits des Workspace dieses Projekts lesen. |
-| `workspaceId` | query | nein | Die Limits dieses Workspace lesen. Ohne beides: der Workspace, den ein Erstellen verwenden würde. |
+| `scope` | string | `project` | Was der Schlüssel neben [seinen Sandboxes](/api-keys#sandbox) erreicht: `project` oder `workspace` |
 
-```sh
-curl "https://lizard.build/api/sandboxes/limits?projectId=proj_123" -H "X-API-Key: $LIZARD_API_KEY"
+```bash
+curl -X POST https://lizard.build/api/sandboxes/$SB/session-key \
+  -H "Authorization: Bearer $LIZARD_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{"scope": "project"}'
+```
+
+Ein 409 mit `SANDBOX_NOT_RUNNING` bedeutet, dass Sie die Sandbox zuerst fortsetzen müssen. `SESSION_KEY_SCOPE` bedeutet, dass ein Schlüssel mit Scopes den Workspace angefordert hat.
+
+### Sandbox-Regionen auflisten [#list-sandbox-regions]
+
+```http
+GET /api/sandboxes/regions
+```
+
+Liefert `id`, `name` und `available` für jede Region. Eine Region mit `available: false` nimmt gerade keine neuen Sandboxes an, außer mit einem Persistent Volume, das dort liegt.
+
+```bash
+curl https://lizard.build/api/sandboxes/regions \
+  -H "Authorization: Bearer $LIZARD_API_KEY"
+```
+
+### Eigene Sandbox-Limits abrufen [#get-your-sandbox-limits]
+
+```http
+GET /api/sandboxes/limits
+```
+
+| Query-Parameter | Standard | Wirkung |
+|---|---|---|
+| `projectId` | keine | Nimmt den Workspace dieses Projekts |
+| `workspaceId` | der, den das Erstellen nutzen würde | Nimmt diesen Workspace |
+
+```bash
+curl "https://lizard.build/api/sandboxes/limits?projectId=proj_123" \
+  -H "Authorization: Bearer $LIZARD_API_KEY"
+```
+
+Die Antwort enthält `tier`, `unit`, `limits` und was gerade läuft: `running`, `runningVcpu`, `runningBySize`. Mit `unit: "vcpu"` zählt das Limit vCPU, mit `"sandboxes"` zählt es Sandboxes. Ein Schlüssel mit Scopes bekommt nur `tier`, `unit` und `limits`.
+
+### CPU-Modell abrufen [#get-the-cpu-model]
+
+```http
+GET /api/sandboxes/:id/cpu
+```
+
+Liefert `model`, `vcpus` und `source` einer laufenden Sandbox. `source` sagt, wer das Modell ausgelesen hat: `guest` ist die Sandbox, `host` ist der Server, auf dem sie läuft.
+
+```bash
+curl https://lizard.build/api/sandboxes/$SB/cpu \
+  -H "Authorization: Bearer $LIZARD_API_KEY"
+```
+
+### Metriken abrufen [#get-metrics]
+
+```http
+GET /api/sandboxes/:id/metrics
+```
+
+| Query-Parameter | Standard | Wirkung |
+|---|---|---|
+| `range` | `1h` | `1h`, `6h`, `24h`, `7d`, `14d`, `30d` oder `90d`. Jeder davon zeigt höchstens einige Stunden, denn ältere Daten werden nicht aufbewahrt |
+
+```bash
+curl "https://lizard.build/api/sandboxes/$SB/metrics?range=1h" \
+  -H "Authorization: Bearer $LIZARD_API_KEY"
+```
+
+Die Antwort hat dieselbe Form wie die [Metriken einer App](/rest-api/platform#get-an-apps-metrics).
+
+### Vorlagen auflisten [#list-templates]
+
+```http
+GET /api/sandbox-templates
+```
+
+| Query-Parameter | Standard | Wirkung |
+|---|---|---|
+| `region` | erforderlich | Die ID einer Region, zum Beispiel `us-east-1` |
+
+```bash
+curl "https://lizard.build/api/sandbox-templates?region=us-east-1" \
+  -H "Authorization: Bearer $LIZARD_API_KEY"
+```
+
+Sie bekommen ein Array mit Namen, `base` zuerst. `GET /api/sandboxes/templates` liefert dasselbe.
+
+## Befehle [#commands]
+
+### Befehl ausführen [#run-a-command]
+
+```http
+POST /api/sandboxes/:id/exec
+```
+
+Ein String läuft in einer Shell (`/bin/sh -c`). In einem Array setzt Lizard jedes Argument in Anführungszeichen. Nutzen Sie also ein Array für Text, dem Sie nicht vertrauen.
+
+| Feld | Typ | Standard | Wirkung |
+|---|---|---|---|
+| `cmd` | string oder string[] | erforderlich | Der Befehl. `command` geht auch |
+| `envs` | object | keine | Weitere Umgebungsvariablen, bis zu 256 |
+| `workdir` | string | das der Vorlage | Wo er läuft. `cwd` geht auch |
+| `user` | string | `root` | Linux-Benutzer |
+| `timeoutMs` | integer | `150000` | Wie lange er laufen darf: `1000` bis `600000` |
+| `background` | boolean | `false` | Antwortet sofort mit einer `operationId`. [Lesen Sie das Ergebnis](#get-the-result-of-a-command) später |
+| `pidEvent` | boolean | `false` | Sendet in einem Stream zuerst die Prozess-ID |
+
+| Header | Wirkung |
+|---|---|
+| `Accept: text/event-stream` | [Streamt die Ausgabe](#stream-the-output) |
+| `Idempotency-Key` | Ein eigener Text, bis zu 128 Byte. Eine zweite Anfrage mit demselben Schlüssel bekommt das erste Ergebnis und führt den Befehl nicht noch einmal aus. Um eine Option zu ändern, verwenden Sie einen neuen Schlüssel |
+
+```bash
+curl -X POST https://lizard.build/api/sandboxes/$SB/exec \
+  -H "Authorization: Bearer $LIZARD_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{"cmd": "echo $CI", "workdir": "/workspace", "envs": {"CI": "1"}}'
 ```
 
 ```json
 {
-  "tier": "pro",
-  "unit": "vcpu",
-  "limits": { "vcpu": 60, "maxSandboxCpus": 16, "nano": null, "concurrent": null, "perMinute": null, "perHour": null, "perDay": null },
-  "sizeLimits": null,
-  "running": 3,
-  "runningVcpu": 8,
-  "paidCents": 1900,
-  "runningBySize": { "small": 2, "medium": 1 },
-  "next": null
+  "stdout": "1\n",
+  "stderr": "",
+  "exitCode": 0,
+  "operationId": "3f0c9a52-7d1e-4f8b-9a63-2b6c1e0d4a77",
+  "status": "completed"
 }
 ```
 
-`unit` ist `vcpu` (Limits zählen vCPU laufender Sandboxes) oder `sandboxes` (sie zählen Sandboxes, `limits.concurrent`). Ein eingeschränkter Schlüssel erhält nur `tier`, `unit` und `limits`.
+- **Exit-Code:** Auch ein Befehl, der fehlschlägt, antwortet mit 200. Prüfen Sie `exitCode`.
+- **Ausgabelimit:** 512 KiB für `stdout` und `stderr` zusammen. `truncated: true` bedeutet, dass etwas fehlt. Schreiben Sie lange Ausgaben in eine Datei.
+- **Leere Zeilen:** Der Body kann mit leeren Zeilen beginnen, die die Verbindung offen halten. JSON-Parser überspringen sie.
+- **Lange Befehle:** Für mehr als 10 Minuten starten Sie den Befehl mit `nohup ... &` oder einem [Zeitplan](#schedules).
 
-<span id="get-the-cpu-model" />
+| Status | Code | Grund |
+|---|---|---|
+| 400 | keiner | `cmd` fehlt, oder eine Option ist falsch |
+| 409 | `SANDBOX_CRASHED` | Die Sandbox ist abgestürzt |
+| 409 | keiner | Die Sandbox ist pausiert, oder der `Idempotency-Key` gehört zu einem anderen Befehl oder Zeitlimit oder zu einem abgelaufenen Ergebnis |
+| 429 | `EXEC_LIMIT_REACHED` | In dieser Sandbox laufen 32 Befehle oder in allen Ihren Sandboxes 256 |
 
-### Das CPU-Modell abrufen
+Ist die Verbindung zur Sandbox abgebrochen, ist `exitCode` `-1` und `error` `exec_outcome_unknown`: Der Befehl ist möglicherweise gelaufen.
 
-`GET /api/sandboxes/:id/cpu`
+### Ausgabe streamen [#stream-the-output]
 
-Gibt das CPU-Modell zurück, das die laufende Sandbox sieht.
+Senden Sie `Accept: text/event-stream` an [Befehl ausführen](#run-a-command):
 
-```sh
-curl https://lizard.build/api/sandboxes/brave-otter-k3f9/cpu -H "X-API-Key: $LIZARD_API_KEY"
+```bash
+curl -N -X POST https://lizard.build/api/sandboxes/$SB/exec \
+  -H "Authorization: Bearer $LIZARD_API_KEY" \
+  -H "Content-Type: application/json" \
+  -H "Accept: text/event-stream" \
+  -d '{"cmd": ["python3", "-c", "print(6 * 7)"], "pidEvent": true}'
 ```
 
-```json
-{ "id": "brave-otter-k3f9", "model": "AMD EPYC 9454P 48-Core Processor", "source": "guest", "vcpus": 2 }
-```
-
-`409`, wenn die Sandbox nicht läuft.
-
-<span id="templates" />
-
-## Vorlagen
-
-<span id="list-templates" />
-
-### Vorlagen auflisten
-
-`GET /api/sandbox-templates`
-
-Listet die Namen der Vorlagen auf, aus denen Sie in einer Region Sandboxes starten können. Dieselbe Liste antwortet unter `/api/sandboxes/templates`.
-
-| Name | Typ | Erforderlich | Bedeutung |
-|---|---|---|---|
-| `region` | query | ja | Eine Regions-ID, z. B. `us-east-1`. |
-
-```sh
-curl "https://lizard.build/api/sandbox-templates?region=us-east-1" -H "X-API-Key: $LIZARD_API_KEY"
-```
-
-```json
-["base", "claude", "codex", "interpreter", "desktop", "android"]
-```
-
-Eine Region, die keine Sandboxes annimmt, antwortet mit `[]`; ohne `region` ergibt sich `400`.
-
-<span id="commands" />
-
-## Befehle
-
-<span id="run-a-command" />
-
-### Einen Befehl ausführen
-
-`POST /api/sandboxes/:id/exec`
-
-Führt einen Befehl in der Sandbox aus und gibt seine Ausgabe und seinen Exit-Code zurück. Ein String läuft über `/bin/sh -c`; ein Array läuft unverändert, ohne Shell, was der sichere Weg ist, nicht vertrauenswürdigen Text als Argumente zu übergeben.
-
-| Name | Typ | Erforderlich | Bedeutung |
-|---|---|---|---|
-| `cmd` | string or string[] | ja | Der Befehl. `command` wird als anderer Name akzeptiert. |
-| `envs` | object | nein | Zusätzliche Umgebungsvariablen für diesen Befehl. |
-| `workdir` | string | nein | Arbeitsverzeichnis (`cwd` wird ebenfalls akzeptiert). |
-| `user` | string | nein | Linux-Benutzer, als der er läuft. Standard `root`. |
-| `timeoutMs` | integer | nein | Wie lange der Befehl laufen darf: 1.000 bis 600.000. Standard 150.000. |
-| `background` | boolean | nein | Sofort `202` mit einer Operations-ID zurückgeben; das Ergebnis später mit [Ein Exec-Ergebnis abrufen](#get-an-exec-result) lesen. |
-| `pidEvent` | boolean | nein | Beim Streamen die Prozess-ID als erstes Ereignis senden. |
-| `Accept` | header | nein | `text/event-stream`, um die Ausgabe zu streamen (siehe unten). |
-| `Idempotency-Key` | header | nein | Ein Schlüssel Ihrer Wahl: Eine wiederholte Anfrage mit demselben Schlüssel gibt das Ergebnis des ersten Laufs zurück, statt den Befehl erneut auszuführen. |
-
-```sh
-curl -X POST https://lizard.build/api/sandboxes/brave-otter-k3f9/exec \
-  -H "X-API-Key: $LIZARD_API_KEY" -H "Content-Type: application/json" \
-  -d '{"cmd": "npm test", "workdir": "/workspace/app", "envs": {"CI": "1"}}'
-```
-
-```json
-{ "stdout": "4 passing\n", "stderr": "", "exitCode": 0, "operationId": "3f0c9a52-7d1e-4f8b-9a63-2b6c1e0d4a77", "status": "completed" }
-```
-
-Die Ausgabe ist auf 512 KiB pro Stream begrenzt; `truncated: true` zeigt an, dass die Grenze erreicht wurde. Die Antwort kann mit Leerzeilen beginnen, während der Befehl läuft (sie halten die Verbindung offen und sind gültiger JSON-Leerraum). Der Antwort-Header `X-Lizard-Exec-Id` enthält `operationId`.
-
-**Streaming.** Mit `Accept: text/event-stream` ist die Antwort ein Server-Sent-Events-Stream über dieselbe HTTP-Antwort. Jede `data:`-Zeile enthält ein JSON-Ereignis:
-
-```text
+```output
 : operation 3f0c9a52-7d1e-4f8b-9a63-2b6c1e0d4a77
 
 data: {"pid":412}
 
-data: {"stream":"stdout","line":"compiling..."}
-
-data: {"stream":"stderr","line":"warning: unused import"}
-
-: ping
+data: {"stream":"stdout","line":"42"}
 
 event: exit
 data: {"exitCode":0,"operationId":"3f0c9a52-7d1e-4f8b-9a63-2b6c1e0d4a77","status":"completed"}
 ```
 
-Lesen Sie den Körper Zeile für Zeile: `{pid}` kommt zuerst, wenn `pidEvent` gesetzt war, `{stream, line}` für jede Ausgabezeile und ein abschließendes Ereignis namens `exit` mit `exitCode`. Zeilen, die mit `:` beginnen, sind Kommentare, die alle 10 Sekunden gesendet werden, um die Verbindung offen zu halten; überspringen Sie sie. Ein Stream, der ohne das Ereignis `exit` endet, ist nicht fertig geworden.
+Die erste Zeile enthält die Operations-ID. Andere Zeilen, die mit `:` beginnen, halten die Verbindung offen. Endet der Stream ohne `exit`, [prüfen Sie das Ergebnis](#get-the-result-of-a-command), bevor Sie es erneut versuchen.
 
-```sh
-curl -N -X POST https://lizard.build/api/sandboxes/brave-otter-k3f9/exec \
-  -H "X-API-Key: $LIZARD_API_KEY" -H "Content-Type: application/json" \
-  -H "Accept: text/event-stream" \
-  -d '{"cmd": ["python3", "train.py"], "timeoutMs": 600000}'
+### Ergebnis eines Befehls abrufen [#get-the-result-of-a-command]
+
+```http
+GET /api/sandboxes/:id/exec-operations/:operationId
 ```
 
-Fehler: `400` für ein fehlendes `cmd` oder eine falsche Option, `409`, wenn die Sandbox nicht läuft (`Sandbox is paused; resume it first`) oder abgestürzt ist, `429` `EXEC_LIMIT_REACHED`, wenn bereits 32 Befehle in der Sandbox laufen.
+Jeder Befehl hat eine `operationId`. Sein Ergebnis bleibt ab dem Start 24 Stunden erhalten oder bis die Sandbox gelöscht wird. Nur der Nutzer, der den Befehl ausgeführt hat, kann es lesen.
 
-<span id="get-an-exec-result" />
-
-### Ein Exec-Ergebnis abrufen
-
-`GET /api/sandboxes/:id/exec-operations/:operationId`
-
-Gibt das Ergebnis eines Befehls zurück, der mit `background: true` oder einem `Idempotency-Key` gestartet wurde. Ergebnisse werden 24 Stunden aufbewahrt.
-
-```sh
-curl https://lizard.build/api/sandboxes/brave-otter-k3f9/exec-operations/3f0c9a52-7d1e-4f8b-9a63-2b6c1e0d4a77 \
-  -H "X-API-Key: $LIZARD_API_KEY"
+```bash
+curl https://lizard.build/api/sandboxes/$SB/exec-operations/$OPERATION_ID \
+  -H "Authorization: Bearer $LIZARD_API_KEY"
 ```
 
-```json
-{
-  "operationId": "3f0c9a52-7d1e-4f8b-9a63-2b6c1e0d4a77",
-  "status": "completed",
-  "result": { "stdout": "done\n", "stderr": "", "exitCode": 0 }
-}
+`status` ist `running`, `completed`, `unknown` oder `expired` (mit einem 410). `result` enthält `stdout`, `stderr` und `exitCode`.
+
+### Prozesse auflisten [#list-processes]
+
+```http
+GET /api/sandboxes/:id/processes
 ```
 
-`status` ist `running`, `completed`, `unknown` oder `expired`. Ein abgelaufenes Ergebnis ergibt `410`. Nur der Benutzer, der den Befehl ausgeführt hat, darf es lesen.
+Listet auf, was Sie mit exec gestartet haben und was noch läuft: `pid`, `cmd`, `command`, `cwd` und `tag`.
 
-<span id="list-processes" />
-
-### Prozesse auflisten
-
-`GET /api/sandboxes/:id/processes`
-
-Listet die über exec gestarteten Prozesse auf, die noch laufen.
-
-```sh
-curl https://lizard.build/api/sandboxes/brave-otter-k3f9/processes -H "X-API-Key: $LIZARD_API_KEY"
+```bash
+curl https://lizard.build/api/sandboxes/$SB/processes \
+  -H "Authorization: Bearer $LIZARD_API_KEY"
 ```
 
-```json
-[
-  { "pid": 412, "cmd": ["/bin/sh", "-c", "npm run dev"], "command": "/bin/sh -c npm run dev", "cwd": "/workspace/app", "tag": null }
-]
+### Signal an einen Prozess senden [#signal-a-process]
+
+```http
+POST /api/sandboxes/:id/processes/signal
 ```
 
-<span id="signal-a-process" />
+Das Signal geht an den Prozess und seine Kindprozesse.
 
-### Ein Signal an einen Prozess senden
-
-`POST /api/sandboxes/:id/processes/signal`
-
-Sendet ein Signal an einen Prozess und seine Kindprozesse.
-
-| Name | Typ | Erforderlich | Bedeutung |
+| Feld | Typ | Standard | Wirkung |
 |---|---|---|---|
-| `pid` | integer | ja | Aus [Prozesse auflisten](#list-processes) oder dem `pid`-Ereignis des Streams. |
-| `signal` | string | nein | `SIGTERM` (Standard), `SIGKILL`, `SIGINT`, `SIGHUP`, `SIGQUIT`, `SIGUSR1`, `SIGUSR2`, `SIGSTOP`, `SIGCONT`. |
+| `pid` | integer | erforderlich | Die Prozess-ID |
+| `signal` | string | `SIGTERM` | `SIGTERM`, `SIGKILL`, `SIGINT`, `SIGHUP`, `SIGQUIT`, `SIGUSR1`, `SIGUSR2`, `SIGSTOP` oder `SIGCONT` |
 
-```sh
-curl -X POST https://lizard.build/api/sandboxes/brave-otter-k3f9/processes/signal \
-  -H "X-API-Key: $LIZARD_API_KEY" -H "Content-Type: application/json" \
+```bash
+curl -X POST https://lizard.build/api/sandboxes/$SB/processes/signal \
+  -H "Authorization: Bearer $LIZARD_API_KEY" \
+  -H "Content-Type: application/json" \
   -d '{"pid": 412, "signal": "SIGTERM"}'
 ```
 
-```json
-{ "pid": 412, "signal": "SIGTERM", "signalled": true }
+### Terminal öffnen [#open-a-terminal]
+
+```http
+GET wss://lizard.build/api/sandboxes/terminal?id=:id
 ```
 
-<span id="open-a-terminal" />
+Ein WebSocket mit einer interaktiven Shell. Hier funktioniert der Schlüssel nur im Header `Authorization`, nicht in `X-API-Key`.
 
-### Ein Terminal öffnen
+| Frame | Bedeutung |
+|---|---|
+| Binär, in beide Richtungen | Was Sie tippen und was die Shell ausgibt |
+| Text, von Ihnen | `{"type":"resize","cols":120,"rows":40}` setzt die Größe. Senden Sie es einmal am Anfang |
+| Close `4001` | Der Schlüssel fehlt oder ist falsch |
+| Close `4003` | Sie haben keinen Zugriff auf diese Sandbox |
+| Close `4004` | Diese Sandbox gibt es nicht, oder Ihr Session-Schlüssel erreicht sie nicht |
 
-`GET /api/sandboxes/terminal?id=:id` (WebSocket)
-
-Eine interaktive Shell mit TTY, über einen WebSocket unter `wss://lizard.build/api/sandboxes/terminal?id=<sandbox id>`. Das verwendet `lizard sandbox ssh`; es ist nicht das SSH-Protokoll.
-
-- **Authentifizierung:** der Header `Authorization: Bearer liz_...` bei der Upgrade-Anfrage. `X-API-Key` wird hier nicht gelesen.
-- **Binäre Frames:** rohe Terminal-Bytes in beide Richtungen (Ihre Tastenanschläge hinein, die Ausgabe der Shell heraus).
-- **Text-Frames:** `{"type":"resize","cols":120,"rows":40}` ändert die Größe des entfernten Terminals. Senden Sie einen direkt nach dem Öffnen des Sockets.
-- **Close-Codes:** `4001` nicht autorisiert, `4003` verboten (oder der Bereich des Schlüssels umfasst die Sandbox nicht), `4004` Sandbox nicht gefunden.
-
-```sh
+```bash
 websocat -H "Authorization: Bearer $LIZARD_API_KEY" \
-  "wss://lizard.build/api/sandboxes/terminal?id=brave-otter-k3f9"
+  "wss://lizard.build/api/sandboxes/terminal?id=$SB"
 ```
 
-<span id="files" />
+## Dateien [#files]
 
-## Dateien
+### Datei schreiben [#write-a-file]
 
-<span id="write-a-file" />
+```http
+POST /api/sandboxes/:id/files
+```
 
-### Eine Datei schreiben
+Erstellt oder ersetzt eine Datei.
 
-`POST /api/sandboxes/:id/files`
-
-Schreibt eine Datei, legt sie an oder ersetzt sie. Binärer Inhalt wird base64-kodiert übergeben. Der Körper darf bis zu 200 MB groß sein. Base64 vergrößert die Daten um ein Drittel, das entspricht also einer Binärdatei von etwa 150 MB. Für eine größere Datei verwenden Sie [`lizard sandbox files put`](/cli/sandbox#lizard-sandbox-files): Der Befehl lädt Dateien jeder Größe in Teilen hoch.
-
-| Name | Typ | Erforderlich | Bedeutung |
+| Feld | Typ | Standard | Wirkung |
 |---|---|---|---|
-| `path` | string | ja | Absoluter Pfad in der Sandbox. |
-| `content` | string | ja | Der Inhalt der Datei. |
-| `encoding` | string | nein | `utf8` (Standard) oder `base64`. |
-| `user` | string | nein | Eigentümer der geschriebenen Datei. Standard `root`. |
+| `path` | string | erforderlich | Absoluter Pfad |
+| `content` | string | `""` | Der Inhalt. Ohne ihn ist die Datei leer |
+| `encoding` | string | `utf8` | `base64` für Binärdaten |
+| `user` | string | `root` | Wem die Datei gehört |
 
-```sh
-curl -X POST https://lizard.build/api/sandboxes/brave-otter-k3f9/files \
-  -H "X-API-Key: $LIZARD_API_KEY" -H "Content-Type: application/json" \
+```bash
+curl -X POST https://lizard.build/api/sandboxes/$SB/files \
+  -H "Authorization: Bearer $LIZARD_API_KEY" \
+  -H "Content-Type: application/json" \
   -d '{"path": "/workspace/app/index.js", "content": "console.log(\"hello\")"}'
-
-# Upload a binary file
-curl -X POST https://lizard.build/api/sandboxes/brave-otter-k3f9/files \
-  -H "X-API-Key: $LIZARD_API_KEY" -H "Content-Type: application/json" \
-  -d "{\"path\": \"/workspace/logo.png\", \"encoding\": \"base64\", \"content\": \"$(base64 -w0 logo.png)\"}"
 ```
 
-```json
-{ "status": "written", "path": "/workspace/app/index.js" }
+Sie bekommen einen 201 mit `{"status": "written", "path": ...}`. Der Body kann bis zu 200 MB groß sein, und base64 macht Daten um ein Drittel größer. Eine Binärdatei kann also etwa 150 MB haben. Für mehr verwenden Sie [`lizard sandbox files put`](/cli/sandbox). Ein 403 bedeutet, dass der Benutzer dort nicht schreiben darf.
+
+### Datei lesen [#read-a-file]
+
+```http
+GET /api/sandboxes/:id/files
 ```
 
-`201` bei Erfolg; `403` für einen Pfad, den der Benutzer nicht schreiben darf; `413` (`FILE_TOO_LARGE`) für einen Körper über 200 MB.
+Liefert die Bytes der Datei, kein JSON.
 
-<span id="read-a-file" />
+| Query-Parameter | Standard | Wirkung |
+|---|---|---|
+| `path` | erforderlich | Absoluter Pfad |
+| `user` | `root` | Wer sie liest. Bei jedem anderen Benutzer kann die Datei bis zu 15 MB groß sein |
 
-### Eine Datei lesen
-
-`GET /api/sandboxes/:id/files`
-
-Gibt die rohen Bytes der Datei zurück (Download). Beim Lesen als `root`, dem Standard, gibt es keine Größenbeschränkung: Die Datei wird gestreamt. Ist `user` ein anderer Benutzer, liegt die Grenze bei 15 MB.
-
-| Name | Typ | Erforderlich | Bedeutung |
-|---|---|---|---|
-| `path` | query | ja | Absoluter Pfad in der Sandbox. |
-| `user` | query | nein | Als dieser Benutzer lesen. |
-
-```sh
-curl "https://lizard.build/api/sandboxes/brave-otter-k3f9/files?path=/workspace/out.bin" \
-  -H "X-API-Key: $LIZARD_API_KEY" -o out.bin
+```bash
+curl "https://lizard.build/api/sandboxes/$SB/files?path=/workspace/out.bin" \
+  -H "Authorization: Bearer $LIZARD_API_KEY" -o out.bin
 ```
 
-Fehler: `404` keine solche Datei, `403` Zugriff verweigert, `413` größer als 15 MB (15.728.640 Bytes) und nicht als `root` gelesen. Um diese Datei herunterzuladen, lassen Sie `user` weg. Ein Download, für den die Sandbox 60 Sekunden lang keine Daten liefert, wird abgebrochen.
+Ein 404 bedeutet, dass es die Datei nicht gibt, ein 403, dass dieser Benutzer sie nicht lesen darf, ein 413, dass sie größer als 15 MB ist: Lassen Sie `user` weg.
 
-<span id="list-a-directory" />
+### Verzeichnis auflisten [#list-a-directory]
 
-### Ein Verzeichnis auflisten
+```http
+GET /api/sandboxes/:id/files/list
+```
 
-`GET /api/sandboxes/:id/files/list`
+| Query-Parameter | Standard | Wirkung |
+|---|---|---|
+| `path` | `/` | Das Verzeichnis |
+| `user` | `root` | Wer es auflistet |
 
-| Name | Typ | Erforderlich | Bedeutung |
-|---|---|---|---|
-| `path` | query | nein | Aufzulistendes Verzeichnis. Standard `/`. |
-| `user` | query | nein | Als dieser Benutzer auflisten. |
-
-```sh
-curl "https://lizard.build/api/sandboxes/brave-otter-k3f9/files/list?path=/workspace" \
-  -H "X-API-Key: $LIZARD_API_KEY"
+```bash
+curl "https://lizard.build/api/sandboxes/$SB/files/list?path=/workspace" \
+  -H "Authorization: Bearer $LIZARD_API_KEY"
 ```
 
 ```json
@@ -739,7 +638,6 @@ curl "https://lizard.build/api/sandboxes/brave-otter-k3f9/files/list?path=/works
     "path": "/workspace/app",
     "size": 4096,
     "modTime": 1798178400000,
-    "modifiedAt": 1798178400000,
     "mode": 493,
     "permissions": "drwxr-xr-x",
     "owner": "root",
@@ -748,358 +646,331 @@ curl "https://lizard.build/api/sandboxes/brave-otter-k3f9/files/list?path=/works
 ]
 ```
 
-`type` ist `file` oder `dir`; ein symbolischer Link hat außerdem `symlinkTarget`. Zeiten sind Epoch-Millisekunden.
+`type` ist `file` oder `dir`. Ein symbolischer Link hat auch `symlinkTarget`.
 
-<span id="get-file-info" />
+### Dateiinfos abrufen [#get-file-info]
 
-### Dateiinfos abrufen
+```http
+GET /api/sandboxes/:id/files/stat
+```
 
-`GET /api/sandboxes/:id/files/stat`
+Liefert einen Eintrag in der Form oben für den `path` in der Query oder einen 404.
 
-Gibt einen Eintrag im selben Format wie eine Verzeichnisliste zurück.
+```bash
+curl "https://lizard.build/api/sandboxes/$SB/files/stat?path=/workspace/out.bin" \
+  -H "Authorization: Bearer $LIZARD_API_KEY"
+```
 
-| Name | Typ | Erforderlich | Bedeutung |
+### Datei verschieben [#move-a-file]
+
+```http
+POST /api/sandboxes/:id/files/move
+```
+
+Verschiebt eine Datei oder ein Verzeichnis oder benennt es um und erstellt fehlende übergeordnete Verzeichnisse. Beide Pfade müssen im selben Dateisystem liegen: Ein Volume ist ein eigenes.
+
+| Feld | Typ | Standard | Wirkung |
 |---|---|---|---|
-| `path` | query | ja | Der zu beschreibende Pfad. |
+| `from` | string | erforderlich | Der jetzige Pfad |
+| `to` | string | erforderlich | Der neue Pfad |
 
-```sh
-curl "https://lizard.build/api/sandboxes/brave-otter-k3f9/files/stat?path=/workspace/out.bin" \
-  -H "X-API-Key: $LIZARD_API_KEY"
+```bash
+curl -X POST https://lizard.build/api/sandboxes/$SB/files/move \
+  -H "Authorization: Bearer $LIZARD_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{"from": "/workspace/app/index.js", "to": "/workspace/logs/index.js"}'
 ```
 
-```json
-{ "type": "file", "name": "out.bin", "path": "/workspace/out.bin", "size": 20480, "modTime": 1798178400000, "modifiedAt": 1798178400000, "mode": 420, "permissions": "-rw-r--r--", "owner": "root", "group": "root" }
+### Datei löschen [#delete-a-file]
+
+```http
+DELETE /api/sandboxes/:id/files
 ```
 
-`404`, wenn der Pfad nicht existiert.
+Löscht eine Datei oder ein Verzeichnis mit allem darin. Der `path` gehört in den JSON-Body.
 
-<span id="move-a-file" />
-
-### Eine Datei verschieben
-
-`POST /api/sandboxes/:id/files/move`
-
-Verschiebt oder benennt einen Pfad um und legt die übergeordneten Verzeichnisse des Ziels an.
-
-| Name | Typ | Erforderlich | Bedeutung |
-|---|---|---|---|
-| `from` | string | ja | Aktueller Pfad. |
-| `to` | string | ja | Neuer Pfad. |
-
-```sh
-curl -X POST https://lizard.build/api/sandboxes/brave-otter-k3f9/files/move \
-  -H "X-API-Key: $LIZARD_API_KEY" -H "Content-Type: application/json" \
-  -d '{"from": "/tmp/build.log", "to": "/workspace/logs/build.log"}'
-```
-
-```json
-{ "from": "/tmp/build.log", "to": "/workspace/logs/build.log", "moved": true }
-```
-
-<span id="delete-a-file" />
-
-### Eine Datei löschen
-
-`DELETE /api/sandboxes/:id/files`
-
-Löscht eine Datei oder ein Verzeichnis mit allem darin. Der Pfad steht in einem JSON-Körper.
-
-| Name | Typ | Erforderlich | Bedeutung |
-|---|---|---|---|
-| `path` | string | ja | Zu entfernender Pfad. |
-
-```sh
-curl -X DELETE https://lizard.build/api/sandboxes/brave-otter-k3f9/files \
-  -H "X-API-Key: $LIZARD_API_KEY" -H "Content-Type: application/json" \
+```bash
+curl -X DELETE https://lizard.build/api/sandboxes/$SB/files \
+  -H "Authorization: Bearer $LIZARD_API_KEY" \
+  -H "Content-Type: application/json" \
   -d '{"path": "/workspace/tmp"}'
 ```
 
-`200` bei Erfolg (der Körper ist `{}` oder `{"status": "deleted", "path": ...}`).
+Um ein Verzeichnis zu erstellen, [führen Sie](#run-a-command) `mkdir -p` aus.
 
-Um ein Verzeichnis anzulegen, führen Sie `mkdir -p` mit [Einen Befehl ausführen](#run-a-command) aus (das `makeDir` des SDK macht das).
+## Ports [#ports]
 
-<span id="ports-and-preview-urls" />
+### Port freigeben [#publish-a-port]
 
-## Ports und Vorschau-URLs
+```http
+POST /api/sandboxes/:id/expose/:port
+```
 
-<span id="publish-a-port" />
+Gibt einem Port eine HTTPS-Adresse. Jeder Port von 1 bis 65535 funktioniert, außer 49983. Der Server in der Sandbox muss auf `0.0.0.0` lauschen.
 
-### Einen Port veröffentlichen
-
-`POST /api/sandboxes/:id/expose/:port`
-
-Veröffentlicht einen Port der Sandbox unter einem öffentlichen HTTPS-Hostnamen. Der Port ist privat: Jede Anfrage braucht das Zugriffstoken der Sandbox, entweder als Header `X-Lizard-Access-Token` oder einmalig als `?lizard_token=` im Browser (der dann ein Cookie erhält).
-
-| Name | Typ | Erforderlich | Bedeutung |
-|---|---|---|---|
-| `port` | path | ja | 1 bis 65535. Port 49983 ist reserviert. |
-
-```sh
-curl -X POST https://lizard.build/api/sandboxes/brave-otter-k3f9/expose/3000 -H "X-API-Key: $LIZARD_API_KEY"
+```bash
+curl -X POST https://lizard.build/api/sandboxes/$SB/expose/3000 \
+  -H "Authorization: Bearer $LIZARD_API_KEY"
 ```
 
 ```json
 {
   "hostname": "brave-otter-k3f9-3000.sandbox.us-east-1.onlizard.com",
-  "url": "https://brave-otter-k3f9-3000.sandbox.us-east-1.onlizard.com/?lizard_token=…",
+  "url": "https://brave-otter-k3f9-3000.sandbox.us-east-1.onlizard.com/?lizard_token=...",
   "port": 3000,
-  "accessToken": "…"
+  "accessToken": "..."
 }
 ```
 
-Aufrufen:
+Öffnen Sie `url` in einem Browser oder senden Sie `accessToken` im Header `X-Lizard-Access-Token`. Einzelheiten stehen unter [Vorschau-URLs](/sandboxes/preview-urls). Eine Sandbox ohne Internet antwortet mit 403 und `NO_INTERNET_SANDBOX`.
 
-```sh
-curl https://brave-otter-k3f9-3000.sandbox.us-east-1.onlizard.com/ -H "X-Lizard-Access-Token: $TOKEN"
+### Freigabe eines Ports aufheben [#unpublish-a-port]
+
+```http
+DELETE /api/sandboxes/:id/expose/:port
 ```
 
-Fehler: `400` ungültiger oder reservierter Port, `403` `NO_INTERNET_SANDBOX` für eine ohne Internet erstellte Sandbox, `409` für eine abgestürzte Sandbox.
+Die Adresse funktioniert nicht mehr. Der Server in der Sandbox läuft weiter.
 
-<span id="unpublish-a-port" />
-
-### Einen Port nicht mehr veröffentlichen
-
-`DELETE /api/sandboxes/:id/expose/:port`
-
-```sh
-curl -X DELETE https://lizard.build/api/sandboxes/brave-otter-k3f9/expose/3000 -H "X-API-Key: $LIZARD_API_KEY"
+```bash
+curl -X DELETE https://lizard.build/api/sandboxes/$SB/expose/3000 \
+  -H "Authorization: Bearer $LIZARD_API_KEY"
 ```
 
-```json
-{ "status": "removed", "port": 3000 }
+## Desktop [#desktop]
+
+Für Sandboxes mit Bildschirm, zum Beispiel aus der Vorlage `desktop`. Klicks, Tasten und Screenshots beschreibt [Desktop](/sandboxes/desktop).
+
+### Desktop starten [#start-the-desktop]
+
+```http
+POST /api/sandboxes/:id/desktop
 ```
 
-<span id="desktop" />
+Startet den Desktop oder liefert den, der schon läuft.
 
-## Desktop
-
-Für Sandboxes der Vorlage `desktop` (und andere mit einem Desktop, etwa `android`). Maus und Tastatur werden mit Befehlen (`lizard-desktop` in der Sandbox) über [Einen Befehl ausführen](#run-a-command) gesteuert.
-
-<span id="start-the-desktop" />
-
-### Den Desktop starten
-
-`POST /api/sandboxes/:id/desktop`
-
-Startet den Desktop, veröffentlicht seinen Stream und gibt Viewer-URLs zurück. Bei einem laufenden Desktop gibt der Aufruf dieselben URLs zurück.
-
-| Name | Typ | Erforderlich | Bedeutung |
+| Feld | Typ | Standard | Wirkung |
 |---|---|---|---|
-| `width` | integer | nein | 640 bis 3840. |
-| `height` | integer | nein | 480 bis 2160. |
+| `width` | integer | `1920` | 640 bis 3840. Senden Sie es zusammen mit `height` |
+| `height` | integer | `1080` | 480 bis 2160 |
 
-```sh
-curl -X POST https://lizard.build/api/sandboxes/brave-otter-k3f9/desktop \
-  -H "X-API-Key: $LIZARD_API_KEY" -H "Content-Type: application/json" \
-  -d '{"width": 1280, "height": 800}'
+```bash
+curl -X POST https://lizard.build/api/sandboxes/$SB/desktop \
+  -H "Authorization: Bearer $LIZARD_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{"width": 1440, "height": 900}'
 ```
 
-```json
-{
-  "running": true,
-  "width": 1280,
-  "height": 800,
-  "url": "https://brave-otter-k3f9-6080.sandbox.us-east-1.onlizard.com/?token=…&password=…&resize=scale&lizard_token=…",
-  "viewOnlyUrl": "https://brave-otter-k3f9-6080.sandbox.us-east-1.onlizard.com/?token=…&password=…&resize=scale&view_only=true&lizard_token=…",
-  "transport": "webrtc"
-}
+Die Antwort enthält `running`, `width`, `height`, `url`, `viewOnlyUrl` und `transport` (`webrtc` oder `vnc`). Wer `url` hat, steuert den Desktop. `viewOnlyUrl` zeigt ihn nur.
+
+| Status | Code | Grund |
+|---|---|---|
+| 400 | `DESKTOP_NOT_SUPPORTED` | Die Vorlage hat keinen Desktop |
+| 403 | `NO_INTERNET_SANDBOX` | Die Sandbox hat kein Internet |
+| 409 | keiner | Die Sandbox läuft nicht |
+
+### Desktop abrufen [#get-the-desktop]
+
+```http
+GET /api/sandboxes/:id/desktop
 ```
 
-Mit `url` kann der Viewer den Desktop steuern; `viewOnlyUrl` ist zum Zuschauen und öffnet nur den Desktop-Port. `403` `NO_INTERNET_SANDBOX` für eine Sandbox ohne Internet.
+Liefert dieselben Felder und startet nichts.
 
-<span id="get-the-desktop" />
-
-### Den Desktop abrufen
-
-`GET /api/sandboxes/:id/desktop`
-
-Gibt dieselben Felder zurück, ohne ihn zu starten.
-
-```sh
-curl https://lizard.build/api/sandboxes/brave-otter-k3f9/desktop -H "X-API-Key: $LIZARD_API_KEY"
+```bash
+curl https://lizard.build/api/sandboxes/$SB/desktop \
+  -H "Authorization: Bearer $LIZARD_API_KEY"
 ```
 
-<span id="stop-the-desktop" />
+### Desktop stoppen [#stop-the-desktop]
 
-### Den Desktop stoppen
-
-`DELETE /api/sandboxes/:id/desktop`
-
-Stoppt den Desktop und veröffentlicht seinen Stream nicht mehr. Seine URLs bleiben für den nächsten Start gleich.
-
-```sh
-curl -X DELETE https://lizard.build/api/sandboxes/brave-otter-k3f9/desktop -H "X-API-Key: $LIZARD_API_KEY"
+```http
+DELETE /api/sandboxes/:id/desktop
 ```
 
-```json
-{ "running": false }
+Stoppt den Desktop und schließt seine Links. Der nächste Start verwendet dieselben Links.
+
+```bash
+curl -X DELETE https://lizard.build/api/sandboxes/$SB/desktop \
+  -H "Authorization: Bearer $LIZARD_API_KEY"
 ```
 
-<span id="snapshots" />
+## Snapshots [#snapshots]
 
-## Snapshots
+Ein Snapshot behält die Dateien einer Sandbox. Neue Sandboxes können daraus starten.
 
-Ein Snapshot speichert die Dateien einer Sandbox. Daraus gestartete Sandboxes starten frisch mit diesen Dateien. Ein Snapshot lässt sich nur in seinem eigenen Projekt und seiner Region wiederherstellen, außer er ist kontoweit.
+### Snapshot erstellen [#create-a-snapshot]
 
-<span id="create-a-snapshot" />
+```http
+POST /api/sandboxes/:id/snapshot
+```
 
-### Einen Snapshot erstellen
+Die Sandbox muss laufen, und sie läuft weiter.
 
-`POST /api/sandboxes/:id/snapshot`
-
-Speichert eine laufende Sandbox als Snapshot. Die Quelle läuft weiter.
-
-| Name | Typ | Erforderlich | Bedeutung |
+| Feld | Typ | Standard | Wirkung |
 |---|---|---|---|
-| `name` | string | ja | 1 bis 80 Zeichen. |
-| `accountWide` | boolean | nein | `true`: in jedem Projekt jedes Workspace mit demselben Owner wiederherstellbar, in derselben Region. |
+| `name` | string | erforderlich | 1 bis 80 Zeichen |
+| `accountWide` | boolean | `false` | Erlaubt ihn in jedem Projekt jedes Workspace desselben Inhabers. Das hat nicht jedes Konto |
 
-```sh
-curl -X POST https://lizard.build/api/sandboxes/brave-otter-k3f9/snapshot \
-  -H "X-API-Key: $LIZARD_API_KEY" -H "Content-Type: application/json" \
-  -d '{"name": "node-20 with deps"}'
+```bash
+curl -X POST https://lizard.build/api/sandboxes/$SB/snapshot \
+  -H "Authorization: Bearer $LIZARD_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{"name": "node with deps"}'
 ```
 
 ```json
 {
   "id": "snap-4be1a0c97d23f5e8a1b6c902",
-  "name": "node-20 with deps",
+  "name": "node with deps",
+  "status": "ready",
   "region": "us-east-1",
-  "workspaceId": "ws_123",
   "projectId": "proj_123",
   "sourceSandboxId": "brave-otter-k3f9",
-  "status": "ready",
-  "poolSize": 5,
-  "purpose": "snapshot",
-  "error": null,
-  "createdAt": 1798178700000,
-  "createdBy": "usr_123",
-  "scope": "project",
-  "sourceVolume": false,
   "accountWide": false,
-  "withMemory": false,
-  "readyCount": 1,
   "cpus": 2,
-  "memoryMb": 4096
+  "memoryMb": 4096,
+  "createdAt": 1798178700000
 }
 ```
 
-`201` bei Erfolg. Fehler: `400` für einen fehlenden Namen, `404` Sandbox nicht gefunden, `409`, wenn die Quelle nicht läuft oder keine Firecracker-Sandbox ist, `409` `SNAPSHOT_UNAVAILABLE`, wenn die Erfassung abgelehnt wird (die Antwort enthält `snapshotId`, `sandboxId`, `region`, `retryable`), `403` `ACCOUNT_SNAPSHOTS_NOT_ALLOWED` für `accountWide` mit einem eingeschränkten Schlüssel oder durch jemand anderen als den Ersteller oder den Owner des Workspace. `scope`, `poolSize`, `full`, `fast` und `memory` werden von älteren Clients akzeptiert und ignoriert.
+| Status | Code | Grund |
+|---|---|---|
+| 409 | keiner | Die Sandbox läuft nicht |
+| 409 | `SNAPSHOT_IN_PROGRESS` | Ein Snapshot dieser Sandbox ist noch nicht fertig |
+| 429 | none | Zwei Snapshots des Projekts sind noch nicht fertig. Warten Sie auf einen davon |
+| 409 | `SNAPSHOT_UNAVAILABLE` | Er konnte nicht gespeichert werden. Bei `retryable: true` versuchen Sie es erneut |
+| 403 | `ACCOUNT_SNAPSHOTS_NOT_ALLOWED` | `accountWide` braucht einen Schlüssel ohne Scopes, vom Ersteller oder vom Inhaber des Workspace, und ein Konto, das diese Funktion hat |
 
-<span id="list-a-projects-snapshots" />
+### Aus einem Snapshot starten [#start-from-a-snapshot]
 
-### Die Snapshots eines Projekts auflisten
-
-`GET /api/projects/:projectId/snapshots`
-
-```sh
-curl https://lizard.build/api/projects/proj_123/snapshots -H "X-API-Key: $LIZARD_API_KEY"
+```http
+POST /api/sandboxes
 ```
 
-Gibt ein Array von Snapshots im obigen Format zurück.
+Das ist [Sandbox erstellen](#create-a-sandbox) mit diesen Feldern:
 
-<span id="list-your-snapshots" />
+| Feld | Was Sie senden |
+|---|---|
+| `snapshotId` | Der Snapshot |
+| `projectId` | Das Projekt des Snapshots. Bei einem kontoweiten Snapshot jedes Projekt desselben Inhabers. Sie müssen auch Zugriff auf das Projekt des Snapshots haben |
+| `size` | Optional: eine andere Größe. Ein Snapshot, der seine Größe nicht ändern kann, behält sie, und die Antwort enthält `sizeNotChanged` |
+| `volumeId` | Optional: ein Volume im selben Projekt und in derselben Region, wenn der Snapshot `sourceVolume: false` hat |
 
-### Ihre Snapshots auflisten
-
-`GET /api/sandbox-snapshots`
-
-Jeder Snapshot, den Sie erstellt haben, über Ihre Workspaces und Projekte hinweg.
-
-```sh
-curl https://lizard.build/api/sandbox-snapshots -H "X-API-Key: $LIZARD_API_KEY"
+```bash
+curl -X POST https://lizard.build/api/sandboxes \
+  -H "Authorization: Bearer $LIZARD_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "snapshotId": "snap-4be1a0c97d23f5e8a1b6c902",
+    "projectId": "proj_123",
+    "size": "large"
+  }'
 ```
 
-<span id="get-a-snapshot" />
+| Status | Code | Grund |
+|---|---|---|
+| 403 | `SNAPSHOT_SCOPE` | Der Snapshot gehört zu einem anderen Projekt |
+| 400 | keiner | `region` ist nicht die Region des Snapshots |
+| 409 | keiner | Der Snapshot ist nicht bereit. `status` zeigt, wie weit er ist |
+| 409 | `SNAPSHOT_RESUMING` | Er kommt nach einer Abrechnungspause zurück. Versuchen Sie es in einer Minute erneut |
+| 409 | `SNAPSHOT_VOLUME_NODE_MISMATCH` | Snapshot und Volume können nicht zusammen verwendet werden |
+| 503 | `SNAPSHOT_VOLUME_NODE_NOT_READY` | Versuchen Sie es nach `retryAfterSeconds` erneut |
 
-### Einen Snapshot abrufen
+### Snapshots eines Projekts auflisten [#list-a-projects-snapshots]
 
-`GET /api/sandbox-snapshots/:id`
-
-```sh
-curl https://lizard.build/api/sandbox-snapshots/snap-4be1a0c97d23f5e8a1b6c902 -H "X-API-Key: $LIZARD_API_KEY"
+```http
+GET /api/projects/:projectId/snapshots
 ```
 
-`404`, wenn er nicht existiert oder Sie ihn nicht verwenden dürfen.
+Liefert ein Array mit Snapshots in der Form oben.
 
-<span id="update-a-snapshot" />
+```bash
+curl https://lizard.build/api/projects/proj_123/snapshots \
+  -H "Authorization: Bearer $LIZARD_API_KEY"
+```
 
-### Einen Snapshot aktualisieren
+### Eigene Snapshots auflisten [#list-your-snapshots]
 
-`PATCH /api/sandbox-snapshots/:id`
+```http
+GET /api/sandbox-snapshots
+```
 
-Erfasst aus einer laufenden Sandbox eine neue Version unter derselben ID oder schaltet kontoweit ein oder aus. Aufrufer, die Sandboxes aus der ID starten, erhalten die neue Version. Die vorherige Version bleibt erhalten.
+Liefert die Snapshots, die Sie erstellt haben, in allen Projekten, die Sie und Ihr Schlüssel erreichen.
 
-| Name | Typ | Erforderlich | Bedeutung |
-|---|---|---|---|
-| `sandboxId` | string | eines davon | Eine laufende Sandbox im Workspace und in der Region des Snapshots, die als neue Version erfasst wird. |
-| `accountWide` | boolean | eines davon | Kontoweit ein- oder ausschalten. |
+```bash
+curl https://lizard.build/api/sandbox-snapshots \
+  -H "Authorization: Bearer $LIZARD_API_KEY"
+```
 
-```sh
+### Snapshot abrufen [#get-a-snapshot]
+
+```http
+GET /api/sandbox-snapshots/:id
+```
+
+Ein 404 bedeutet, dass es ihn nicht gibt oder Sie ihn nicht verwenden dürfen.
+
+```bash
+curl https://lizard.build/api/sandbox-snapshots/snap-4be1a0c97d23f5e8a1b6c902 \
+  -H "Authorization: Bearer $LIZARD_API_KEY"
+```
+
+### Snapshot ändern [#update-a-snapshot]
+
+```http
+PATCH /api/sandbox-snapshots/:id
+```
+
+Speichert eine neue Version unter derselben ID, ändert, wo der Snapshot funktioniert, oder beides.
+
+| Feld | Typ | Wirkung |
+|---|---|---|
+| `sandboxId` | string | Speichert diese laufende Sandbox als neue Version. Sie muss im Workspace und in der Region des Snapshots liegen |
+| `accountWide` | boolean | Schaltet die Nutzung in allen Projekten ein oder aus |
+
+```bash
 curl -X PATCH https://lizard.build/api/sandbox-snapshots/snap-4be1a0c97d23f5e8a1b6c902 \
-  -H "X-API-Key: $LIZARD_API_KEY" -H "Content-Type: application/json" \
+  -H "Authorization: Bearer $LIZARD_API_KEY" \
+  -H "Content-Type: application/json" \
   -d '{"sandboxId": "brave-otter-k3f9"}'
 ```
 
-```json
-{ "id": "snap-4be1a0c97d23f5e8a1b6c902", "name": "node-20 with deps", "status": "ready", "sourceSandboxId": "brave-otter-k3f9", "withMemory": false, "accountWide": false, "scope": "project", "readyCount": 1 }
+### Snapshot löschen [#delete-a-snapshot]
+
+```http
+DELETE /api/sandbox-snapshots/:id
 ```
 
-Fehler: `400` für einen Körper ohne eines der Felder, `404` Sandbox oder Snapshot nicht gefunden, `409`, wenn die Sandbox in einem anderen Workspace oder einer anderen Region ist, nicht läuft oder keine Firecracker-Sandbox ist, `403` `ACCOUNT_SNAPSHOTS_NOT_ALLOWED`, `403` für `poolSize` (warme Kopien verwaltet Lizard).
+Sandboxes, die daraus gestartet sind, funktionieren weiter.
 
-<span id="delete-a-snapshot" />
-
-### Einen Snapshot löschen
-
-`DELETE /api/sandbox-snapshots/:id`
-
-```sh
-curl -X DELETE https://lizard.build/api/sandbox-snapshots/snap-4be1a0c97d23f5e8a1b6c902 -H "X-API-Key: $LIZARD_API_KEY"
+```bash
+curl -X DELETE https://lizard.build/api/sandbox-snapshots/snap-4be1a0c97d23f5e8a1b6c902 \
+  -H "Authorization: Bearer $LIZARD_API_KEY"
 ```
 
-```json
-{ "id": "snap-4be1a0c97d23f5e8a1b6c902", "status": "deleted" }
+## Persistent Volumes [#persistent-volumes]
+
+Ein [Persistent Volume](/sandboxes/volumes) ist eine Festplatte eines Projekts. Es kann immer nur in einer Sandbox eingehängt sein, unter `/workspace`. Sie hängen es mit `volumeId` oder `volumeName` an, wenn Sie [die Sandbox erstellen](#create-a-sandbox).
+
+### Volume erstellen [#create-a-volume]
+
+```http
+POST /api/projects/:projectId/volumes
 ```
 
-<span id="start-a-sandbox-from-a-snapshot" />
-
-### Eine Sandbox aus einem Snapshot starten
-
-`POST /api/sandboxes` mit `snapshotId`
-
-Wiederherstellen ist ein Erstellen: Übergeben Sie `snapshotId`, die `projectId` des Snapshots (oder, bei einem kontoweiten Snapshot, ein beliebiges Projekt desselben Owners) und seine `region`. `size` kann für einen seit dem 2026-11-11 erstellten Snapshot eine andere Größe nennen; ein älterer behält seine eigene Größe, und die Antwort enthält dann `sizeNotChanged`. `volumeId` hängt ein Volume im Projekt und in der Region des Snapshots ein, für einen Snapshot einer Sandbox, die keines hatte.
-
-```sh
-curl -X POST https://lizard.build/api/sandboxes \
-  -H "X-API-Key: $LIZARD_API_KEY" -H "Content-Type: application/json" \
-  -d '{"snapshotId": "snap-4be1a0c97d23f5e8a1b6c902", "projectId": "proj_123", "region": "us-east-1", "size": "large"}'
-```
-
-Fehler wie bei [Eine Sandbox erstellen](#create-a-sandbox), insbesondere `403` `SNAPSHOT_SCOPE`, `409` "Snapshot is not ready" (mit `status`) und `409` `SNAPSHOT_RESUMING`.
-
-<span id="persistent-volumes" />
-
-## Persistent Volumes
-
-Ein Persistent Volume ist eine Festplatte eines Projekts, die unter `/workspace` jeweils einer Sandbox eingehängt wird. Es überdauert die Sandbox. Ein Volume lässt sich nur anhängen, wenn eine Sandbox erstellt wird (`volumeId` oder `volumeName` bei [Eine Sandbox erstellen](#create-a-sandbox)); es an eine bestehende Sandbox anzuhängen, antwortet mit `400` `volume_attach_at_create`.
-
-<span id="create-a-volume" />
-
-### Ein Volume erstellen
-
-`POST /api/projects/:projectId/volumes`
-
-| Name | Typ | Erforderlich | Bedeutung |
+| Feld | Typ | Standard | Wirkung |
 |---|---|---|---|
-| `name` | string | ja | Eindeutig im Projekt: Kleinbuchstaben, Ziffern und `-`. |
-| `sizeGb` | integer | nein | Größe in GB. Standard: der Plattformstandard (`GET /api/projects/:projectId/volume-limits`). |
-| `region` | string | nein | Region des Volumes. Sandboxes, die es verwenden, laufen dort. |
-| `getOrCreate` | boolean | nein | `true`: das bestehende Volume mit diesem Namen zurückgeben (`200`) statt `409`. |
+| `name` | string | erforderlich | Kleinbuchstaben, Ziffern und Bindestriche, bis zu 64, kein Bindestrich am Anfang oder Ende. Im Projekt eindeutig |
+| `sizeGb` | integer | `5` | 1 bis [`maxSizeGb`](#get-volume-limits), meist 50 |
+| `region` | string | `us-east-1` | Sandboxes mit diesem Volume laufen hier |
+| `getOrCreate` | boolean | `false` | Wenn es den Namen schon gibt, kommt dieses Volume mit einem 200 zurück |
 
-```sh
+```bash
 curl -X POST https://lizard.build/api/projects/proj_123/volumes \
-  -H "X-API-Key: $LIZARD_API_KEY" -H "Content-Type: application/json" \
-  -d '{"name": "scratch", "sizeGb": 20, "region": "us-east-1"}'
+  -H "Authorization: Bearer $LIZARD_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{"name": "scratch", "sizeGb": 20}'
 ```
 
 ```json
@@ -1111,111 +982,119 @@ curl -X POST https://lizard.build/api/projects/proj_123/volumes \
   "sizeGb": 20,
   "status": "available",
   "attachedSandboxId": null,
-  "attachedTo": null,
-  "createdAt": "2026-12-25T10:00:00.000Z",
-  "runtime": "firecracker",
-  "lastUsedBytes": null,
-  "lastMeasuredAt": null
+  "createdAt": "2026-12-25T10:00:00.000Z"
 }
 ```
 
-`201` beim Erstellen. Fehler: `409` Name vergeben (ohne `getOrCreate`), `400` `volume_too_large`, `403` `volume_quota_exceeded`, `400` `firecracker_unavailable` für eine Region ohne Volumes.
+| Status | Code | Grund |
+|---|---|---|
+| 400 | `volume_too_large` | `sizeGb` liegt über Ihrem Limit |
+| 403 | `volume_quota_exceeded` | Mit dieser Größe lägen die Persistent Volumes des Workspace zusammen über dem Limit |
+| 409 | keiner | Der Name ist vergeben |
 
-<span id="list-volumes" />
+### Volumes auflisten [#list-volumes]
 
-### Volumes auflisten
-
-`GET /api/projects/:projectId/volumes`
-
-```sh
-curl https://lizard.build/api/projects/proj_123/volumes -H "X-API-Key: $LIZARD_API_KEY"
+```http
+GET /api/projects/:projectId/volumes
 ```
 
-Gibt ein Array von Volumes im obigen Format zurück.
+Liefert ein Array mit Volumes in der Form oben.
 
-<span id="get-a-volume" />
-
-### Ein Volume abrufen
-
-`GET /api/projects/:projectId/volumes/:volumeId`
-
-`volumeId` kann die ID oder der Name des Volumes sein.
-
-```sh
-curl https://lizard.build/api/projects/proj_123/volumes/scratch -H "X-API-Key: $LIZARD_API_KEY"
+```bash
+curl https://lizard.build/api/projects/proj_123/volumes \
+  -H "Authorization: Bearer $LIZARD_API_KEY"
 ```
 
-<span id="resize-a-volume" />
+### Volume abrufen [#get-a-volume]
 
-### Die Größe eines Volumes ändern
+```http
+GET /api/projects/:projectId/volumes/:volumeId
+```
 
-`PATCH /api/projects/:projectId/volumes/:volumeId`
+Hier und im Folgenden ist `:volumeId` die ID oder der Name.
 
-Vergrößert ein Volume an Ort und Stelle; eine Sandbox, die es verwendet, läuft weiter und sieht die neue Größe.
+```bash
+curl https://lizard.build/api/projects/proj_123/volumes/scratch \
+  -H "Authorization: Bearer $LIZARD_API_KEY"
+```
 
-| Name | Typ | Erforderlich | Bedeutung |
+### Volume vergrößern [#resize-a-volume]
+
+```http
+PATCH /api/projects/:projectId/volumes/:volumeId
+```
+
+Ein Volume kann nur wachsen. Eine Sandbox, die es nutzt, läuft weiter. `grownInSandbox: true` in der Antwort bedeutet, dass die Sandbox die neue Größe sieht.
+
+| Feld | Typ | Standard | Wirkung |
 |---|---|---|---|
-| `sizeGb` | integer | ja | Die neue Größe, größer als die aktuelle. |
+| `sizeGb` | integer | erforderlich | Die neue Größe |
 
-```sh
+```bash
 curl -X PATCH https://lizard.build/api/projects/proj_123/volumes/scratch \
-  -H "X-API-Key: $LIZARD_API_KEY" -H "Content-Type: application/json" \
+  -H "Authorization: Bearer $LIZARD_API_KEY" \
+  -H "Content-Type: application/json" \
   -d '{"sizeGb": 50}'
 ```
 
-Gibt das aktualisierte Volume zurück. Fehler: `400` `volume_shrink_unsupported`, `400` `volume_too_large`, `400` `volume_not_resizable` (das Volume einer App). Ältere Volumes können außerdem mit `volume_too_full_to_shrink`, `volume_resize_in_progress`, `volume_not_provisioned`, `volume_capacity_unavailable` oder `volume_resize_timeout` antworten.
+| Code | Grund |
+|---|---|
+| `volume_shrink_unsupported` | Die neue Größe ist kleiner |
+| `volume_too_large` | Sie liegt über Ihrem Limit |
+| `volume_not_resizable` | Das Volume gehört zu einer App |
 
-<span id="delete-a-volume" />
+Ein älteres Volume kann auch mit `volume_too_full_to_shrink`, `volume_resize_in_progress`, `volume_not_provisioned`, `volume_capacity_unavailable` oder `volume_resize_timeout` antworten.
 
-### Ein Volume löschen
+### Volume löschen [#delete-a-volume]
 
-`DELETE /api/projects/:projectId/volumes/:volumeId`
-
-```sh
-curl -X DELETE https://lizard.build/api/projects/proj_123/volumes/scratch -H "X-API-Key: $LIZARD_API_KEY"
+```http
+DELETE /api/projects/:projectId/volumes/:volumeId
 ```
 
-```json
-{ "status": "deleted" }
+> Das löscht die Dateien auf dem Volume. Sie können sie nicht zurückholen.
+
+```bash
+curl -X DELETE https://lizard.build/api/projects/proj_123/volumes/scratch \
+  -H "Authorization: Bearer $LIZARD_API_KEY"
 ```
 
-`409` `volume_attached`, solange eine Sandbox es verwendet: Löschen oder stoppen Sie diese Sandbox zuerst.
+Ein 409 bedeutet, dass eine Sandbox das Volume nutzt. Löschen Sie zuerst diese Sandbox.
 
-<span id="get-volume-limits" />
+### Volume-Limits abrufen [#get-volume-limits]
 
-### Volume-Limits abrufen
-
-`GET /api/projects/:projectId/volume-limits`
-
-Gibt die Standard- und die Maximalgröße zurück, die ein neues Volume in diesem Projekt haben kann, sowie den Speicherpreis.
-
-```sh
-curl https://lizard.build/api/projects/proj_123/volume-limits -H "X-API-Key: $LIZARD_API_KEY"
+```http
+GET /api/projects/:projectId/volume-limits
 ```
 
-<span id="shared-volumes" />
+Liefert die Standardgröße und die maximale Größe für dieses Projekt sowie den Speicherpreis.
 
-## Shared Volumes
+```bash
+curl https://lizard.build/api/projects/proj_123/volume-limits \
+  -H "Authorization: Bearer $LIZARD_API_KEY"
+```
 
-Ein Shared Volume ist eine Festplatte eines Projekts, die mehrere laufende Sandboxes gleichzeitig einhängen, unter einem Pfad Ihrer Wahl. Anders als ein Persistent Volume lässt es sich an eine laufende Sandbox anhängen und von ihr trennen.
+## Shared Volumes [#shared-volumes]
 
-<span id="create-a-shared-volume" />
+Ein [Shared Volume](/sandboxes/shared-volumes) ist eine Festplatte, die mehrere laufende Sandboxes gleichzeitig nutzen.
 
-### Ein Shared Volume erstellen
+### Shared Volume erstellen [#create-a-shared-volume]
 
-`POST /api/shared-volumes`
+```http
+POST /api/shared-volumes
+```
 
-| Name | Typ | Erforderlich | Bedeutung |
+| Feld | Typ | Standard | Wirkung |
 |---|---|---|---|
-| `projectId` | string | ja | Das Projekt. |
-| `name` | string | ja | Eindeutig im Projekt: Kleinbuchstaben, Ziffern und `-`, bis zu 63 Zeichen. |
-| `sizeGb` | integer | ja | 1 bis 100. |
-| `region` | string | nein | Region. Sandboxes in dieser Region können es einhängen. |
+| `projectId` | string | erforderlich | Das Projekt |
+| `name` | string | erforderlich | Kleinbuchstaben, Ziffern und Bindestriche, bis zu 63. Das erste Zeichen ist ein Buchstabe oder eine Ziffer |
+| `sizeGb` | integer | erforderlich | 1 bis 100 |
+| `region` | string | Die Region, die Ihre Anfrage erreicht, oder `us-east-1` | Sandboxes in dieser Region können es nutzen, senden Sie also deren Region |
 
-```sh
+```bash
 curl -X POST https://lizard.build/api/shared-volumes \
-  -H "X-API-Key: $LIZARD_API_KEY" -H "Content-Type: application/json" \
-  -d '{"projectId": "proj_123", "name": "team", "sizeGb": 10, "region": "us-east-1"}'
+  -H "Authorization: Bearer $LIZARD_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{"projectId": "proj_123", "name": "team", "sizeGb": 10}'
 ```
 
 ```json
@@ -1230,295 +1109,279 @@ curl -X POST https://lizard.build/api/shared-volumes \
 }
 ```
 
-`201` beim Erstellen. Fehler: `400` `INVALID_SHARED_VOLUME`, `400` `SHARED_VOLUME_REGION`, `409` `SHARED_VOLUME_EXISTS`, `409` `SHARED_VOLUME_LIMIT`, `409` `PROJECT_DELETED`, `403` `SHARED_VOLUME_SANDBOX_KEY` (der eigene Schlüssel einer Sandbox kann nicht erstellen, löschen, anhängen oder trennen).
+### Shared Volumes auflisten [#list-shared-volumes]
 
-<span id="list-shared-volumes" />
-
-### Shared Volumes auflisten
-
-`GET /api/shared-volumes?projectId=:projectId`
-
-```sh
-curl "https://lizard.build/api/shared-volumes?projectId=proj_123" -H "X-API-Key: $LIZARD_API_KEY"
+```http
+GET /api/shared-volumes?projectId=:projectId
 ```
 
-```json
-{
-  "volumes": [
-    {
-      "id": "svol8f2a1c9e0b7d6a53",
-      "name": "team",
-      "projectId": "proj_123",
-      "region": "us-east-1",
-      "sizeGb": 10,
-      "createdAt": "2026-12-25T10:00:00.000Z",
-      "attachments": [
-        { "id": "satt1d4e7f0a2b5c8e91", "volumeId": "svol8f2a1c9e0b7d6a53", "sandboxId": "brave-otter-k3f9", "path": "/mnt/team", "readOnly": false, "mounted": true, "createdAt": "2026-12-25T10:02:00.000Z" }
-      ]
-    }
-  ]
-}
+Liefert `{"volumes": [...]}`. Jedes Volume listet seine `attachments` auf: welche Sandbox es unter welchem Pfad nutzt.
+
+```bash
+curl "https://lizard.build/api/shared-volumes?projectId=proj_123" \
+  -H "Authorization: Bearer $LIZARD_API_KEY"
 ```
 
-<span id="get-a-shared-volume" />
+### Shared Volume abrufen [#get-a-shared-volume]
 
-### Ein Shared Volume abrufen
-
-`GET /api/shared-volumes/:id`
-
-Fügt den obigen Feldern `allocatedBytes` (belegter Platz auf der Festplatte) und `state` hinzu.
-
-```sh
-curl https://lizard.build/api/shared-volumes/svol8f2a1c9e0b7d6a53 -H "X-API-Key: $LIZARD_API_KEY"
+```http
+GET /api/shared-volumes/:id
 ```
 
-<span id="delete-a-shared-volume" />
+Liefert zusätzlich `state` und `allocatedBytes`, den belegten Platz auf der Festplatte.
 
-### Ein Shared Volume löschen
-
-`DELETE /api/shared-volumes/:id`
-
-```sh
-curl -X DELETE https://lizard.build/api/shared-volumes/svol8f2a1c9e0b7d6a53 -H "X-API-Key: $LIZARD_API_KEY"
+```bash
+curl https://lizard.build/api/shared-volumes/svol8f2a1c9e0b7d6a53 \
+  -H "Authorization: Bearer $LIZARD_API_KEY"
 ```
 
-```json
-{ "deleted": "svol8f2a1c9e0b7d6a53" }
+### Shared Volume löschen [#delete-a-shared-volume]
+
+```http
+DELETE /api/shared-volumes/:id
 ```
 
-`409` `SHARED_VOLUME_IN_USE`, solange es angehängt ist: Trennen Sie es zuerst.
+Trennen Sie es zuerst von jeder Sandbox.
 
-<span id="attach-a-shared-volume" />
+```bash
+curl -X DELETE https://lizard.build/api/shared-volumes/svol8f2a1c9e0b7d6a53 \
+  -H "Authorization: Bearer $LIZARD_API_KEY"
+```
 
-### Ein Shared Volume anhängen
+### Shared Volume anhängen [#attach-a-shared-volume]
 
-`POST /api/sandboxes/:id/shared-volumes`
+```http
+POST /api/sandboxes/:id/shared-volumes
+```
 
-Hängt das Volume in einer laufenden Sandbox ein.
+Die Sandbox muss laufen und im selben Projekt und in derselben Region wie das Volume sein.
 
-| Name | Typ | Erforderlich | Bedeutung |
+| Feld | Typ | Standard | Wirkung |
 |---|---|---|---|
-| `volumeId` | string | ja | Die ID des Shared Volume. |
-| `path` | string | ja | Absoluter Einhängepfad, z. B. `/mnt/team`. Nicht in einem Systemverzeichnis (`/usr`, `/etc`, `/tmp`, ...), nicht `/root` oder `/home` selbst. |
-| `readOnly` | boolean | nein | Schreibgeschützt einhängen. |
+| `volumeId` | string | erforderlich | Das Shared Volume |
+| `path` | string | erforderlich | Wo es eingehängt wird, zum Beispiel `/mnt/team` oder `/home/team`: Buchstaben, Ziffern und `._-/`. Systemverzeichnisse, `/opt`, `/srv`, `/tmp` und versteckte Verzeichnisse werden abgelehnt |
+| `readOnly` | boolean | `false` | Erlaubt nur das Lesen |
 
-```sh
-curl -X POST https://lizard.build/api/sandboxes/brave-otter-k3f9/shared-volumes \
-  -H "X-API-Key: $LIZARD_API_KEY" -H "Content-Type: application/json" \
+```bash
+curl -X POST https://lizard.build/api/sandboxes/$SB/shared-volumes \
+  -H "Authorization: Bearer $LIZARD_API_KEY" \
+  -H "Content-Type: application/json" \
   -d '{"volumeId": "svol8f2a1c9e0b7d6a53", "path": "/mnt/team"}'
 ```
 
-```json
-{ "id": "satt1d4e7f0a2b5c8e91", "volumeId": "svol8f2a1c9e0b7d6a53", "sandboxId": "brave-otter-k3f9", "path": "/mnt/team", "readOnly": false, "mounted": true, "createdAt": "2026-12-25T10:02:00.000Z" }
+Sie bekommen einen 201 mit dem Attachment: `id`, `volumeId`, `sandboxId`, `path`, `readOnly`, `mounted`.
+
+### Shared Volumes einer Sandbox auflisten [#list-a-sandboxs-shared-volumes]
+
+```http
+GET /api/sandboxes/:id/shared-volumes
 ```
 
-`201` bei Erfolg. Fehler: `400` `INVALID_SHARED_VOLUME` (falscher Pfad), `409` `SANDBOX_NOT_RUNNING`, `409` `SHARED_VOLUME_RUNTIME`, `409` `SHARED_VOLUME_ATTACHED`, `409` `SHARED_VOLUME_REGION`, `502` `SHARED_VOLUME_MOUNT_FAILED`.
+Liefert `{"attachments": [...]}`.
 
-<span id="list-a-sandboxs-shared-volumes" />
-
-### Die Shared Volumes einer Sandbox auflisten
-
-`GET /api/sandboxes/:id/shared-volumes`
-
-```sh
-curl https://lizard.build/api/sandboxes/brave-otter-k3f9/shared-volumes -H "X-API-Key: $LIZARD_API_KEY"
+```bash
+curl https://lizard.build/api/sandboxes/$SB/shared-volumes \
+  -H "Authorization: Bearer $LIZARD_API_KEY"
 ```
 
-```json
-{ "attachments": [ { "id": "satt1d4e7f0a2b5c8e91", "volumeId": "svol8f2a1c9e0b7d6a53", "sandboxId": "brave-otter-k3f9", "path": "/mnt/team", "readOnly": false, "mounted": true, "createdAt": "2026-12-25T10:02:00.000Z" } ] }
+### Shared Volume trennen [#detach-a-shared-volume]
+
+```http
+DELETE /api/sandboxes/:id/shared-volumes/:volumeId
 ```
 
-<span id="detach-a-shared-volume" />
+`:volumeId` ist die ID des Volumes oder des Attachments.
 
-### Ein Shared Volume trennen
-
-`DELETE /api/sandboxes/:id/shared-volumes/:volumeId`
-
-```sh
-curl -X DELETE https://lizard.build/api/sandboxes/brave-otter-k3f9/shared-volumes/svol8f2a1c9e0b7d6a53 -H "X-API-Key: $LIZARD_API_KEY"
+```bash
+curl -X DELETE https://lizard.build/api/sandboxes/$SB/shared-volumes/svol8f2a1c9e0b7d6a53 \
+  -H "Authorization: Bearer $LIZARD_API_KEY"
 ```
 
-```json
-{ "detached": "satt1d4e7f0a2b5c8e91", "volumeId": "svol8f2a1c9e0b7d6a53", "unmounted": true }
+Ein 200 bedeutet, dass die Sandbox keinen Zugriff mehr hat. Ein 202 mit `revokePending: true` bedeutet, dass Lizard ihn noch entzieht.
+
+### Fehler bei Shared Volumes [#shared-volume-errors]
+
+| Status | Code | Grund |
+|---|---|---|
+| 400 | `INVALID_SHARED_VOLUME` | Name, Größe oder Pfad ist falsch |
+| 403 | `SHARED_VOLUME_SANDBOX_KEY` | Der eigene Schlüssel einer Sandbox kann nicht erstellen, löschen, anhängen oder trennen |
+| 404 | `SHARED_VOLUME_NOT_FOUND` oder keiner | Dieses Volume gibt es in diesem Projekt nicht, oder es ist nicht an diese Sandbox angehängt |
+| 400, 409 | `SHARED_VOLUME_REGION` | Die Region hat keine Shared Volumes, oder die Sandbox läuft in einer anderen Region |
+| 409 | `SHARED_VOLUME_EXISTS` | Der Name ist vergeben |
+| 409 | `SHARED_VOLUME_LIMIT` | Zu viele Volumes oder GB im Konto oder zu viele Volumes an einer Sandbox. Siehe [die Limits](/sandboxes/shared-volumes#limits-and-price) |
+| 409 | `SHARED_VOLUME_IN_USE` | Eine Sandbox hat es noch |
+| 409 | `SHARED_VOLUME_ATTACHED` | Diese Sandbox hat es schon, oder etwas anderes nutzt den Pfad |
+| 409 | `SANDBOX_NOT_RUNNING` | Setzen Sie zuerst die Sandbox fort |
+| 409 | `SHARED_VOLUME_NODE` | Diese Sandbox erreicht das Volume nicht. Hängen Sie es an eine neue Sandbox an |
+| 409 | `SHARED_VOLUME_RUNTIME` | Diese Sandbox kann keine Shared Volumes nutzen |
+| 409 | `SHARED_VOLUME_BUSY` | Versuchen Sie es erneut |
+| 409 | `PROJECT_DELETED` | Das Projekt liegt im Papierkorb |
+| 502 | `SHARED_VOLUME_MOUNT_FAILED` | Das Einhängen ist fehlgeschlagen. Versuchen Sie es erneut |
+| 503 | `SHARED_VOLUME_UNAVAILABLE` | Die Region kann gerade keine Shared Volumes bereitstellen |
+
+## Zeitpläne [#schedules]
+
+Ein [Zeitplan](/sandboxes/schedules) führt zu festen Zeiten einen Befehl oder Prompt in einer Sandbox aus. Er weckt eine pausierte Sandbox und pausiert sie nach dem Lauf wieder. Schlägt die Pause fehl, steht das im `error` des Laufs, und die Sandbox läuft weiter. Zeitpläne hat noch nicht jedes Konto: Ohne Zugriff bekommen Sie einen 403 mit `SCHEDULES_NOT_ENABLED`.
+
+### Zeitplan erstellen [#create-a-schedule]
+
+```http
+POST /api/sandboxes/:id/schedules
 ```
 
-`200`, wenn der Zugriff der Sandbox entfernt ist; `202` mit `revokePending: true`, wenn er noch entfernt wird.
+Erstellen Sie ihn in den ersten 15 Minuten der Sandbox. Senden Sie `every` oder `cron` und dazu `command` oder `prompt`.
 
-<span id="schedules" />
-
-## Zeitpläne
-
-Ein Zeitplan führt einen Befehl oder einen Agent-Prompt in einer Sandbox nach einem Timer aus. Jeder Lauf weckt die Sandbox, falls sie pausiert ist, läuft und pausiert sie wieder (nur Dateien); eine Sandbox, die bereits lief, läuft weiter. Eine Sandbox nimmt neue Zeitpläne nur in den ersten 15 Minuten nach ihrer Erstellung an; erstellen Sie also die Sandbox und dann ihren Zeitplan. 50 Zeitpläne pro Konto; 5 fehlgeschlagene Läufe in Folge schalten einen Zeitplan ab.
-
-<span id="create-a-schedule" />
-
-### Einen Zeitplan erstellen
-
-`POST /api/sandboxes/:id/schedules`
-
-| Name | Typ | Erforderlich | Bedeutung |
+| Feld | Typ | Standard | Wirkung |
 |---|---|---|---|
-| `every` | string or integer | eines davon | Intervall, z. B. `"90s"`, `"5m"`, `"2h"`, `"1d"` (1 Minute bis 30 Tage). |
-| `cron` | string | eines davon | Cron-Ausdruck, z. B. `"0 9 * * mon-fri"`. |
-| `timezone` | string | nein | Für `cron`, z. B. `Europe/Berlin`. Standard `UTC`. |
-| `command` | string | eines davon | Shell-Befehl, ausgeführt in `/workspace`. |
-| `prompt` | string | eines davon | Prompt für einen Agenten; jeder Lauf ist eine neue Konversation. |
-| `agent` | string | nein | Mit `prompt`: der Agent, z. B. `codex` (Standard) oder `claude`. |
-| `model` | string | nein | Mit `prompt`: Modellname. |
-| `reasoningEffort` | string | nein | `minimal`, `low`, `medium`, `high`, `xhigh`. |
-| `timeoutSeconds` | integer | nein | Höchstdauer eines Laufs: 10 bis 21.600. Standard 600. |
-| `name` | string | nein | Ihr Label, bis zu 100 Zeichen. |
-| `enabled` | boolean | nein | Standard `true`. |
+| `every` | string oder integer | keiner | Wie oft: `"90s"`, `"5m"`, `"2h"`, `"1d"`. 1 Minute bis 30 Tage |
+| `cron` | string | keiner | Eine Cron-Zeile wie `"0 9 * * mon-fri"` |
+| `timezone` | string | `UTC` | Für `cron`, zum Beispiel `Europe/Berlin` |
+| `command` | string | keiner | Ein Shell-Befehl, der in `/workspace` läuft |
+| `prompt` | string | keiner | Ein Prompt für einen Agenten. Jeder Lauf ist eine neue Konversation |
+| `agent` | string | `codex` | Welcher Agent den Prompt bekommt |
+| `model` | string | das des Agenten | Das Modell für den Prompt |
+| `reasoningEffort` | string | der des Agenten | `minimal`, `low`, `medium`, `high` oder `xhigh` |
+| `timeoutSeconds` | integer | `600` | Längster Lauf: 10 bis 21600 |
+| `name` | string | keiner | Bis zu 100 Zeichen |
+| `enabled` | boolean | `true` | `false` erstellt ihn ausgeschaltet |
 
-Geben Sie genau eines von `every`/`cron` und eines von `command`/`prompt` an.
-
-```sh
-curl -X POST https://lizard.build/api/sandboxes/brave-otter-k3f9/schedules \
-  -H "X-API-Key: $LIZARD_API_KEY" -H "Content-Type: application/json" \
+```bash
+curl -X POST https://lizard.build/api/sandboxes/$SB/schedules \
+  -H "Authorization: Bearer $LIZARD_API_KEY" \
+  -H "Content-Type: application/json" \
   -d '{"every": "10m", "command": "./report.sh"}'
 ```
+
+Auf diese Felder der Antwort sollten Sie achten:
 
 ```json
 {
   "id": "sch_9c41e2a7b05d3f86",
   "sandboxId": "brave-otter-k3f9",
-  "name": null,
-  "createdBy": "usr_123",
   "every": "10m",
-  "everySeconds": 600,
-  "cron": null,
-  "timezone": "UTC",
-  "kind": "command",
-  "prompt": null,
   "command": "./report.sh",
-  "agent": null,
-  "model": null,
-  "reasoningEffort": null,
-  "timeoutSeconds": 600,
-  "keepMemory": false,
   "enabled": true,
   "disabledReason": null,
   "nextRunAt": "2026-12-25T10:10:00.000Z",
-  "running": false,
-  "runningRunId": null,
   "lastRunAt": null,
   "lastStatus": null,
-  "consecutiveFailures": 0,
-  "skippedCount": 0,
-  "createdAt": "2026-12-25T10:00:05.000Z",
-  "updatedAt": "2026-12-25T10:00:05.000Z"
+  "consecutiveFailures": 0
 }
 ```
 
-`201` beim Erstellen. Fehler: `400` `INVALID_SCHEDULE`, `409` `SCHEDULE_ONLY_AT_CREATE` (die Sandbox ist älter als 15 Minuten), `400` `AGENT_NOT_IN_SANDBOX` (ein Prompt für eine Sandbox ohne diesen Agenten), `400` `AGENT_NOT_CHOSEN` (die Sandbox wurde mit `agents` erstellt, die ihn nicht enthalten), `403` `ACCOUNT_SCOPE_REQUIRED` (ein Prompt-Zeitplan mit einem eingeschränkten Schlüssel), `429` `SCHEDULE_LIMIT`.
+Fünf fehlgeschlagene Läufe in Folge schalten einen Zeitplan aus.
 
-<span id="check-a-schedule-before-creating-it" />
+| Status | Code | Grund |
+|---|---|---|
+| 400 | `INVALID_SCHEDULE` | Ein Feld ist falsch |
+| 400 | `AGENT_NOT_IN_SANDBOX` | Die Sandbox hat diesen Agenten nicht |
+| 400 | `AGENT_NOT_CHOSEN` | Die Sandbox wurde mit `agents` erstellt, und dieser fehlt darin |
+| 403 | `ACCOUNT_SCOPE_REQUIRED` | Ein Zeitplan mit Prompt braucht einen Schlüssel ohne Scopes |
+| 409 | `SCHEDULE_ONLY_AT_CREATE` | Die Sandbox ist älter als 15 Minuten |
+| 429 | `SCHEDULE_LIMIT` | Sie haben 50 Zeitpläne |
 
-### Einen Zeitplan vor dem Erstellen prüfen
+### Zeitplan vorher prüfen [#check-a-schedule-first]
 
-`POST /api/sandbox-schedules/validate`
+```http
+POST /api/sandbox-schedules/validate
+```
 
-Nimmt denselben Körper wie [Einen Zeitplan erstellen](#create-a-schedule) und prüft ihn ohne Sandbox, sodass Sie einen fehlerhaften Zeitplan ablehnen können, bevor Sie eine kostenpflichtige Sandbox starten.
+Nimmt den Body von [Zeitplan erstellen](#create-a-schedule) und braucht keine Sandbox. Sie bekommen `{"valid": true}` oder einen 400, 403 oder 429 mit dem Grund.
 
-```sh
+```bash
 curl -X POST https://lizard.build/api/sandbox-schedules/validate \
-  -H "X-API-Key: $LIZARD_API_KEY" -H "Content-Type: application/json" \
+  -H "Authorization: Bearer $LIZARD_API_KEY" \
+  -H "Content-Type: application/json" \
   -d '{"cron": "0 9 * * mon-fri", "timezone": "Europe/Berlin", "command": "./report.sh"}'
 ```
 
-```json
-{ "valid": true }
+### Zeitpläne auflisten [#list-schedules]
+
+```http
+GET /api/sandbox-schedules
 ```
 
-<span id="list-schedules" />
+| Query-Parameter | Standard | Wirkung |
+|---|---|---|
+| `sandboxId` | alle | Nur diese Sandbox |
+| `projectId` | alle | Nur dieses Projekt |
 
-### Zeitpläne auflisten
-
-`GET /api/sandbox-schedules`
-
-Jeder Zeitplan, den Sie sehen können.
-
-| Name | Typ | Erforderlich | Bedeutung |
-|---|---|---|---|
-| `sandboxId` | query | nein | Nur die dieser Sandbox. |
-| `projectId` | query | nein | Nur die dieses Projekts. |
-
-```sh
-curl "https://lizard.build/api/sandbox-schedules?sandboxId=brave-otter-k3f9" -H "X-API-Key: $LIZARD_API_KEY"
+```bash
+curl "https://lizard.build/api/sandbox-schedules?sandboxId=$SB" \
+  -H "Authorization: Bearer $LIZARD_API_KEY"
 ```
 
-```json
-{ "schedules": [ { "id": "sch_9c41e2a7b05d3f86", "sandboxId": "brave-otter-k3f9", "every": "10m", "kind": "command", "enabled": true } ] }
+Sie bekommen `{"schedules": [...]}`. `GET /api/sandboxes/:id/schedules` liefert dasselbe für eine Sandbox.
+
+### Zeitplan abrufen [#get-a-schedule]
+
+```http
+GET /api/sandbox-schedules/:sid
 ```
 
-`GET /api/sandboxes/:id/schedules` gibt die Zeitpläne einer Sandbox im selben Format zurück.
+Liefert einen Zeitplan.
 
-<span id="get-a-schedule" />
-
-### Einen Zeitplan abrufen
-
-`GET /api/sandbox-schedules/:sid`
-
-```sh
-curl https://lizard.build/api/sandbox-schedules/sch_9c41e2a7b05d3f86 -H "X-API-Key: $LIZARD_API_KEY"
+```bash
+curl https://lizard.build/api/sandbox-schedules/sch_9c41e2a7b05d3f86 \
+  -H "Authorization: Bearer $LIZARD_API_KEY"
 ```
 
-<span id="update-a-schedule" />
+### Zeitplan ändern [#update-a-schedule]
 
-### Einen Zeitplan aktualisieren
+```http
+PATCH /api/sandbox-schedules/:sid
+```
 
-`PATCH /api/sandbox-schedules/:sid`
+Senden Sie die Felder von [Zeitplan erstellen](#create-a-schedule), die sich ändern. `{"enabled": false}` schaltet ihn aus.
 
-Nimmt jedes Feld von [Einen Zeitplan erstellen](#create-a-schedule). `{"enabled": false}` schaltet ihn ab; `{"enabled": true}` schaltet ihn wieder ein.
-
-```sh
+```bash
 curl -X PATCH https://lizard.build/api/sandbox-schedules/sch_9c41e2a7b05d3f86 \
-  -H "X-API-Key: $LIZARD_API_KEY" -H "Content-Type: application/json" \
+  -H "Authorization: Bearer $LIZARD_API_KEY" \
+  -H "Content-Type: application/json" \
   -d '{"every": "30m"}'
 ```
 
-Gibt den aktualisierten Zeitplan zurück. `403` `SCHEDULE_CREATOR_ONLY`, wenn jemand anderes als sein Ersteller einen Prompt-Zeitplan so ändert, dass er läuft (jeder darf ihn abschalten, umbenennen oder löschen).
+Nur der Ersteller kann ändern, was ein Zeitplan mit Prompt ausführt, oder ihn einschalten. Andere bekommen einen 403 mit `SCHEDULE_CREATOR_ONLY`. Sie können ihn trotzdem ausschalten, umbenennen oder löschen.
 
-<span id="delete-a-schedule" />
+### Zeitplan löschen [#delete-a-schedule]
 
-### Einen Zeitplan löschen
-
-`DELETE /api/sandbox-schedules/:sid`
-
-```sh
-curl -X DELETE https://lizard.build/api/sandbox-schedules/sch_9c41e2a7b05d3f86 -H "X-API-Key: $LIZARD_API_KEY"
+```http
+DELETE /api/sandbox-schedules/:sid
 ```
 
-```json
-{ "id": "sch_9c41e2a7b05d3f86", "deleted": true }
+Die Sandbox bleibt.
+
+```bash
+curl -X DELETE https://lizard.build/api/sandbox-schedules/sch_9c41e2a7b05d3f86 \
+  -H "Authorization: Bearer $LIZARD_API_KEY"
 ```
 
-<span id="run-a-schedule-now" />
+### Zeitplan jetzt ausführen [#run-a-schedule-now]
 
-### Einen Zeitplan jetzt ausführen
-
-`POST /api/sandbox-schedules/:sid/run`
-
-Reiht innerhalb weniger Sekunden einen Lauf ein und schaltet den Zeitplan ein.
-
-```sh
-curl -X POST https://lizard.build/api/sandbox-schedules/sch_9c41e2a7b05d3f86/run -H "X-API-Key: $LIZARD_API_KEY"
+```http
+POST /api/sandbox-schedules/:sid/run
 ```
 
-`202` mit dem Zeitplan und `queued: true`. `409` `SCHEDULE_RUNNING` (mit `runId`), solange noch ein Lauf läuft.
+Stellt einen Lauf in die Warteschlange und schaltet den Zeitplan ein. Sie bekommen einen 202 mit `queued: true` oder, solange ein Lauf aktiv ist, einen 409 mit `SCHEDULE_RUNNING`. Bei einem Zeitplan mit Prompt kann das nur der Ersteller, mit einem Schlüssel ohne Scopes. Andere bekommen einen 403 mit `SCHEDULE_CREATOR_ONLY`.
 
-<span id="list-a-schedules-runs" />
+```bash
+curl -X POST https://lizard.build/api/sandbox-schedules/sch_9c41e2a7b05d3f86/run \
+  -H "Authorization: Bearer $LIZARD_API_KEY"
+```
 
-### Die Läufe eines Zeitplans auflisten
+### Läufe auflisten [#list-runs]
 
-`GET /api/sandbox-schedules/:sid/runs`
+```http
+GET /api/sandbox-schedules/:sid/runs
+```
 
-| Name | Typ | Erforderlich | Bedeutung |
-|---|---|---|---|
-| `limit` | query | nein | 1 bis 200. Standard 20. |
+| Query-Parameter | Standard | Wirkung |
+|---|---|---|
+| `limit` | `20` | 1 bis 200 |
 
-```sh
-curl "https://lizard.build/api/sandbox-schedules/sch_9c41e2a7b05d3f86/runs?limit=5" -H "X-API-Key: $LIZARD_API_KEY"
+```bash
+curl "https://lizard.build/api/sandbox-schedules/sch_9c41e2a7b05d3f86/runs?limit=5" \
+  -H "Authorization: Bearer $LIZARD_API_KEY"
 ```
 
 ```json
@@ -1526,21 +1389,10 @@ curl "https://lizard.build/api/sandbox-schedules/sch_9c41e2a7b05d3f86/runs?limit
   "runs": [
     {
       "id": "run_5a0e3c7f19b2d846",
-      "scheduleId": "sch_9c41e2a7b05d3f86",
-      "sandboxId": "brave-otter-k3f9",
       "status": "succeeded",
-      "woke": true,
-      "slept": true,
-      "command": "./report.sh",
-      "prompt": null,
-      "agent": null,
       "startedAt": "2026-12-25T10:10:00.000Z",
-      "endedAt": "2026-12-25T10:10:04.000Z",
-      "finished": true,
       "durationMs": 4000,
       "exitCode": 0,
-      "promptId": null,
-      "conversationId": null,
       "output": "report written\n",
       "error": null
     }
@@ -1548,439 +1400,483 @@ curl "https://lizard.build/api/sandbox-schedules/sch_9c41e2a7b05d3f86/runs?limit
 }
 ```
 
-`GET /api/sandbox-schedules/runs?projectId=:projectId&limit=` gibt die letzten Läufe aller Zeitpläne eines Projekts im selben Format zurück.
+Ein Lauf mit Prompt hat auch `promptId` und `conversationId`. Die neuesten Läufe eines Projekts liefert `GET /api/sandbox-schedules/runs?projectId=proj_123` mit demselben `limit`. Gelöschte Sandboxes fehlen darin.
 
-<span id="agents-and-prompts" />
+## Agenten [#agents]
 
-## Agenten und Prompts
+Senden Sie Prompts an einen [Coding-Agenten](/sandboxes/guides/background-agent) in einer laufenden Sandbox. Der Agent nutzt die Zugangsdaten, die Sie mit dem Projekt der Sandbox verbunden haben. Um sie zu verbinden oder einen Prompt zu senden, brauchen Sie deshalb einen Schlüssel ohne Scopes. Ein Schlüssel mit Scopes kann Events, Prompts und Konversationen lesen und den Agenten unterbrechen.
 
-Senden Sie einen Prompt an einen Coding Agent (Codex, Claude Code, pi, OpenCode, Prime Agent, Gemini CLI, Grok), der in der Sandbox läuft, mit den Agent-Zugangsdaten, die mit dem Projekt der Sandbox verbunden sind. Diese Endpunkte lehnen eingeschränkte API-Schlüssel und Tokens von OAuth-Apps ab, weil der Lauf die Zugangsdaten des Projekts verwendet.
+### Agenten und Zugangsdaten auflisten [#list-agents-and-credentials]
 
-<span id="list-agents-and-credentials" />
-
-### Agenten und Zugangsdaten auflisten
-
-`GET /api/projects/:projectId/agents`
-
-Zeigt, welche Zugangsdaten im Projekt verbunden sind und welche Agenten startbereit sind.
-
-```sh
-curl https://lizard.build/api/projects/proj_123/agents -H "X-API-Key: $LIZARD_API_KEY"
+```http
+GET /api/projects/:projectId/agents
 ```
 
-```json
-{
-  "credentials": [
-    { "kind": "anthropic_key", "label": "Anthropic API key", "type": "key", "hint": null, "connected": true, "status": "connected", "account": "…a1b2", "plan": null }
-  ],
-  "harnesses": [
-    { "harness": "claude", "label": "Claude Code", "mode": "one", "accepts": ["claude", "anthropic_key", "openrouter_key"], "available": true, "authKind": null, "activeCredentials": ["anthropic_key"], "ready": true, "defaultModel": null, "defaultEffort": null }
-  ]
-}
+Liefert `credentials` (was verbunden ist) und `harnesses` (die Agenten). Ein Agent mit `ready: true` kann einen Prompt annehmen.
+
+```bash
+curl https://lizard.build/api/projects/proj_123/agents \
+  -H "Authorization: Bearer $LIZARD_API_KEY"
 ```
 
-<span id="connect-an-api-key" />
+### API-Schlüssel verbinden [#connect-an-api-key]
 
-### Einen API-Schlüssel verbinden
+```http
+PUT /api/projects/:projectId/agents/credentials/:kind
+```
 
-`PUT /api/projects/:projectId/agents/credentials/:kind`
+`:kind` ist `openai_key`, `anthropic_key`, `openrouter_key`, `llmgateway_key`, `deepseek_key`, `moonshot_key`, `gemini_key`, `xai_key` oder `claude` (das Token eines Claude-Abos). Bei ChatGPT oder Grok melden Sie sich im Dashboard oder mit [`lizard agents`](/cli/sandbox#lizard-agents) an.
 
-Speichert einen API-Schlüssel eines Anbieters für die Agenten des Projekts. `kind` ist eines von `openai_key`, `anthropic_key`, `openrouter_key`, `llmgateway_key`, `deepseek_key`, `moonshot_key`, `gemini_key`, `xai_key` oder `claude` (ein Token eines Claude-Abonnements). Anmeldungen mit Abonnements (ChatGPT, Gemini, Grok) erfolgen im Dashboard.
-
-| Name | Typ | Erforderlich | Bedeutung |
+| Feld | Typ | Standard | Wirkung |
 |---|---|---|---|
-| `apiKey` | string | ja | 8 bis 500 druckbare Zeichen. |
+| `apiKey` | string | erforderlich | Der Schlüssel, 8 bis 500 Zeichen |
 
-```sh
+```bash
 curl -X PUT https://lizard.build/api/projects/proj_123/agents/credentials/anthropic_key \
-  -H "X-API-Key: $LIZARD_API_KEY" -H "Content-Type: application/json" \
+  -H "Authorization: Bearer $LIZARD_API_KEY" \
+  -H "Content-Type: application/json" \
   -d '{"apiKey": "sk-ant-..."}'
 ```
 
-```json
-{ "kind": "anthropic_key", "connected": true, "account": "…a1b2" }
+### Zugangsdaten trennen [#disconnect-a-credential]
+
+```http
+DELETE /api/projects/:projectId/agents/credentials/:kind
 ```
 
-`DELETE /api/projects/:projectId/agents/credentials/:kind` trennt ihn (`{"kind", "disconnected": true}`; `409` `AGENT_SHARED_CREDENTIAL`, wenn ein anderes Mitglied ihn verbunden hat).
+Ein 409 mit `AGENT_SHARED_CREDENTIAL` bedeutet, dass ein anderes Mitglied sie verbunden hat. Nur dieses Mitglied kann sie trennen.
 
-<span id="send-a-prompt" />
+```bash
+curl -X DELETE https://lizard.build/api/projects/proj_123/agents/credentials/anthropic_key \
+  -H "Authorization: Bearer $LIZARD_API_KEY"
+```
 
-### Einen Prompt senden
+### Standardwerte eines Agenten setzen [#set-an-agents-defaults]
 
-`POST /api/sandboxes/:id/prompt`
+```http
+PUT /api/projects/:projectId/agents/harnesses/:harness
+```
 
-Startet einen Agent-Durchgang in der laufenden Sandbox und antwortet sofort; verfolgen Sie ihn mit [Agent-Ereignisse auflisten](#list-agent-events).
+`:harness` ist der Agent: `codex`, `claude`, `pi`, `opencode`, `prime`, `gemini` oder `grok`.
 
-| Name | Typ | Erforderlich | Bedeutung |
+| Feld | Typ | Wirkung |
+|---|---|---|
+| `authKind` | string oder null | Die Zugangsdaten, die zuerst genutzt werden. Sind sie nicht verbunden, nimmt der Agent andere, die er akzeptiert. pi, OpenCode und Prime Agent nutzen alle passenden |
+| `defaultModel` | string oder null | Das Modell, wenn ein Prompt keines nennt |
+| `defaultEffort` | string oder null | Der Denkaufwand, wenn ein Prompt keinen nennt |
+
+```bash
+curl -X PUT https://lizard.build/api/projects/proj_123/agents/harnesses/codex \
+  -H "Authorization: Bearer $LIZARD_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{"authKind": "openai_key", "defaultEffort": "high"}'
+```
+
+### Prompt senden [#send-a-prompt]
+
+```http
+POST /api/sandboxes/:id/prompt
+```
+
+Antwortet sofort. [Lesen Sie die Events](#read-agent-events), um die Arbeit zu verfolgen.
+
+| Feld | Typ | Standard | Wirkung |
 |---|---|---|---|
-| `prompt` | string | ja | Bis zu 100.000 Zeichen. |
-| `provider` | string | nein | Der Agent: `codex` (Standard), `claude`, `pi`, `opencode`, `prime`, `gemini`, `grok`. |
-| `model` | string | nein | Modellname; `provider/model` für pi, OpenCode und Prime Agent. |
-| `reasoningEffort` | string | nein | `minimal`, `low`, `medium`, `high`, `xhigh`. |
-| `conversationId` | string | nein | Diese Konversation fortsetzen (`conv_` + 16 Hex-Zeichen). |
-| `new` | boolean | nein | Eine neue Konversation beginnen. |
-| `cwd` | string | nein | Absolutes Arbeitsverzeichnis für den Agenten. |
+| `prompt` | string | erforderlich | Bis zu 100,000 Zeichen |
+| `provider` | string | `codex` | Der Agent: `codex`, `claude`, `pi`, `opencode`, `prime`, `gemini` oder `grok` |
+| `model` | string | Ihr Standard für diesen Agenten im Projekt | Für pi, OpenCode und Prime Agent in der Form `provider/model` |
+| `reasoningEffort` | string | Ihr Standard für diesen Agenten im Projekt | `minimal`, `low`, `medium`, `high` oder `xhigh` |
+| `conversationId` | string | keine | Setzt diese Konversation fort |
+| `new` | boolean | `false` | Beginnt eine neue Konversation |
+| `cwd` | string | `/workspace` | Wo der Agent arbeitet, ein absoluter Pfad |
 
-```sh
-curl -X POST https://lizard.build/api/sandboxes/brave-otter-k3f9/prompt \
-  -H "X-API-Key: $LIZARD_API_KEY" -H "Content-Type: application/json" \
+```bash
+curl -X POST https://lizard.build/api/sandboxes/$SB/prompt \
+  -H "Authorization: Bearer $LIZARD_API_KEY" \
+  -H "Content-Type: application/json" \
   -d '{"provider": "claude", "prompt": "Add tests for src/parser.ts and run them"}'
 ```
 
 ```json
-{ "promptId": "prompt_7a4b9c40d1a5f386", "conversationId": "conv_3a8d0f61c2e94b75", "status": "running" }
+{
+  "promptId": "prompt_7a4b9c40d1a5f386",
+  "conversationId": "conv_3a8d0f61c2e94b75",
+  "status": "running"
+}
 ```
 
-`202` bei Erfolg; `status` ist `running` oder `queued`, wenn die Konversation noch mit einem früheren Prompt beschäftigt ist. Fehler: `400` unbekannter Agent, `400` `AGENT_NOT_IN_SANDBOX` (die Vorlage der Sandbox hat keinen solchen Agenten; die Antwort enthält `template` und `agent`), `400` `AGENT_NOT_CHOSEN` (die Sandbox wurde mit `agents` erstellt, die ihn nicht enthalten), `403` für einen eingeschränkten Schlüssel oder ein OAuth-Token und ein Zugangsdatenfehler, wenn für den Agenten keine Zugangsdaten verbunden sind.
+Der Status ist `queued`, wenn die Konversation noch an einem früheren Prompt arbeitet.
 
-<span id="list-agent-events" />
+| Status | Code | Grund |
+|---|---|---|
+| 400 | `AGENT_NOT_IN_SANDBOX` | Die Sandbox hat diesen Agenten nicht |
+| 400 | `AGENT_NOT_CHOSEN` | Die Sandbox wurde mit `agents` erstellt, und dieser fehlt darin |
+| 400 | keiner | Unbekannter Agent, oder ein Feld ist falsch |
+| 403 | `ACCOUNT_SCOPE_REQUIRED` | Der Schlüssel hat Scopes |
+| 4xx | beginnt mit `AGENT_` | Für diesen Agenten sind keine funktionierenden Zugangsdaten verbunden |
 
-### Agent-Ereignisse auflisten
+### Events eines Agenten lesen [#read-agent-events]
 
-`GET /api/sandboxes/:id/events`
+```http
+GET /api/sandboxes/:id/events
+```
 
-Gibt die Ereignisse des Agenten (Nachrichten, Tool-Aufrufe, Ergebnisse) nach einer Sequenznummer zurück. Fragen Sie es wiederholt ab: Übergeben Sie den zurückerhaltenen Wert `next` als `after`.
+Liefert Nachrichten, Tool-Aufrufe und Ergebnisse. Um weiterzulesen, senden Sie das erhaltene `next` als `after`.
 
-| Name | Typ | Erforderlich | Bedeutung |
-|---|---|---|---|
-| `after` | query | nein | Sequenznummer, ab der gelesen wird. Standard `0`. |
-| `conversationId` | query | nein | Nur diese Konversation. |
-| `limit` | query | nein | Bis 9999. Standard 200. |
+| Query-Parameter | Standard | Wirkung |
+|---|---|---|
+| `after` | `0` | Liest, was nach dieser Nummer kommt |
+| `conversationId` | alle | Nur diese Konversation |
+| `limit` | `200` | Bis zu 1000 Events pro Antwort |
 
-```sh
-curl "https://lizard.build/api/sandboxes/brave-otter-k3f9/events?after=0&conversationId=conv_3a8d0f61c2e94b75&limit=500" \
-  -H "X-API-Key: $LIZARD_API_KEY"
+```bash
+curl "https://lizard.build/api/sandboxes/$SB/events?after=0&limit=500" \
+  -H "Authorization: Bearer $LIZARD_API_KEY"
 ```
 
 ```json
 {
   "events": [
-    { "seq": 1, "ts": "2026-12-25T10:20:00.000Z", "type": "prompt", "conversationId": "conv_3a8d0f61c2e94b75", "promptId": "prompt_7a4b9c40d1a5f386", "provider": "claude", "text": "Add tests for src/parser.ts and run them" },
-    { "seq": 2, "ts": "2026-12-25T10:20:03.000Z", "type": "tool_call", "conversationId": "conv_3a8d0f61c2e94b75", "promptId": "prompt_7a4b9c40d1a5f386", "tool": "Bash", "input": "npm test" },
-    { "seq": 3, "ts": "2026-12-25T10:20:09.000Z", "type": "tool_result", "conversationId": "conv_3a8d0f61c2e94b75", "promptId": "prompt_7a4b9c40d1a5f386", "output": "4 passing", "status": "completed" },
-    { "seq": 4, "ts": "2026-12-25T10:20:15.000Z", "type": "finished", "conversationId": "conv_3a8d0f61c2e94b75", "promptId": "prompt_7a4b9c40d1a5f386", "text": "Added 4 tests; all pass." }
+    {
+      "seq": 2,
+      "type": "tool_call",
+      "conversationId": "conv_3a8d0f61c2e94b75",
+      "promptId": "prompt_7a4b9c40d1a5f386",
+      "tool": "Bash",
+      "input": "npm test"
+    },
+    {
+      "seq": 4,
+      "type": "finished",
+      "conversationId": "conv_3a8d0f61c2e94b75",
+      "promptId": "prompt_7a4b9c40d1a5f386",
+      "text": "Added 4 tests; all pass."
+    }
   ],
   "next": 4
 }
 ```
 
-`type` ist eines von `prompt`, `queued`, `running`, `response`, `tool_call`, `tool_result`, `finished`, `interrupted`, `failed`. Ein Durchgang endet mit `finished`, `interrupted` oder `failed`.
+Die Typen sind `prompt`, `queued`, `running`, `response`, `tool_call`, `tool_result`, `finished`, `interrupted` und `failed`. Einer der letzten drei beendet einen Prompt.
 
-<span id="get-a-prompts-status" />
+### Status eines Prompts abrufen [#get-a-prompts-status]
 
-### Den Status eines Prompts abrufen
-
-`GET /api/sandboxes/:id/prompts/:promptId`
-
-```sh
-curl https://lizard.build/api/sandboxes/brave-otter-k3f9/prompts/prompt_7a4b9c40d1a5f386 -H "X-API-Key: $LIZARD_API_KEY"
+```http
+GET /api/sandboxes/:id/prompts/:promptId
 ```
 
-```json
-{ "prompt": { "promptId": "prompt_7a4b9c40d1a5f386", "conversationId": "conv_3a8d0f61c2e94b75", "status": "finished", "model": null, "preview": "Add tests for src/parser.ts and run them" } }
+Liefert `prompt` mit seinem `status`: `queued`, `running`, `finished`, `interrupted` oder `failed`.
+
+```bash
+curl https://lizard.build/api/sandboxes/$SB/prompts/prompt_7a4b9c40d1a5f386 \
+  -H "Authorization: Bearer $LIZARD_API_KEY"
 ```
 
-`status` ist `queued`, `running`, `finished`, `interrupted` oder `failed`.
+### Konversationen auflisten [#list-conversations]
 
-<span id="list-conversations" />
-
-### Konversationen auflisten
-
-`GET /api/sandboxes/:id/conversations`
-
-```sh
-curl https://lizard.build/api/sandboxes/brave-otter-k3f9/conversations -H "X-API-Key: $LIZARD_API_KEY"
+```http
+GET /api/sandboxes/:id/conversations
 ```
 
-```json
-{
-  "conversations": [
-    { "id": "conv_3a8d0f61c2e94b75", "provider": "claude", "updatedAt": "2026-12-25T10:21:00.000Z", "preview": "Add tests for src/parser.ts", "prompts": 1, "running": true, "lastModel": null }
-  ]
-}
+Liefert `conversations`, jede mit `id`, `provider`, `updatedAt`, `preview`, `prompts` und `running`.
+
+```bash
+curl https://lizard.build/api/sandboxes/$SB/conversations \
+  -H "Authorization: Bearer $LIZARD_API_KEY"
 ```
 
-<span id="interrupt-an-agent" />
+### Agenten unterbrechen [#interrupt-an-agent]
 
-### Einen Agenten unterbrechen
+```http
+POST /api/sandboxes/:id/interrupt
+```
 
-`POST /api/sandboxes/:id/interrupt`
-
-Stoppt den laufenden Agent-Durchgang.
-
-| Name | Typ | Erforderlich | Bedeutung |
+| Feld | Typ | Standard | Wirkung |
 |---|---|---|---|
-| `conversationId` | string | nein | Nur diese Konversation. Fehlend: jede laufende. |
+| `conversationId` | string | alle | Stoppt nur diese Konversation. Ohne sie oder mit einer ungültigen ID stoppt Lizard alle und verwirft wartende Prompts |
 
-```sh
-curl -X POST https://lizard.build/api/sandboxes/brave-otter-k3f9/interrupt \
-  -H "X-API-Key: $LIZARD_API_KEY" -H "Content-Type: application/json" \
+```bash
+curl -X POST https://lizard.build/api/sandboxes/$SB/interrupt \
+  -H "Authorization: Bearer $LIZARD_API_KEY" \
+  -H "Content-Type: application/json" \
   -d '{"conversationId": "conv_3a8d0f61c2e94b75"}'
 ```
 
-```json
-{ "interrupted": ["conv_3a8d0f61c2e94b75"] }
+Die gestoppten Konversationen stehen in `interrupted`.
+
+## Umgebungen [#environments]
+
+Eine [Umgebung](/sandboxes/environments) ist das, womit neue Sandboxes und Browser eines Projekts starten: Variablen, Anweisungen für Agenten und ein GitHub-Token. Jedes Projekt hat `default`. Die anderen haben eigene Variablen und ein eigenes Token und nutzen die Anweisungsdateien von `default`, bis sie eigene haben. Laufende Sandboxes ändern sich nur durch ein [Token, das Sie ersetzen oder löschen](#set-a-github-token).
+
+### Standardumgebung abrufen [#get-the-default-environment]
+
+```http
+GET /api/projects/:id/sandbox-environment
 ```
 
-<span id="sandbox-environments" />
+Liefert `variables`, ein Array aus `{"key", "value"}`, und `instructions` mit `claudeMd` und `agentsMd`.
 
-## Sandbox-Umgebungen
-
-Womit jede neue Sandbox eines Projekts startet: Variablen, die Anweisungsdateien der Agenten (`CLAUDE.md`, `AGENTS.md`) und GitHub-Zugriff. Eine benannte Umgebung hat eigene Variablen und ein eigenes GitHub-Token und nutzt die Anweisungsdateien der Standardumgebung, bis sie eigene hat. Ein Erstellen wählt eine mit `environment` (siehe [Eine Sandbox erstellen](#create-a-sandbox)). Variablen werden verschlüsselt gespeichert. Spätere Änderungen an Variablen und Anweisungen erreichen bereits bestehende Sandboxes nicht.
-
-<span id="get-the-default-environment" />
-
-### Die Standardumgebung abrufen
-
-`GET /api/projects/:id/sandbox-environment`
-
-```sh
-curl https://lizard.build/api/projects/proj_123/sandbox-environment -H "X-API-Key: $LIZARD_API_KEY"
+```bash
+curl https://lizard.build/api/projects/proj_123/sandbox-environment \
+  -H "Authorization: Bearer $LIZARD_API_KEY"
 ```
 
-```json
-{
-  "variables": [ { "key": "DATABASE_URL", "value": "postgres://..." } ],
-  "instructions": { "claudeMd": "Run tests with npm test.", "agentsMd": null },
-  "github": null
-}
+### Variablen der Standardumgebung setzen [#set-default-variables]
+
+```http
+PUT /api/projects/:id/sandbox-environment/variables
 ```
 
-<span id="set-default-variables" />
+Der Body enthält nur die Änderungen. Ein String mit bis zu 32,768 Zeichen setzt eine Variable, `null` löscht sie, der Rest bleibt. Eine Umgebung fasst bis zu 200 Variablen.
 
-### Standardvariablen setzen
-
-`PUT /api/projects/:id/sandbox-environment/variables`
-
-Der Körper ist ein Objekt mit Änderungen: `{"KEY": "value"}` setzt, `{"KEY": null}` löscht, andere Schlüssel bleiben, wie sie sind.
-
-```sh
+```bash
 curl -X PUT https://lizard.build/api/projects/proj_123/sandbox-environment/variables \
-  -H "X-API-Key: $LIZARD_API_KEY" -H "Content-Type: application/json" \
-  -d '{"DATABASE_URL": "postgres://...", "OLD_TOKEN": null}'
+  -H "Authorization: Bearer $LIZARD_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{"API_URL": "https://api.example.com", "OLD_TOKEN": null}'
 ```
 
-```json
-{ "ok": true }
+### Anweisungen für Agenten setzen [#set-agent-instructions]
+
+```http
+PUT /api/projects/:id/sandbox-environment/instructions
 ```
 
-<span id="set-agent-instructions" />
+| Feld | Typ | Wirkung |
+|---|---|---|
+| `claudeMd` | string oder null | `~/.claude/CLAUDE.md` für Claude Code, bis zu 32 KB. `null` entfernt die Datei |
+| `agentsMd` | string oder null | `AGENTS.md` für Codex, Grok, OpenCode, pi und Prime Agent, bis zu 32 KB. `null` entfernt die Datei |
 
-### Agent-Anweisungen setzen
-
-`PUT /api/projects/:id/sandbox-environment/instructions`
-
-Schreibt die Anweisungsdateien auf Benutzerebene, die neue Sandboxes erhalten (`~/.claude/CLAUDE.md` sowie `AGENTS.md` für Codex, Grok, OpenCode, pi und Prime Agent). Jeweils bis zu 32 KB.
-
-| Name | Typ | Erforderlich | Bedeutung |
-|---|---|---|---|
-| `claudeMd` | string or null | nein | Text von `CLAUDE.md`; `null` oder `""` entfernt sie. |
-| `agentsMd` | string or null | nein | Text von `AGENTS.md`; `null` oder `""` entfernt sie. |
-
-```sh
+```bash
 curl -X PUT https://lizard.build/api/projects/proj_123/sandbox-environment/instructions \
-  -H "X-API-Key: $LIZARD_API_KEY" -H "Content-Type: application/json" \
-  -d '{"claudeMd": "Run tests with npm test before you finish."}'
+  -H "Authorization: Bearer $LIZARD_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{"claudeMd": "Run npm test before you finish."}'
 ```
 
-```json
-{ "ok": true }
+### Umgebungen auflisten [#list-environments]
+
+```http
+GET /api/projects/:id/sandbox-environments
 ```
 
-<span id="list-environments" />
+Liefert `environments`, die Standardumgebung zuerst. Jede hat:
 
-### Umgebungen auflisten
+| Feld | Was es ist |
+|---|---|
+| `id`, `name` | `default` ist die ID der Standardumgebung |
+| `default` | `true` bei der Standardumgebung |
+| `variables`, `variableCount` | Die Namen ihrer Variablen, nicht die Werte, und wie viele es sind |
+| `instructions` | `claudeMd` und `agentsMd`: `true`, wenn sie eine eigene Datei hat |
+| `githubToken` | `null` oder [Inhaber, Ablauf und Repositorys des Tokens](#set-a-github-token), nie das Token selbst. Bei einem Schlüssel mit Scopes ein leeres Objekt |
+| `updatedAt` | Zeitpunkt der letzten Änderung in Millisekunden oder `null` |
 
-`GET /api/projects/:id/sandbox-environments`
-
-```sh
-curl https://lizard.build/api/projects/proj_123/sandbox-environments -H "X-API-Key: $LIZARD_API_KEY"
+```bash
+curl https://lizard.build/api/projects/proj_123/sandbox-environments \
+  -H "Authorization: Bearer $LIZARD_API_KEY"
 ```
 
-```json
-{
-  "environments": [
-    { "id": "default", "name": "Default", "default": true, "variableCount": 1, "variables": ["DATABASE_URL"], "instructions": { "claudeMd": true, "agentsMd": false }, "githubToken": null, "updatedAt": 1798178400000 },
-    { "id": "senv_4c1f9a0e7b2d6538aa", "name": "staging", "default": false, "variableCount": 1, "variables": ["API_URL"], "instructions": { "claudeMd": false, "agentsMd": false }, "githubToken": null, "updatedAt": 1798178500000 }
-  ],
-  "canCreate": true
-}
+### Umgebung erstellen [#create-an-environment]
+
+```http
+POST /api/projects/:id/sandbox-environments
 ```
 
-`variables` enthält die Namen, nie die Werte. `instructions` sagt, welche eigenen Dateien die Umgebung hat. `githubToken` ist `null` oder enthält Inhaber, Ablauf und Repositorys des Tokens, nie das Token.
+Ein Projekt kann neben der Standardumgebung 20 weitere haben.
 
-<span id="create-an-environment" />
-
-### Eine Umgebung erstellen
-
-`POST /api/projects/:id/sandbox-environments`
-
-| Name | Typ | Erforderlich | Bedeutung |
+| Feld | Typ | Standard | Wirkung |
 |---|---|---|---|
-| `name` | string | ja | Bis zu 40 Zeichen; `none` und `default` sind reserviert. |
-| `copyFrom` | string | nein | Mit den Variablen einer anderen Umgebung beginnen (`default`, ein Name oder eine ID). Aus einer benannten kommen auch die Anweisungsdateien mit. Ein GitHub-Token wird nie kopiert. |
+| `name` | string | erforderlich | Buchstaben, Ziffern, Leerzeichen, `.`, `_` und `-`, bis zu 40. Das erste Zeichen ist ein Buchstabe oder eine Ziffer. Nicht `none`, `default` oder ein Name, der mit `senv_` beginnt |
+| `copyFrom` | string | keiner | Kopiert die Variablen von `default` oder einer anderen Umgebung. Bei einer anderen Umgebung kommen auch die Anweisungsdateien mit. Ein GitHub-Token wird nie kopiert |
 
-```sh
+```bash
 curl -X POST https://lizard.build/api/projects/proj_123/sandbox-environments \
-  -H "X-API-Key: $LIZARD_API_KEY" -H "Content-Type: application/json" \
+  -H "Authorization: Bearer $LIZARD_API_KEY" \
+  -H "Content-Type: application/json" \
   -d '{"name": "staging", "copyFrom": "default"}'
 ```
 
-```json
-{ "id": "senv_4c1f9a0e7b2d6538aa", "name": "staging", "default": false, "variables": [ { "key": "DATABASE_URL", "value": "postgres://..." } ] }
+### Umgebung abrufen [#get-an-environment]
+
+```http
+GET /api/projects/:id/sandbox-environments/:envId
 ```
 
-`201` beim Erstellen. 20 Umgebungen pro Projekt.
+`:envId` ist die ID oder der Name. Liefert `variables` mit ihren Werten und `instructions` mit den eigenen Dateien: `null` bedeutet, dass die Umgebung die Datei von `default` nutzt. Für die Standardumgebung verwenden Sie [ihren eigenen Endpunkt](#get-the-default-environment).
 
-<span id="get-an-environment" />
-
-### Eine Umgebung abrufen
-
-`GET /api/projects/:id/sandbox-environments/:envId`
-
-`envId` ist die ID oder der Name der Umgebung.
-
-```sh
-curl https://lizard.build/api/projects/proj_123/sandbox-environments/staging -H "X-API-Key: $LIZARD_API_KEY"
+```bash
+curl https://lizard.build/api/projects/proj_123/sandbox-environments/staging \
+  -H "Authorization: Bearer $LIZARD_API_KEY"
 ```
 
-```json
-{ "id": "senv_4c1f9a0e7b2d6538aa", "name": "staging", "default": false, "instructions": { "claudeMd": null, "agentsMd": null }, "variables": [ { "key": "API_URL", "value": "https://staging.example.com" } ] }
+### Variablen einer Umgebung setzen [#set-an-environments-variables]
+
+```http
+PUT /api/projects/:id/sandbox-environments/:envId/variables
 ```
 
-`instructions` enthält die eigenen Dateien der Umgebung. `null`: Sie nutzt die Datei der Standardumgebung.
+Der Body funktioniert wie bei [Variablen der Standardumgebung setzen](#set-default-variables).
 
-`404` `SANDBOX_ENVIRONMENT_NOT_FOUND`; `400` `SANDBOX_ENVIRONMENT_DEFAULT` für `default` (verwenden Sie die Endpunkte der Standardumgebung).
-
-<span id="set-an-environments-variables" />
-
-### Die Variablen einer Umgebung setzen
-
-`PUT /api/projects/:id/sandbox-environments/:envId/variables`
-
-Gleicher Körper wie bei [Standardvariablen setzen](#set-default-variables).
-
-```sh
+```bash
 curl -X PUT https://lizard.build/api/projects/proj_123/sandbox-environments/staging/variables \
-  -H "X-API-Key: $LIZARD_API_KEY" -H "Content-Type: application/json" \
+  -H "Authorization: Bearer $LIZARD_API_KEY" \
+  -H "Content-Type: application/json" \
   -d '{"API_URL": "https://staging.example.com"}'
 ```
 
-```json
-{ "ok": true }
+### Anweisungen einer Umgebung setzen [#set-an-environments-instructions]
+
+```http
+PUT /api/projects/:id/sandbox-environments/:envId/instructions
 ```
 
-<span id="set-an-environments-instructions" />
+Der Body funktioniert wie bei [Anweisungen für Agenten setzen](#set-agent-instructions). `null` entfernt die Datei, und die Umgebung nutzt wieder die von `default`.
 
-### Die Anweisungen einer Umgebung setzen
-
-`PUT /api/projects/:id/sandbox-environments/:envId/instructions`
-
-Gleicher Körper wie bei [Agent-Anweisungen setzen](#set-agent-instructions). `null` kehrt zur Datei der Standardumgebung zurück.
-
-```sh
-curl -X PUT https://lizard.build/api/projects/proj_123/sandbox-environments/staging/instructions \
-  -H "X-API-Key: $LIZARD_API_KEY" -H "Content-Type: application/json" \
+```bash
+curl -X PUT \
+  https://lizard.build/api/projects/proj_123/sandbox-environments/staging/instructions \
+  -H "Authorization: Bearer $LIZARD_API_KEY" \
+  -H "Content-Type: application/json" \
   -d '{"claudeMd": "The database here is a copy. You may change it."}'
 ```
 
-```json
-{ "ok": true }
+### GitHub-Token setzen [#set-a-github-token]
+
+```http
+PUT /api/projects/:id/sandbox-environments/:envId/github-token
 ```
 
-<span id="set-an-environments-github-token" />
+Speichert ein GitHub Personal Access Token in einer Umgebung, damit [`git` und `gh`](/sandboxes/environments#github) in ihren neuen Sandboxes angemeldet sind. `:envId` kann hier `default` sein. Die drei Token-Endpunkte brauchen einen Schlüssel ohne Scopes.
 
-### Das GitHub-Token einer Umgebung setzen
-
-`PUT /api/projects/:id/sandbox-environments/:envId/github-token`
-
-Speichert ein Personal Access Token von GitHub, sodass `git` und `gh` in neuen Sandboxes mit dieser Umgebung angemeldet sind. `envId` kann hier `default` sein. Erfordert einen API-Key ohne Geltungsbereiche.
-
-| Name | Typ | Erforderlich | Bedeutung |
+| Feld | Typ | Standard | Wirkung |
 |---|---|---|---|
-| `token` | string | nein | Ein Token, das mit `github_pat_` oder `ghp_` beginnt. Beim ersten Mal erforderlich. |
-| `repoIds` | integer[] | nein | GitHub-IDs von bis zu 10 Repositorys, die nach `/workspace/<name>` neuer Sandboxes geklont werden. |
+| `token` | string | das gespeicherte | Ein Fine-grained Token (`github_pat_…`) oder ein klassisches (`ghp_…`). Lizard prüft es bei GitHub |
+| `repoIds` | integer[] | die gespeicherten | GitHub-IDs von bis zu 10 Repositorys, die in neuen Sandboxes nach `/workspace/<name>` geklont werden |
 
-```sh
-curl -X PUT https://lizard.build/api/projects/proj_123/sandbox-environments/staging/github-token \
-  -H "X-API-Key: $LIZARD_API_KEY" -H "Content-Type: application/json" \
+Senden Sie ein Feld oder beide. Sandboxes, die mit einem älteren Token laufen, bekommen das neue innerhalb einer Minute.
+
+```bash
+curl -X PUT \
+  https://lizard.build/api/projects/proj_123/sandbox-environments/staging/github-token \
+  -H "Authorization: Bearer $LIZARD_API_KEY" \
+  -H "Content-Type: application/json" \
   -d '{"token": "github_pat_..."}'
 ```
 
-Die Antwort enthält `login`, `kind`, `expiresAt`, `scopes`, `repos` und `updatedAt`, nie das Token. Laufende Sandboxes mit einem älteren Token erhalten das neue innerhalb einer Minute. Fehler: `400` `GITHUB_TOKEN_KIND`, `400` `GITHUB_TOKEN_INVALID`, `400` `GITHUB_TOKEN_REPOS` (mehr als 10 Repositorys oder eines, das das Token nicht erreicht), `400` `GITHUB_TOKEN_MISSING`, `502` `GITHUB_UNAVAILABLE`.
+Liefert `login` (den Inhaber des Tokens), `kind`, `expiresAt`, `scopes`, `repos` und `updatedAt`. Kein Endpunkt gibt das Token zurück.
 
-`GET …/github-token/repos` listet die Repositorys auf, die das Token erreicht, bis zu 500: `{"repos": [{"id", "fullName", "private"}], "more": false}`. `DELETE …/github-token` nimmt das Token aus der Umgebung und innerhalb einer Minute aus ihren laufenden Sandboxes. Das Token gilt, bis Sie es auf GitHub löschen.
+### Repositorys eines GitHub-Tokens auflisten [#list-the-repositories-of-a-github-token]
 
-<span id="rename-an-environment" />
+```http
+GET /api/projects/:id/sandbox-environments/:envId/github-token/repos
+```
 
-### Eine Umgebung umbenennen
+Liefert `repos`, jedes mit `id`, `fullName` und `private`. `more: true` bedeutet, dass das Token mehr als die 500 in der Liste erreicht.
 
-`PATCH /api/projects/:id/sandbox-environments/:envId`
+```bash
+curl \
+  https://lizard.build/api/projects/proj_123/sandbox-environments/staging/github-token/repos \
+  -H "Authorization: Bearer $LIZARD_API_KEY"
+```
 
-```sh
+### GitHub-Token löschen [#delete-a-github-token]
+
+```http
+DELETE /api/projects/:id/sandbox-environments/:envId/github-token
+```
+
+Laufende Sandboxes verlieren das Token innerhalb einer Minute. Bei GitHub gilt es weiter, bis Sie es dort löschen.
+
+```bash
+curl -X DELETE \
+  https://lizard.build/api/projects/proj_123/sandbox-environments/staging/github-token \
+  -H "Authorization: Bearer $LIZARD_API_KEY"
+```
+
+### Umgebung umbenennen [#rename-an-environment]
+
+```http
+PATCH /api/projects/:id/sandbox-environments/:envId
+```
+
+Senden Sie den neuen `name`.
+
+```bash
 curl -X PATCH https://lizard.build/api/projects/proj_123/sandbox-environments/staging \
-  -H "X-API-Key: $LIZARD_API_KEY" -H "Content-Type: application/json" \
+  -H "Authorization: Bearer $LIZARD_API_KEY" \
+  -H "Content-Type: application/json" \
   -d '{"name": "preview"}'
 ```
 
-<span id="delete-an-environment" />
+### Umgebung löschen [#delete-an-environment]
 
-### Eine Umgebung löschen
-
-`DELETE /api/projects/:id/sandbox-environments/:envId`
-
-Sandboxes, die bereits damit erstellt wurden, behalten ihre Variablen und verlieren ihr GitHub-Token.
-
-```sh
-curl -X DELETE https://lizard.build/api/projects/proj_123/sandbox-environments/preview -H "X-API-Key: $LIZARD_API_KEY"
+```http
+DELETE /api/projects/:id/sandbox-environments/:envId
 ```
 
-```json
-{ "ok": true, "id": "senv_4c1f9a0e7b2d6538aa", "deleted": true }
+Sandboxes, die mit ihr gestartet sind, behalten ihre Variablen und verlieren das GitHub-Token der Umgebung.
+
+```bash
+curl -X DELETE https://lizard.build/api/projects/proj_123/sandbox-environments/preview \
+  -H "Authorization: Bearer $LIZARD_API_KEY"
 ```
 
-<span id="proxy" />
+### Fehler bei Umgebungen [#environment-errors]
 
-## Proxy
+| Status | Code | Grund |
+|---|---|---|
+| 404 | `SANDBOX_ENVIRONMENT_NOT_FOUND` | Keine Umgebung mit dieser ID oder diesem Namen |
+| 400 | `SANDBOX_ENVIRONMENT_DEFAULT` | `default` hat eigene Endpunkte |
+| 400 | `SANDBOX_ENVIRONMENT_NAME` | Der Name ist nicht erlaubt |
+| 400 | `SANDBOX_ENVIRONMENT_LIMIT` | Das Projekt hat schon 20 |
+| 409 | `SANDBOX_ENVIRONMENT_EXISTS` | Der Name ist vergeben |
+| 400 | `GITHUB_TOKEN_KIND` | Kein Personal Access Token. Ein solches beginnt mit `github_pat_` oder `ghp_` |
+| 400 | `GITHUB_TOKEN_INVALID` | GitHub hat das Token abgelehnt. Es ist falsch, abgelaufen oder gelöscht |
+| 400 | `GITHUB_TOKEN_REPOS` | Mehr als 10 Repositorys oder eines, das das Token nicht erreicht |
+| 400, 404 | `GITHUB_TOKEN_MISSING` | Die Umgebung hat noch kein Token |
+| 403 | `ACCOUNT_SCOPE_REQUIRED` | Ein Token-Endpunkt braucht einen Schlüssel ohne Scopes |
+| 502 | `GITHUB_UNAVAILABLE` | GitHub hat nicht geantwortet. Versuchen Sie es erneut |
 
-Jede ausgehende TCP-Verbindung einer Sandbox kann über einen Proxy laufen, den Sie angeben (`http://`, `https://` oder `socks5://`, bei Bedarf mit `user:pass@`). Programme in der Sandbox brauchen keine Einrichtung und können ihn nicht umgehen. Ist der Proxy nicht erreichbar oder lehnt er das Passwort ab, schlägt die Verbindung fehl; sie fällt nie auf eine direkte Verbindung zurück. UDP (DNS, QUIC) läuft nicht über den Proxy. Der Proxy bleibt über Pause und Fortsetzen erhalten und wird in Forks kopiert; die API zeigt ihn ohne sein Passwort. Setzen Sie ihn beim Erstellen mit `proxy` oder ändern Sie ihn bei einer laufenden Sandbox.
+## Proxy [#proxy]
 
-<span id="set-the-proxy" />
+Eine Sandbox kann alle ausgehenden TCP-Verbindungen durch Ihren eigenen Proxy schicken. Programme darin brauchen keine Einrichtung. Ist der Proxy nicht erreichbar, schlagen Verbindungen fehl. DNS und anderer UDP-Traffic nutzen ihn nicht. Das hat noch nicht jedes Konto. Um einen Proxy von Anfang an zu setzen, senden Sie `proxy`, wenn Sie [die Sandbox erstellen](#create-a-sandbox).
 
-### Den Proxy setzen
+### Proxy setzen [#set-the-proxy]
 
-`PUT /api/sandboxes/:id/proxy`
+```http
+PUT /api/sandboxes/:id/proxy
+```
 
-| Name | Typ | Erforderlich | Bedeutung |
+| Feld | Typ | Standard | Wirkung |
 |---|---|---|---|
-| `proxy` | string | ja | Proxy-URL, bis zu 2048 Zeichen. |
+| `proxy` | string | erforderlich | `http://`, `https://` oder `socks5://`, ein öffentlicher Host und ein Port, bei Bedarf mit `user:pass@`. Kein Pfad und keine Query. Bis zu 2048 Zeichen |
 
-```sh
-curl -X PUT https://lizard.build/api/sandboxes/brave-otter-k3f9/proxy \
-  -H "X-API-Key: $LIZARD_API_KEY" -H "Content-Type: application/json" \
+```bash
+curl -X PUT https://lizard.build/api/sandboxes/$SB/proxy \
+  -H "Authorization: Bearer $LIZARD_API_KEY" \
+  -H "Content-Type: application/json" \
   -d '{"proxy": "http://user:secret@proxy.example.com:8080"}'
 ```
 
-```json
-{ "id": "brave-otter-k3f9", "sandboxId": "brave-otter-k3f9", "proxy": "http://user@proxy.example.com:8080" }
+Die Antwort zeigt den Proxy ohne sein Passwort. Offene Verbindungen behalten ihren bisherigen Weg.
+
+| Status | Code | Grund |
+|---|---|---|
+| 400 | `INVALID_PROXY` | Die URL kann nicht verwendet werden |
+| 400 | `PROXY_UNSUPPORTED` | Diese Sandbox oder Region kann keinen Proxy haben |
+| 403 | `PROXY_NOT_AVAILABLE` | Ihr Konto hat das noch nicht |
+| 409 | `SANDBOX_NOT_RUNNING` | Setzen Sie zuerst die Sandbox fort |
+| 409 | `SANDBOX_BUSY` | Die Sandbox pausiert oder ändert sich gerade. Versuchen Sie es erneut |
+
+### Proxy entfernen [#remove-the-proxy]
+
+```http
+DELETE /api/sandboxes/:id/proxy
 ```
 
-Bereits offene Verbindungen behalten ihren Weg. Fehler: `400` `INVALID_PROXY`, `400` `PROXY_UNSUPPORTED` (keine Firecracker-Sandbox, oder die Region bietet es nicht an), `403` `PROXY_NOT_AVAILABLE`, `409` `SANDBOX_NOT_RUNNING`, `409` `SANDBOX_BUSY` (wird pausiert oder gerade geändert; erneut versuchen).
+Die Sandbox verbindet sich wieder direkt.
 
-<span id="remove-the-proxy" />
-
-### Den Proxy entfernen
-
-`DELETE /api/sandboxes/:id/proxy`
-
-Die Sandbox geht wieder direkt nach außen.
-
-```sh
-curl -X DELETE https://lizard.build/api/sandboxes/brave-otter-k3f9/proxy -H "X-API-Key: $LIZARD_API_KEY"
+```bash
+curl -X DELETE https://lizard.build/api/sandboxes/$SB/proxy \
+  -H "Authorization: Bearer $LIZARD_API_KEY"
 ```
-
-```json
-{ "id": "brave-otter-k3f9", "sandboxId": "brave-otter-k3f9", "proxy": null }
-```
-
-Der aktuelle Proxy ist das Feld `proxy` von [Eine Sandbox abrufen](#get-a-sandbox).

@@ -1,85 +1,75 @@
 ---
-description: "Ejecuta consumidores de colas y bucles de sondeo sin puerto HTTP. Qué cambia con containerPort=0, cómo activar el modo worker y cuándo no usarlo."
+title: "Ejecuta un worker en segundo plano o un consumidor de colas"
+description: "Ejecuta un consumidor de colas, un bot o un bucle de polling en Lizard sin puerto público. Activa el modo worker, conecta Redis y comprueba que procesa las tareas."
 ---
 
-<span id="background-workers" />
+# Workers
 
-# Workers en segundo plano
+Un worker es un servicio sin puerto: un consumidor de colas, un bot de chat o un bucle que consulta una API. Pon su puerto en `0`, y Lizard lo ejecuta sin URL pública y sin comprobar ningún puerto.
 
-Un worker en segundo plano en Lizard (lizard.build) es un servicio sin puerto HTTP: un consumidor de colas, un bot que consulta si hay actualizaciones, un reconciler o un bucle de sondeo. Ejecútalo en **modo worker** configurando el puerto del contenedor en `0`, por ejemplo con `lizard up --port 0`. El worker no recibe `PORT`, ni sonda de preparación, ni ruta pública, así que nunca se marca como "unhealthy" por no responder HTTP. Combínalo con [Managed Redis](/addons/redis) para una cola de trabajos. Los bots de chat también son workers; consulta las guías de [bot de Telegram](/guides/telegram-bot) y [bot de Discord](/guides/discord-bot).
-
-<span id="what-worker-mode-changes" />
-
-## Qué cambia el modo worker
-
-Cuando `containerPort=0`, la plataforma:
-
-- **Omite la inyección de `PORT`**: el worker no se enlaza en ningún sitio.
-- **Omite la sonda de preparación TCP**: sin estado "unhealthy" por falsos positivos. El pod antiguo se detiene antes de que arranque el nuevo.
-- **Omite `EXPOSE`** en el Dockerfile sintetizado.
-- **Omite el registro de rutas del balanceador de carga**: no se sirve nada. (Puede que siga apareciendo un dominio `*.onlizard.com` generado en el servicio, pero no responderá.)
-
-<span id="enable-worker-mode" />
-
-## Activar el modo worker
-
-Tres formas equivalentes:
+## 1. Crea el servicio y su base de datos [#1-create-the-service-and-its-database]
 
 ```bash
-# New upload-source worker
-lizard up --port 0
-
-# Flip an existing service
-lizard port 0 --service worker
-
-# Via the config:apply path
-lizard service set worker --set containerPort=0
-```
-
-El modo worker es un cambio tajante: hace falta un redespliegue para que el cambio de puerto surta efecto.
-
-<span id="check-the-current-port" />
-
-## Comprobar el puerto actual
-
-```bash
-lizard port --service worker
-```
-
-Imprime el puerto actual del contenedor, o `worker mode` cuando es `0`.
-
-<span id="when-not-to-use-worker-mode" />
-
-## Cuándo *no* usar el modo worker
-
-No uses el modo worker para un servicio HTTP normal que simplemente tarda en arrancar. El modo worker desactiva por completo la comprobación de accesibilidad, así que **ocultará** errores de "el listener nunca llegó a levantarse". Si tu servicio debe servir tráfico, mantén un puerto real y corrige el arranque.
-
-<span id="run-a-queue-consumer" />
-
-## Ejecutar un consumidor de cola
-
-Usa el [ejemplo redis-worker](https://github.com/lizard-build/docs/tree/23635ba7e162bafce75d3f6206553b3ef2c0c48e/_examples/redis-worker). Mueve un trabajo de una lista pendiente a una lista de procesamiento, guarda su resultado en mayúsculas y confirma el trabajo en una transacción de Redis. Mantén una sola réplica: la recuperación al inicio asume un único consumidor. El ejemplo usa Python 3.13 y redis-py 6.4.0.
-
-Desde el directorio que contiene su Dockerfile:
-
-```bash
-lizard init --name queue-example
+lizard init --name my-project
 lizard add --service worker
 lizard add redis
-lizard secrets set REDIS_URL='${{redis.REDIS_URL}}' --service worker
+lizard secrets set REDIS_URL='${{redis.REDIS_PRIVATE_URL}}' --service worker
+```
+
+Salta las líneas de Redis si el worker no necesita una cola.
+
+## 2. Despliega con el puerto 0 [#2-deploy-with-port-0]
+
+```bash
 lizard up --service worker --port 0
 ```
 
-Inicia sesión con `lizard login` si un comando indica que se requiere autenticación. Usa el nombre real de la base de datos si no es `redis`. Mantén la referencia entre comillas. Configúrala antes de subir la aplicación.
-
-Comprueba el evento final del despliegue y luego comprueba el worker:
+Para un worker desde GitHub, define el puerto antes de la primera compilación:
 
 ```bash
-lizard port --service worker
-lizard logs --service worker --json
+lizard add -r your-org/your-app -n worker --no-deploy
+lizard port 0 --service worker
+lizard redeploy --service worker
 ```
 
-Envía un trabajo desde tu equipo. `lizard run --service redis` ejecuta un comando local con los valores de conexión del addon de Redis, incluido su `REDIS_URL` público:
+## 3. Comprueba que funciona [#3-check-that-it-works]
+
+```bash
+lizard port --service worker    # says "worker mode"
+lizard logs --service worker
+```
+
+Lizard considera activo un worker cuando su proceso está en ejecución. No puede ver si el worker recibe tareas, así que envíale una y busca el resultado.
+
+## Ejecuta una app web y un worker desde un mismo repositorio [#run-a-web-app-and-a-worker-from-one-repository]
+
+Crea dos servicios desde el mismo repositorio. Dale al worker su propio comando de inicio:
+
+```bash
+lizard add -r your-org/your-app -n worker --no-deploy
+lizard service set worker \
+  --set containerPort=0 \
+  --set startCommand="python -m celery -A app worker"
+lizard redeploy --service worker
+```
+
+Con un comando de inicio y sin Dockerfile, Lizard elige la imagen por la [primera palabra del comando](/concepts/build-pipeline#build-start-and-pre-deploy-commands). Por eso este empieza con `python` y no con `celery`. Si el repositorio tiene un Dockerfile, agrega `--set dockerfilePath=Dockerfile`: el comando de inicio reemplaza entonces su `ENTRYPOINT` y su `CMD`.
+
+## ¿En qué se diferencia un worker de una app web? [#how-does-a-worker-differ-from-a-web-app]
+
+| | App web | Worker |
+|---|---|---|
+| Variable `PORT` | Definida | No definida |
+| URL pública | Sí | Puede aparecer un dominio generado, pero nada responde en él |
+| Listo cuando | El puerto acepta una conexión | El proceso está en ejecución |
+| Nuevo despliegue | La versión nueva se inicia antes de que se detenga la anterior, salvo que la app tenga un [volumen](/deploy/volumes) | La versión anterior se detiene primero |
+| [Duerme en inactividad](/deploy/scaling#sleep-when-idle) | Sí | No, nada lo despertaría |
+
+Como el worker anterior se detiene primero, guarda el progreso fuera del proceso y cuenta con un corte breve en cada despliegue. El proceso recibe una señal de parada (`SIGTERM`) y tiene 30 segundos para terminar. En un `Procfile`, escribe `web: exec python worker.py`: sin `exec`, puede que el shell no le pase la señal al proceso. No uses el modo worker para una app web que tarda en iniciarse: Lizard no le enviaría tráfico.
+
+## Ejemplo: una cola de Redis [#example-a-redis-queue]
+
+El [ejemplo redis-worker](https://github.com/lizard-build/docs/tree/23635ba7e162bafce75d3f6206553b3ef2c0c48e/_examples/redis-worker) toma tareas de una lista de Redis y guarda cada resultado. Despliega su carpeta con los pasos 1 y 2, y luego envía una tarea desde tu máquina:
 
 ```bash
 python3 -m venv .venv && . .venv/bin/activate
@@ -88,44 +78,24 @@ lizard run --service redis -- python jobs.py enqueue first-job
 lizard run --service redis -- python jobs.py result first-job
 ```
 
-El proceso imprime `Queue worker ready` y, después de ejecutar el trabajo, `Processed first-job`. Si el seguimiento de logs está vacío, confía en la comprobación del trabajo; los [resultados de pruebas](/guides/validation) registran el límite de logs observado. El comando de resultado espera hasta 30 segundos e imprime `{"id": "first-job", "result": "HELLO"}`. Que el proceso esté en ejecución por sí solo no demuestra que pueda consumir un trabajo.
-
-<span id="verify-a-restart" />
-
-## Verificar un reinicio
-
-Para este servicio de prueba, reinicia el worker y envía otro trabajo:
-
-```bash
-lizard restart --service worker
-lizard run --service redis -- python jobs.py result first-job
-lizard run --service redis -- python jobs.py enqueue after-restart
-lizard run --service redis -- python jobs.py result after-restart
+```output
+{"id": "first-job", "result": "HELLO"}
 ```
 
-Si `after-restart` no tiene resultado después de 30 segundos, espera a que el servicio vuelva a `running` en `lizard ps --json` y ejecuta de nuevo el comando de resultado. Ambos resultados deben ser `HELLO`. El primer resultado vive en Redis, así que reiniciar un worker no lo elimina. Al arrancar, el consumidor único devuelve las entradas de procesamiento sin terminar a la lista pendiente.
+`lizard run --service redis` le da al comando los valores de conexión públicos de la base de datos. Deja este ejemplo en una sola réplica: al iniciarse devuelve a la cola las tareas sin terminar y espera ser el único consumidor. Para pagos o correos, usa una biblioteca de colas con reintentos y haz que cada tarea se pueda ejecutar dos veces sin problemas.
 
-Esta demo solo acepta los trabajos JSON creados por `jobs.py`. No implementa una cola de mensajes fallidos, validación para productores no confiables ni efectos externos exactamente una vez. Usa una biblioteca de colas consolidada y handlers idempotentes para pagos, correo u otros efectos. La durabilidad y las copias de seguridad de Redis son independientes del comportamiento de reinicio del worker; consulta [almacenamiento y recuperación](/platform/storage-and-recovery).
+## Si algo sale mal [#if-something-goes-wrong]
 
-<span id="troubleshooting" />
-
-## Solución de problemas
-
-| Síntoma | Comprobar |
+| Qué ves | Qué hacer |
 |---|---|
-| Falta el servicio | Ejecuta `lizard add --service worker` después de crear el proyecto. |
-| No aparece `Queue worker ready` | Comprueba `REDIS_URL` con alcance de servicio, la disponibilidad del addon y los errores de conexión. No imprimas nunca la cadena de conexión. |
-| El worker espera un puerto HTTP | Configura `containerPort=0`; cambiarlo en un servicio en ejecución requiere un redespliegue. |
-| No hay resultado después de 30 segundos | Lee los logs del worker y verifica el ID del trabajo. Este ejemplo solo acepta trabajos de su propio `jobs.py`. |
-| Efectos duplicados | Un reintento puede ejecutar el trabajo otra vez. Este ejemplo guarda un resultado por ID de trabajo; los efectos externos requieren su propia idempotencia. |
+| El despliegue falla porque nada escucha en el puerto | El servicio todavía tiene un puerto. Ejecuta `lizard port 0 --service worker` y vuelve a desplegar. |
+| El worker se reinicia una y otra vez | El proceso termina o falla. Lee `lizard logs --service worker --restart latest`. Un worker debe seguir en ejecución. |
+| No puede conectarse a Redis | Comprueba la referencia en `REDIS_URL`: `lizard secrets list --show --service worker`. |
+| Cada tarea se ejecuta dos veces | Dos réplicas o dos servicios leen una misma cola sin bloqueo. |
 
-<span id="see-also" />
+## Consulta también [#related]
 
-## Ver también
-
-- [`lizard port`](/cli/port): muestra o cambia el puerto del contenedor de un servicio.
-- [El servicio nunca llega a healthy](/deploy/troubleshooting/service-never-healthy): la configuración incorrecta del modo worker más común.
-- [Managed Addons](/addons): Redis, Postgres y S3 para cargas de trabajo con estado.
-- [Hosting de apps Python](https://lizard.build/es/blog/python-app-hosting#django-postgres-and-celery-need-separate-checks): un worker de Celery es la misma imagen con un comando distinto y sin puerto HTTP.
-
-Consulta los [resultados de pruebas del escenario](/guides/validation) para ver versiones comprobadas, resultados en la nube y limitaciones restantes.
+- [Bot de Telegram](/guides/telegram-bot) y [Bot de Discord](/guides/discord-bot): workers completos.
+- [Managed Redis](/addons/redis): la base de datos de la cola.
+- [Scripts de Python](/framework-guides/python): ejecuta un script sin servidor web.
+- [Logs y métricas](/observability): sigue la actividad del worker.

@@ -1,0 +1,146 @@
+---
+title: "Docusaurus、VitePress、Hugo、HTML の公開"
+description: "静的サイトを nginx と HTTPS で公開。Docusaurus、VitePress、Hugo、HTML の設定、クリーン URL、404 ページを解説。"
+---
+
+# Docusaurus、VitePress、Hugo
+
+静的サイトを公開します。Lizard がサイトをビルドし、できたページを nginx で HTTPS 配信します。Docusaurus と VitePress は `package.json`、Hugo は設定ファイル、素の HTML は `index.html` で見分けます。
+
+## デプロイする [#deploy]
+
+[Lizard CLI](/install) と、Pro または 7 日間のトライアルの Lizard アカウントが必要です。サイトのルートフォルダで次を実行します。
+
+```bash
+lizard up --service web --port 80
+```
+
+Lizard はフォルダをアップロードしてビルドし、サイトのアドレスを表示します。`--port 80` は付けたままにします。ほかのポートだと、nginx がリダイレクト先にそのポートを入れてしまい、リンクが開けません。
+
+`main` へのプッシュのたびにデプロイするには、[GitHub を接続](/deploy/github)してリポジトリを追加します。
+
+```bash
+lizard git connect
+lizard add -r your-org/your-app -n web --no-deploy
+lizard port 80 --service web
+lizard redeploy web
+```
+
+ページは新しいビルドでしか変わりません。サイトが公開アドレスを知る手段は自分の設定だけなので、そこに書いてもう一度デプロイします。canonical リンクとサイトマップがこのアドレスを使います。
+
+## Docusaurus [#docusaurus]
+
+Lizard は `build` スクリプトを実行し、`build` フォルダを配信します。設定に公開アドレスを書きます。
+
+```js filename="docusaurus.config.js"
+module.exports = {
+  title: 'My docs',
+  url: 'https://docs.example.com',
+  baseUrl: '/',
+  trailingSlash: true,
+  presets: [['classic', { docs: {}, blog: false }]],
+};
+```
+
+`package-lock.json` か `yarn.lock` をコミットします。pnpm と Bun については、[パッケージマネージャー](/framework-guides/nodejs#package-managers)を参照してください。[完全なサンプル](https://github.com/lizard-build/docs/tree/main/_examples/docusaurus)が GitHub にあります。
+
+## VitePress [#vitepress]
+
+Lizard は `vitepress build` を含むスクリプトを見つけ、そこからドキュメントのフォルダを読み取ります。`lizard up` は `docs` の中ではなく、`package.json` のある場所で実行します。
+
+```json filename="package.json"
+{
+  "scripts": {
+    "docs:build": "vitepress build docs"
+  },
+  "devDependencies": {
+    "vitepress": "^1.6.4"
+  }
+}
+```
+
+このスクリプトの場合、Lizard は `docs/.vitepress/dist` を配信します。`outDir` はデフォルトのままにします。`cleanUrls: true` も使えます。`/guide` で `guide.html` が開きます。[完全なサンプル](https://github.com/lizard-build/docs/tree/main/_examples/vitepress)が GitHub にあります。
+
+## Hugo [#hugo]
+
+`hugo.toml` などの設定ファイルと `content` フォルダが必要です。Lizard は `hugo --minify` を実行し、`public` を配信します。
+
+```toml filename="hugo.toml"
+baseURL = "https://www.example.com/"
+title = "My site"
+```
+
+- **テーマ:** テーマのファイルもアップロードします。チェックアウトしていない git サブモジュールは、空のフォルダになります。ルートに `go.mod` があれば、Hugo Modules も使えます。
+- **Hugo のバージョン:** Lizard は比較的新しいバージョンを使います。バージョンは選べません。固定するには、[Dockerfile](/deploy/dockerfile) を書きます。
+- **`package.json`:** Tailwind CSS などのために Node.js パッケージも必要なサイトには、Dockerfile も必要です。
+
+[完全なサンプル](https://github.com/lizard-build/docs/tree/main/_examples/hugo)が GitHub にあります。
+
+## 素の HTML [#html]
+
+`index.html` があり `package.json` がないフォルダには、設定は不要です。Lizard は中のファイルをすべて配信するので、非公開のファイルは置かないでください。
+
+## ルーティングと 404 [#routes]
+
+| サイト | `/guide` で開くもの | 存在しないアドレスの結果 |
+|---|---|---|
+| Docusaurus、VitePress、Hugo、静的な Astro と SvelteKit | `guide.html` または `guide/index.html` | ステータス 404 と nginx 標準のページ |
+| 素の HTML | `guide/index.html` | ステータス 200 と `index.html` |
+| Vite を使う React と Vue | `index.html` | ステータス 200 と `index.html` |
+
+自分で作った `404.html` を表示したり、nginx のほかのルールを変えたりするには、サイトのルートに 2 つのファイルを追加します。この Dockerfile は npm でビルドするサイト用で、`package-lock.json` が必要です。
+
+```nginx filename="nginx.conf"
+server {
+  listen 80;
+  root /usr/share/nginx/html;
+  absolute_redirect off;
+  error_page 404 /404.html;
+  location / {
+    try_files $uri $uri.html $uri/ =404;
+  }
+}
+```
+
+```dockerfile filename="Dockerfile"
+FROM node:22-slim AS build
+WORKDIR /app
+COPY package.json package-lock.json ./
+RUN npm ci
+COPY . .
+RUN npm run build
+
+FROM nginx:alpine
+COPY --from=build /app/build /usr/share/nginx/html
+COPY nginx.conf /etc/nginx/conf.d/default.conf
+EXPOSE 80
+```
+
+Yarn 1 の場合は、代わりに `yarn.lock` をコピーし、`yarn install --frozen-lockfile` を実行します。ビルドコマンドとフォルダは、使うツールに合わせて書き換えます。
+
+| ツール | ビルドコマンド | コピーするフォルダ |
+|---|---|---|
+| Docusaurus、`adapter-static` を使う SvelteKit | `npm run build` | `/app/build` |
+| VitePress | `npm run docs:build` | `/app/docs/.vitepress/dist` |
+| Astro | `npm run build` | `/app/dist` |
+| `nuxt generate` を使う Nuxt | `npm run build` | `/app/.output/public` |
+
+`node_modules`、`.git`、出力フォルダを `.dockerignore` に追加します。次のデプロイから、Lizard は標準のビルドの代わりに Dockerfile を使い、ポートを `EXPOSE` から読み取ります。
+
+## うまくいかないとき [#if-something-goes-wrong]
+
+| 表示される内容 | 対処 |
+|---|---|
+| 末尾にスラッシュのないリンクが `:3000` に移動する | `lizard port 80 --service web`、続けて `lizard redeploy web` を実行する |
+| `Welcome to nginx!` | ビルドが別のフォルダに出力した。デフォルトの出力フォルダに戻す |
+| ページにスタイルが当たらない | `baseUrl`、`base`、`baseURL` がサイトのアドレスと一致していない |
+| `Hugo with package.json needs a Dockerfile` | パッケージをインストールしてから `hugo --minify` を実行する Dockerfile を書く |
+| サイトマップのアドレスが間違っている | `url` か `baseURL` を設定し、もう一度デプロイする |
+| Hugo がページのないサイトをビルドする | テーマのフォルダが空。`git submodule update --init` を実行し、もう一度デプロイする |
+
+## 関連ページ [#related]
+
+- [Next.js の静的エクスポート](/framework-guides/nextjs#static-export)
+- [Astro](/framework-guides/astro) と [SvelteKit](/framework-guides/sveltekit)
+- [ドメインとネットワーク](/networking): 独自ドメインを使う
+- [検証済みバージョン](/framework-guides/validation)

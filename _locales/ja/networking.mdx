@@ -1,99 +1,133 @@
 ---
-title: "ネットワーキング: プライベートネットワーク、ドメイン、ポート"
-description: "<name>.lizard.internal でのサービス間プライベートネットワーク、TLS 付きの生成済み onlizard.com ドメイン、カスタムドメイン、DNS チェック、コンテナポート。"
+title: "独自ドメイン、DNS、ポート、プライベートネットワーク"
+description: "Lizard のアプリに独自ドメインを追加する方法。DNS レコード、HTTPS 証明書とリダイレクト、ポート、サービス間のプライベートアドレス。"
 ---
 
-<span id="networking" />
+# ドメインとネットワーク
 
-# ネットワーキング
-
-Lizard (lizard.build) では、同じプロジェクトかつ同じリージョンのサービスは、公開ドメインなしで、任意のポートを使って `<service>.lizard.internal` のプライベートネットワーク経由で互いに接続できます。また、すべての Web サービスはデプロイ時に自動 TLS 付きの生成済み `*.onlizard.com` ドメインを取得します。独自のホスト名を追加することもできます。Managed Postgres と Managed Redis も同じプライベートネットワークに参加します。[プライベートネットワーク](#private-networking)、[カスタムドメイン](#attach-a-custom-domain)、[ポート](#change-the-port-your-service-listens-on) に移動できます。
-
-<span id="generated-domains" />
-
-## 生成されるドメイン
-
-サービスのデフォルトドメインは `<name>-<suffix>.onlizard.com` の形式で自動的に作成されます。古いサービスでは `<words>.<region>.onlizard.com` のままです。表示するには:
+すべての Web アプリには、最初のデプロイで `onlizard.com` の HTTPS アドレスが割り当てられます。独自ドメインも追加できます。同じプロジェクトのサービスは、インターネットを通らずに互いを呼び出せます。
 
 ```bash
-lizard domain                    # show the service's current domain
-lizard domain generate           # claim a *.onlizard.com subdomain if the service has none
+lizard domain --service web
 ```
 
-`lizard domain generate` は、生成済みのドメインがあればそれを返し、サービスにカスタムドメインがある間は失敗します。[Managed Object Storage](/addons/storage) から提供されるファイルは、代わりにゲートウェイホスト `s3-eu-west-1.onlizard.com` または `s3-us-east-1.onlizard.com` を使用します。
+`https://web-k3x9.onlizard.com` のようなアプリのアドレスが表示されます。名前の後の部分はランダムです。
 
-<span id="attach-a-custom-domain" />
+## 独自ドメインを追加する [#add-your-own-domain]
 
-## カスタムドメインを追加する
-
-ホスト名は**位置引数**です。`add` サブコマンドはありません:
+### 1. ドメインを接続する [#1-attach-the-domain]
 
 ```bash
 lizard domain app.example.com --service web
 ```
 
-Lizard は、作成すべき DNS レコード（ホスト名用の `CNAME` と、検証用の `TXT` レコード）を返します。これらを DNS プロバイダーで追加してください。
+CLI は、追加する DNS レコードを表示します。`CNAME` だけが表示された場合、ドメインは確認済みです。そのレコードを追加し、手順 3 は飛ばします。
 
-<span id="verify" />
+### 2. DNS プロバイダーでレコードを追加する [#2-add-the-records-at-your-dns-provider]
 
-## 検証
+| 種類 | 名前 | 値 |
+|---|---|---|
+| `TXT` | `_lizard-verify` | 表示された `lizard-verify=…` |
+| `CNAME` | `app` | `us-east-1` のアプリは `us.cname.onlizard.com`、`eu-west-lim-a` のアプリは `eu.cname.onlizard.com` |
 
-DNS の伝播が完了したら、ドメインを有効化します:
+ほとんどのプロバイダーでは、ここや CLI の出力のように短い名前を入力します。`_lizard-verify.example.com` や `app.example.com` のような完全な名前が必要なプロバイダーもあります。
+
+ダッシュボードでは、サービスの**設定 → ネットワーキング**に同じレコードが表示されます。`CNAME` は完全な名前で表示されます。
+
+![ネットワーキングの設定: app.example.com は確認待ちで、TXT と CNAME のレコードと「確認をチェック」が表示されている](/images/service-domain.webp)
+
+`TXT` レコードは、ドメインの所有者であることを証明します。その下のすべての名前に有効なので、`example.com` に一度追加するだけで済みます。レコードは残しておいてください。なくなると、証明は 30 日後に切れます。
+
+`example.com` のようなサブドメインなしのドメインでは、ほとんどの DNS プロバイダーが `CNAME` を許可していません。`ALIAS`、`ANAME`、「CNAME flattening」のレコードに同じ値を設定します。
+
+### 3. 確認する [#3-verify]
 
 ```bash
 lizard domain verify app.example.com --service web
 ```
 
-これにより `TXT` レコードが確認され、ドメインが有効化されます。TLS は自動的にプロビジョニングされます。
+ドメインが `verified and active` になると、Lizard は Let's Encrypt の証明書を取得し、その後も更新します。証明書が発行されるのは、ドメインが Lizard を指した後です。DNS が反映されるまで数分待ってください。
 
-<span id="remove-a-domain" />
+ダッシュボードでは、**追加**でドメインを接続し、**確認をチェック**で確認します。
 
-## ドメインを削除する
+## ドメインを外す・移す [#remove-or-move-a-domain]
 
 ```bash
-lizard domain delete app.example.com --service web
-lizard domain rm app.example.com --service web --yes   # alias, skip confirmation
+lizard domain rm app.example.com --service web
 ```
 
-<span id="change-the-port-your-service-listens-on" />
+ドメインを自分の別のサービスに移すには、移動先で `--force` を付けて接続します。接続中のドメインは `lizard domain list` で確認できます。`*.example.com` のようなワイルドカードには対応していないので、名前を 1 つずつ追加します。
 
-## サービスが listen するポートを変更する
+## Lizard でドメインを購入する [#buy-a-domain-on-lizard]
 
-ドメインはサービスのコンテナポートにルーティングされます。サービスが別のポートで 待ち受けている場合は、コンテナポートを変更して再デプロイします:
+[lizard.build/domains](https://lizard.build/domains) で検索して購入します。1 年分をカードで支払います。ドメインは自動更新されません。
+
+> 購入後、レジストラからアドレス確認のメールが届きます。15 日以内に確認しないと、ドメインが使えなくなります。
+
+購入したドメインの DNS は Lizard が設定するので、コマンド 1 つでアプリに接続できます。
 
 ```bash
+lizard domain example.com --service web
+```
+
+`example.com` と `www.example.com` の両方が対象です。これらの名前にすでに別のレコードがある場合、CLI は置き換える前に確認を求めます。`lizard domain owned` は所有するドメインを一覧表示し、`lizard domain dns` はそのレコードを表示・編集します。
+
+```bash
+lizard domain dns example.com
+lizard domain dns example.com set @ MX mail.example.net --priority 10
+```
+
+購入したドメインを接続したり DNS を編集したりするには、`lizard login` でログインします。API キーではレコードの読み取りしかできず、それもアカウントへのフルアクセスがあるキーに限ります。レコードの種類については、[`lizard domain`](/cli/domain) を参照してください。
+
+## アプリが使うポート [#which-port-should-my-app-use]
+
+`0.0.0.0` で、`PORT` 変数のポートを待ち受けます。この変数は、Lizard がすべての Web アプリに設定します。ポートを確認・変更するには:
+
+```bash
+lizard port --service web        # container port: 3000
 lizard port 8080 --service web
-lizard redeploy --service web
+lizard redeploy --service web    # the new port applies on the next deploy
 ```
 
-<span id="worker-services" />
+イメージのルールは、[Lizard が使うポート](/deploy/dockerfile#which-port-does-lizard-use)にあります。ポートを `0` にすると、サービスは公開アドレスのない[ワーカー](/deploy/workers)になります。
 
-## Worker サービス
+## リクエストがアプリに届くまで [#how-do-requests-reach-the-app]
 
-[workerモードのサービス](/deploy/workers)（`containerPort=0`）では、生成されたドメインが表示されることがありますが、何も提供されません。リスナーもロードバランサーのルートもないためです。worker にカスタムドメインを追加しないでください。
+- HTTPS は Lizard で終端され、アプリのポートには通常の HTTP で届きます。`http://` へのリクエストは `https://` にリダイレクトされます。
+- 訪問者のアドレスは `X-Forwarded-For` と `X-Real-IP` に、元のホストは `X-Forwarded-Host` に入ります。
+- リクエストに時間の上限はありません。WebSocket とストリーミングのレスポンスは開いたままです。1 時間何も送られない接続は、Lizard が閉じます。
+- 名前にアンダースコアを含むリクエストヘッダーは、Lizard が削除します。
 
-<span id="private-networking" />
+## プライベートネットワーク [#private-network]
 
-## プライベートネットワーク
-
-同じプロジェクト内のサービスは、公開ドメインなしで `<service>.lizard.internal` を使って互いに接続でき、そのサービスが 待ち受けている任意のポートを使えます。ホスト名は `${{api.LIZARD_PRIVATE_DOMAIN}}` として参照します。Managed Postgres と Managed Redis は、同じネットワーク上で `DATABASE_PRIVATE_URL` と `REDIS_PRIVATE_URL` を公開します。[Postgres 接続文字列](/addons/postgres#postgres-connection-string) を参照してください。これらの名前はプロジェクト内でのみ解決され、ほかのプロジェクトのサービスはこれらのアドレスに到達できません。トラフィックは Lizard のネットワーク内にとどまるため、サービス間では通常の `http://` で問題ありません。
-
-プライベートな名前が使えるのは、同じリージョンのサービスとデータベースの間だけです。リージョンをまたぐ場合は、公開 URL を使ってください。Lizard はこの名前を一度だけ決めます。サービス名を小文字にし、それ以外の文字を `-` に置き換え、重複したときは `-2`、`-3` を付けます。名前を変更してもこの名前は変わらないため、名前を直接書かずに `${{api.LIZARD_PRIVATE_DOMAIN}}` を参照してください。
+同じプロジェクトとリージョンにあるサービスとデータベースは、`<name>.lizard.internal` で互いに接続できます。ポートは問いません。プロジェクトの外からは、このアドレスを使えません。
 
 ```bash
-lizard secrets set API_URL='http://${{api.LIZARD_PRIVATE_DOMAIN}}:8080' --service web
+lizard secrets set \
+  API_URL='http://${{api.LIZARD_PRIVATE_DOMAIN}}:8080' \
+  --service web
 ```
 
-<span id="manage-in-the-dashboard" />
+`${{api.LIZARD_PRIVATE_DOMAIN}}` は、サービス `api` のプライベートアドレスです。サービスの名前を変えてもアドレスは変わりませんが、[参照](/variables#references)は新しい名前に直す必要があります。プライベートネットワークはポート 443 を通らないので、ポートを付けます。通信は Lizard のネットワーク内で完結し、証明書がないので、`http://` を使います。
 
-## ダッシュボードで管理する
+[Managed Postgres](/addons/postgres) と [Managed Redis](/addons/redis) のプライベートアドレスは、`DATABASE_PRIVATE_URL` と `REDIS_PRIVATE_URL` に入っています。Managed Object Storage には公開エンドポイントしかありません。2 つのリージョンの間では、公開 URL を使います。
 
-ダッシュボード（`lizard open`）でサービスを開き、**Settings → Networking** に移動します。各ドメインの検証状態と DNS 状態を確認でき、ホスト名の追加や削除も行えます。
+## うまくいかないとき [#if-something-goes-wrong]
 
-<span id="see-also" />
+| 表示される内容 | 対処 |
+|---|---|
+| `Not verified yet.` と `TXT record not found` | DNS プロバイダーで名前と値を確認し、しばらく待つ。名前にドメインを自動で付けるプロバイダーでは、`_lizard-verify` だけを入力する。 |
+| ダッシュボードに **DNS が設定されていません**と表示される | ドメインが Lizard を指していない。`CNAME` か `ALIAS` のレコードを確認し、同じ名前のほかの `A` レコードを削除する。 |
+| ブラウザが証明書の警告を出す | ドメインが Lizard を指していることを確認し、数分待つ。Cloudflare などのプロキシを前に置いている場合は、それまで無効にする。 |
+| `This domain is already in use by your app` | `--force` を付けてもう一度接続し、ドメインを移す。 |
+| `This domain is already in use by another app` | 別のアカウントがこのドメインを使っている。`TXT` レコードで所有者であることを証明すると、移せるようになる。 |
+| `App already has a custom domain` | `lizard domain generate` を実行する前に、独自ドメインを外す。 |
+| `Cannot add .onlizard.com domains as custom domains` | このアドレスは Lizard が作成する: `lizard domain generate`。 |
+| プライベートアドレスが応答しない | 両方のサービスが同じプロジェクトとリージョンにあること、アプリが `0.0.0.0` で待ち受けていること、URL にポートがあることを確認する。 |
 
-## 関連項目
+## 関連ページ [#related]
 
-- [`lizard domain`](/cli/domain)：完全なコマンドリファレンス。
-- [リージョン](/deploy/regions)：レイテンシのためにサービスと addon を同じ場所に配置する方法。
-- [プロトタイプから、人々がお金を払う SaaS へ](https://lizard.build/ja/blog/google-antigravity-how-to-deploy-your-app-to-production#verify-a-real-production-flow)：生成されたアプリにまだ必要な他の要素の中で、カスタムドメインがどこに位置づけられるか。
+- [`lizard domain`](/cli/domain): すべてのコマンドとオプション。
+- [変数](/variables): 参照でサービスをつなぐ。
+- [スケーリングとリージョン](/deploy/scaling#regions): アプリが動く場所。
+- [失敗したデプロイを直す](/deploy/troubleshooting): アプリが応答しないとき。

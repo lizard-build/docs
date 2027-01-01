@@ -1,92 +1,258 @@
 ---
-description: "Будите Sandbox по таймеру, запускайте в ней команду или промпт для coding-агента и возвращайте её в сон. Расписание задаётся при создании Sandbox; вы платите, только пока она не спит."
+title: "Sandbox по расписанию: запуск команды или агента"
+description: "Возобновляйте sandbox Lizard по таймеру, запускайте в нём команду или промпт агента и снова ставьте на паузу. Интервалы, время дня, cron, лимиты, результаты."
 ---
-
-<span id="schedules" />
 
 # Расписания
 
-Расписание будит Sandbox на паузе по таймеру, запускает в ней команду оболочки или промпт для coding-агента и возвращает её в сон. Вы платите, только пока Sandbox не спит. Файлы в `/workspace` сохраняются между запусками.
+Расписание по таймеру возобновляет sandbox, который стоит на паузе, выполняет команду или промпт для агента для кода и снова ставит sandbox на паузу. За время работы вы платите, только пока sandbox запущен, а его файлы сохраняются от запуска к запуску.
 
-Расписания доступны пока не на всех аккаунтах: без доступа API отвечает 403 `SCHEDULES_NOT_ENABLED`.
+Расписания пока есть не во всех аккаунтах. Если их нет, API отвечает 403 с `SCHEDULES_NOT_ENABLED`.
 
-<span id="set-a-schedule-when-you-create-the-sandbox" />
+## 1. Создайте sandbox с расписанием [#1-create-a-sandbox-with-a-schedule]
 
-## Задайте расписание при создании Sandbox
-
-Расписание задаётся при создании Sandbox. В панели управления откройте **Schedule** в форме Create sandbox. В CLI добавьте расписание к `create`:
-
-```bash
-# every 10 minutes, a command
-lizard sandbox create --every 10m --command "python3 /workspace/job.py"
-
-# every weekday at 09:00 Berlin time
-lizard sandbox create --daily-at 09:00 --weekdays --tz Europe/Berlin --command "./report.sh"
-
-# a coding agent, every 5 minutes (needs an agent template)
-lizard sandbox create -t claude --every 5m \
-  --prompt "Continue the research in /workspace/research; append findings to notes.md"
-```
-
-Не указывайте `--timeout`. В Lizard CLI 4.0.154 и новее (сначала выполните `lizard upgrade`) новая Sandbox с расписанием через пять минут после запуска ставится на паузу с сохранением файлов, а потом просыпается только для своих запусков. С `--timeout 0` она работает и оплачивается всё время: запуск возвращает в сон только ту Sandbox, которую сам разбудил. В панели управления задайте **Pause when idle**. Во время пробного периода Sandbox удаляется через 1 час после запуска, и её расписание вместе с ней.
-
-Sandbox принимает новое расписание только в первые 15 минут. После этого API отвечает 409 `SCHEDULE_ONLY_AT_CREATE`; создайте новую Sandbox с нужным расписанием. Расписания, которые у Sandbox уже есть, по-прежнему можно менять, запускать, выключать и удалять.
-
-Через SDK или API создайте Sandbox и сразу после этого задайте ей расписание:
+Этот sandbox запускает скрипт каждые десять минут:
 
 ```ts
-const sandbox = await Sandbox.create('claude', { projectId, timeoutMs: 300_000, onTimeout: 'pause' });
-await sandbox.schedule({ every: '5m', prompt: 'Continue the research in /workspace/research' });
+import { Sandbox } from '@lizard-build/sdk';
+
+const sandbox = await Sandbox.create('base', {
+  project: 'my-project',
+  timeoutMs: 300_000,
+  onTimeout: 'pause',
+});
+await sandbox.schedule({
+  every: '10m',
+  command: 'python3 /workspace/job.py',
+});
 ```
 
-<span id="when-it-runs" />
+```python
+from lizard import Sandbox
 
-## Когда оно запускается
-
-| Вариант | CLI | Поле API |
-|---|---|---|
-| Фиксированный интервал, от 1 минуты до 30 дней | `--every 5m` | `every: "5m"` |
-| Раз в день | `--daily-at 09:00` (добавьте `--weekdays` для дней с понедельника по пятницу) | `cron: "0 9 * * *"` или `"0 9 * * 1-5"` |
-| Выражение cron из пяти полей | `--cron "0 */6 * * *"` | `cron` |
-
-`--tz` (API: `timezone`) задаёт часовой пояс для времени дня или выражения cron; по умолчанию UTC.
-
-<span id="what-it-runs" />
-
-## Что оно запускает
-
-- **Команда** (`--command`): выполняется в `/workspace` от имени root, на любом шаблоне. Код выхода 0 означает успех. Процессы, которые она оставляет в фоне, завершаются, когда Sandbox засыпает.
-- **Промпт для агента** (`--prompt`, `--prompt-file`): каждый запуск — это новая беседа с coding-агентом, на агентах, подключённых в проекте. Храните состояние в файлах: скажите агенту читать и обновлять файл с заметками. Sandbox должна быть создана из шаблона агента (`claude` или `codex`); на другом шаблоне API отвечает 400 `AGENT_NOT_IN_SANDBOX`. `--agent`, `-m` и `--effort` выбирают агента, модель и усилие рассуждения.
-
-<span id="how-a-run-goes" />
-
-## Как проходит запуск
-
-1. Sandbox на паузе пробуждается. Sandbox, которая уже работает, используется как есть и после запуска остаётся работать.
-2. Выполняется команда или промпт. Запуск останавливается через 10 минут, если вы не задали другой предел (`--run-timeout` при создании, не больше 6 часов).
-3. Sandbox, которую разбудил запуск, снова засыпает. Сон сохраняет только файлы: процессы завершаются, и следующий запуск загружает Sandbox заново.
-
-Если запуск ещё идёт, когда наступает время следующего, следующий пропускается. Пять неудачных запусков подряд выключают расписание; расписание показывает причину.
-
-<span id="see-and-manage-schedules" />
-
-## Просмотр расписаний и управление ими
-
-Вкладка **Schedules** в панели управления показывает последние запуски проекта: когда начался каждый, в какой Sandbox, что запускалось, чем закончилось и сколько времени работала Sandbox.
+sandbox = Sandbox.create(
+    "base",
+    project="my-project",
+    timeout_ms=300_000,
+    on_timeout="pause",
+)
+sandbox.schedule(every="10m", command="python3 /workspace/job.py")
+```
 
 ```bash
-lizard sandbox schedules [<sandbox-id>]      # schedules, with next and last run
-lizard sandbox schedule-show <sch_id>        # one schedule, with its full prompt or command
-lizard sandbox schedule-runs                 # the project's latest runs, across its schedules
-lizard sandbox schedule-runs <sch_id> -o     # one schedule's runs; -o prints the latest output
-lizard sandbox schedule-run <sch_id> --wait  # run now and print the result
-lizard sandbox schedule-set <sch_id> --off   # or --on, --every 15m, ...
-lizard sandbox unschedule <sch_id>
+lizard sandbox create -p my-project \
+  --every 10m --command "python3 /workspace/job.py"
+SB=brave-otter-k3f9   # the ID it prints
 ```
 
-<span id="limits" />
+```bash tab=rest
+curl -X POST https://lizard.build/api/sandboxes \
+  -H "Authorization: Bearer $LIZARD_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{"template": "base", "projectId": "proj_123",
+       "timeoutMs": 300000, "onTimeout": "pause"}'
+SB=brave-otter-k3f9   # sandboxId in the answer
+curl -X POST https://lizard.build/api/sandboxes/$SB/schedules \
+  -H "Authorization: Bearer $LIZARD_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{"every": "10m", "command": "python3 /workspace/job.py"}'
+```
 
-## Лимиты
+- **Он сам встаёт на паузу.** Sandbox встаёт на паузу через пять минут после старта, а затем возобновляется только для своих запусков. CLI делает так, если не указать `--timeout`. В SDK и API задайте `onTimeout` равным `pause`, как выше.
+- **Не отключайте срок жизни.** С `--timeout 0` sandbox работает и стоит денег всё время.
+- **В пробном периоде не указывайте `onTimeout`** и задайте `timeoutMs` равным `3600000` (Python: `timeout_ms`). CLI делает это за вас. Sandbox в пробном периоде удаляется через 1 час вместе с расписанием.
+- **Добавьте расписание в первые 15 минут.** Более старый sandbox не принимает новые расписания, но те, что у него есть, можно менять.
 
-- Не больше 50 расписаний на аккаунт (429 `SCHEDULE_LIMIT`). Хранятся последние 200 запусков каждого расписания.
-- Расписание с промптом работает с учётными данными агентов своего создателя: ему нужен API-ключ без ограничений области (403 `ACCOUNT_SCOPE_REQUIRED`), и только создатель может изменить его или запустить сейчас (403 `SCHEDULE_CREATOR_ONLY`). Выключить, переименовать или удалить его может любой участник проекта. Расписания с командой работают с ограниченными ключами.
+В дашборде откройте **Запланировать** в форме **Создать sandbox**.
+
+## 2. Положите файлы в sandbox [#2-put-your-files-in-the-sandbox]
+
+Первые пять минут sandbox работает, поэтому загрузите скрипт в это время:
+
+```ts
+await sandbox.fs.write('/workspace/job.py', 'print("done")\n');
+```
+
+```python
+sandbox.fs.write("/workspace/job.py", 'print("done")\n')
+```
+
+```bash
+echo 'print("done")' > job.py
+lizard sandbox files put $SB ./job.py /workspace/job.py
+```
+
+```bash tab=rest
+curl -X POST https://lizard.build/api/sandboxes/$SB/files \
+  -H "Authorization: Bearer $LIZARD_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{"path": "/workspace/job.py", "content": "print(\"done\")\n"}'
+```
+
+## 3. Проверьте прямо сейчас [#3-try-it-now]
+
+Запустите расписание один раз, не дожидаясь его времени:
+
+```ts
+const [schedule] = await sandbox.schedules();
+await Sandbox.runSchedule(schedule.id);
+```
+
+```python
+schedule = sandbox.schedules()[0]
+Sandbox.run_schedule(schedule["id"])
+```
+
+```bash
+lizard sandbox schedules $SB
+SCH=sch_...   # the ID it prints
+lizard sandbox schedule-run $SCH --wait
+```
+
+```bash tab=rest
+curl https://lizard.build/api/sandboxes/$SB/schedules \
+  -H "Authorization: Bearer $LIZARD_API_KEY"
+curl -X POST https://lizard.build/api/sandbox-schedules/$SCH/run \
+  -H "Authorization: Bearer $LIZARD_API_KEY"
+```
+
+С `--wait` CLI печатает результат запуска. Остальные вызовы завершаются сразу: результат смотрите в [списке запусков](#results).
+
+## Запускайте агента для кода по таймеру [#run-a-coding-agent-on-a-timer]
+
+Укажите промпт вместо команды. Сначала [подключите агента](/cli/sandbox#lizard-agents) к проекту, чтобы вход в него был выполнен. Sandbox нужно создать из шаблона с этим агентом, например `claude` или `codex`.
+
+```ts
+const sandbox = await Sandbox.create('claude', {
+  project: 'my-project',
+  timeoutMs: 300_000,
+  onTimeout: 'pause',
+});
+await sandbox.schedule({
+  cron: '0 9 * * 1-5',
+  timezone: 'Europe/Berlin',
+  agent: 'claude',
+  prompt: 'Read notes.md, check for new issues, add what you find.',
+});
+```
+
+```python
+sandbox = Sandbox.create(
+    "claude",
+    project="my-project",
+    timeout_ms=300_000,
+    on_timeout="pause",
+)
+sandbox.schedule(
+    cron="0 9 * * 1-5",
+    timezone="Europe/Berlin",
+    agent="claude",
+    prompt="Read notes.md, check for new issues, add what you find.",
+)
+```
+
+```bash
+lizard sandbox create -t claude -p my-project \
+  --daily-at 09:00 --weekdays --tz Europe/Berlin \
+  --agent claude \
+  --prompt "Read notes.md, check for new issues, add what you find."
+```
+
+```bash tab=rest
+curl -X POST https://lizard.build/api/sandboxes \
+  -H "Authorization: Bearer $LIZARD_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{"template": "claude", "projectId": "proj_123",
+       "timeoutMs": 300000, "onTimeout": "pause"}'
+SB=brave-otter-k3f9   # sandboxId in the answer
+curl -X POST https://lizard.build/api/sandboxes/$SB/schedules \
+  -H "Authorization: Bearer $LIZARD_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{"cron": "0 9 * * 1-5", "timezone": "Europe/Berlin",
+       "agent": "claude",
+       "prompt": "Read notes.md, check for new issues, add what you find."}'
+```
+
+Каждый запуск — это новый диалог. Всё, что агент должен помнить, хранится в файле, поэтому укажите ему, какой файл читать и обновлять. `--agent`, `-m` и `--effort` задают агента, модель и то, как долго она думает.
+
+Для промпта нужен `lizard login` или API-ключ, не ограниченный областями доступа, и только тот, кто создал промпт, может менять его или запускать вручную.
+
+## Когда запускается расписание? [#when-does-it-run]
+
+| Что вам нужно | CLI | SDK и API |
+|---|---|---|
+| Фиксированный интервал, от 1 минуты до 30 дней | `--every 5m` | `every: "5m"` |
+| Каждый день в заданное время | `--daily-at 09:00` | `cron: "0 9 * * *"` |
+| С понедельника по пятницу | `--daily-at 09:00 --weekdays` | `cron: "0 9 * * 1-5"` |
+| Любая строка cron из пяти полей | `--cron "0 */6 * * *"` | `cron: "0 */6 * * *"` |
+
+Время указывается в UTC, если вы не зададите `--tz` или `timezone`.
+
+## Что происходит во время запуска? [#what-happens-in-a-run]
+
+1. Sandbox на паузе возобновляется. Если он уже работает, расписание использует его как есть и оставляет работать.
+2. Команда выполняется в `/workspace` от `root`. Код выхода 0 означает успех.
+3. Через 10 минут запуск останавливается. Другой лимит, до 6 часов, задайте через `--run-timeout` при создании sandbox (SDK и API: `timeoutSeconds`, Python: `timeout_seconds`).
+4. Sandbox, который возобновил этот запуск, снова встаёт на паузу. Файлы остаются, а все программы завершаются.
+
+Если пришло время запуска, а предыдущий ещё идёт, новый пропускается. После пяти неудачных запусков подряд расписание выключается само и показывает причину.
+
+## Посмотрите результаты и измените расписание [#results]
+
+```ts
+const runs = await Sandbox.scheduleRuns(schedule.id);
+await Sandbox.updateSchedule(schedule.id, { every: '1h' });
+await Sandbox.updateSchedule(schedule.id, { enabled: false });
+await Sandbox.deleteSchedule(schedule.id);
+```
+
+```python
+runs = Sandbox.schedule_runs(schedule["id"])
+Sandbox.update_schedule(schedule["id"], every="1h")
+Sandbox.update_schedule(schedule["id"], enabled=False)
+Sandbox.delete_schedule(schedule["id"])
+```
+
+```bash
+lizard sandbox schedule-runs $SCH -o        # runs and the last output
+lizard sandbox schedule-set $SCH --every 1h
+lizard sandbox schedule-set $SCH --off      # --on turns it on again
+lizard sandbox unschedule $SCH
+```
+
+```bash tab=rest
+curl https://lizard.build/api/sandbox-schedules/$SCH/runs \
+  -H "Authorization: Bearer $LIZARD_API_KEY"
+curl -X PATCH https://lizard.build/api/sandbox-schedules/$SCH \
+  -H "Authorization: Bearer $LIZARD_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{"enabled": false}'
+curl -X DELETE https://lizard.build/api/sandbox-schedules/$SCH \
+  -H "Authorization: Bearer $LIZARD_API_KEY"
+```
+
+Вкладка **Расписания** в дашборде показывает последние запуски проекта:
+
+![Вкладка «Расписания»: последние восемь запусков с указанием sandbox, команды или промпта, статуса и времени работы; один завершился ошибкой, один превысил таймаут](/images/sandbox-schedules.webp)
+
+Lizard хранит последние 200 запусков каждого расписания. В аккаунте может быть 50 расписаний.
+
+## Если что-то пошло не так [#if-something-goes-wrong]
+
+| Что вы видите | Что сделать |
+|---|---|
+| 409 `SCHEDULE_ONLY_AT_CREATE` | Sandbox старше 15 минут. Создайте новый вместе с расписанием. |
+| 400 `AGENT_NOT_IN_SANDBOX` | В sandbox нет этого агента. Используйте шаблон `claude` или `codex`. |
+| 403 `ACCOUNT_SCOPE_REQUIRED` | Для промпта нужен API-ключ, не ограниченный областями доступа. Команда работает с любым ключом. |
+| 403 `SCHEDULE_CREATOR_ONLY` | Обратитесь к тому, кто создал расписание. Выключить или удалить его можете и вы. |
+| 409 `SCHEDULE_RUNNING` | Запуск ещё идёт. Дождитесь его завершения. |
+| 429 `SCHEDULE_LIMIT` | У вас 50 расписаний. Удалите одно. |
+| Расписание выключено | Пять запусков подряд завершились ошибкой, или задача вообще не может работать. Прочитайте `disabledReason` и последний вывод, исправьте задачу и включите расписание. |
+| 403 `TRIAL_ON_TIMEOUT_PAUSE` | В пробном периоде sandbox не может встать на паузу в конце срока жизни. Не указывайте `onTimeout` и задайте `timeoutMs` равным `3600000`. |
+
+## Смотрите также [#related]
+
+- [Пауза, снимок, форк](/sandboxes/pause-snapshot-fork): что сохраняет пауза.
+- [`lizard agents`](/cli/sandbox#lizard-agents): подключите агента для своих промптов.
+- [Claude Code](/sandboxes/guides/claude-code) и [Codex](/sandboxes/guides/codex) в sandbox.
+- [Справочник CLI](/cli/sandbox): все параметры расписаний.

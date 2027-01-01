@@ -1,101 +1,159 @@
 ---
-description: "Запустите Telegram-бота с long polling как рабочего процесса Lizard. Настройте токен, отключите HTTP-маршрутизацию, оставьте одну реплику и проверьте сообщения и повторные попытки."
+title: "Хостинг Telegram-бота на Python, который всегда онлайн"
+description: "Запустите Telegram-бота в Lizard круглосуточно: полный код на Python с long polling, Dockerfile, токен как секрет и деплой без открытого порта."
 ---
 
-<span id="run-a-telegram-bot" />
+# Telegram-бот
 
-# Запуск Telegram-бота
+Запустите Telegram-бота, который отвечает на текстовые сообщения днём и ночью. Он сам запрашивает у Telegram новые сообщения (long polling), поэтому ему не нужны ни домен, ни порт: в Lizard он работает как [воркер](/deploy/workers). Нужен [Lizard CLI](/install) с выполненным входом.
 
-Бот с long polling — это фоновый рабочий процесс: он запрашивает обновления у Telegram и не требует публичного HTTP-эндпоинта. Запустите его с `containerPort=0` и одной репликой на токен бота.
+Если бот у вас уже есть, выполните шаг 1, пропустите шаг 2 и прочитайте [Боты на библиотеках](#library).
 
-**Статус тестов:** семь локальных тестов с имитированными ответами Telegram проходят. Мы не проверяли это руководство с реальным ботом в облаке. Используйте отдельного тестового бота и выполните проверки сообщений и перезапуска ниже перед тем, как полагаться на него. См. [результаты сценарийных тестов](/guides/validation).
+## 1. Получите токен [#1-get-a-token]
 
-<span id="before-you-start" />
+В Telegram откройте чат с [@BotFather](https://t.me/BotFather), отправьте `/newbot` и ответьте на вопросы. Вы получите токен. Любой, у кого есть токен, управляет ботом, поэтому не храните его в коде.
 
-## Перед началом
+## 2. Напишите бота [#2-write-the-bot]
 
-Создайте бота через BotFather и храните его токен в секрете. Вам понадобятся Python 3.13, Lizard CLI и проект, в который можно выполнить деплой. Бот, использующий long polling, не должен иметь активный вебхук; проверьте текущую конфигурацию перед изменением способа получения обновлений.
+Создайте папку с двумя файлами. Бот отправляет каждый текст обратно с `Echo:` в начале. Он использует только стандартную библиотеку Python.
 
-В [примере файлов](https://github.com/lizard-build/docs/tree/23635ba7e162bafce75d3f6206553b3ef2c0c48e/_examples/telegram-worker) входят `worker.py`, Dockerfile и локальные модульные тесты. Тесты не обращаются к Telegram. Обработчик эха хранит смещение в памяти; это не система ровно-однократной обработки.
+```python filename="worker.py"
+import json
+import os
+import signal
+import threading
+import urllib.error
+import urllib.request
 
-<span id="check-locally" />
+stopping = threading.Event()
 
-## Локальная проверка
 
-Из директории примера:
+def api_call(token, method, payload):
+    request = urllib.request.Request(
+        f"https://api.telegram.org/bot{token}/{method}",
+        data=json.dumps(payload).encode(),
+        headers={"Content-Type": "application/json"},
+    )
+    with urllib.request.urlopen(request, timeout=35) as response:
+        body = json.load(response)
+    if not body.get("ok"):
+        raise RuntimeError("Telegram rejected the request")
+    return body["result"]
 
-```bash
-python3 -m unittest -v
+
+def process_updates(updates, send):
+    next_offset = None
+    for update in updates:
+        message = update.get("message", {})
+        if "text" in message and "chat" in message:
+            reply = "Echo: " + message["text"]
+            for start in range(0, len(reply), 4096):
+                send("sendMessage", {
+                    "chat_id": message["chat"]["id"],
+                    "text": reply[start:start + 4096],
+                })
+        next_offset = update["update_id"] + 1
+    return next_offset
+
+
+def main():
+    token = os.environ["TELEGRAM_BOT_TOKEN"]
+    offset = None
+    for sig in (signal.SIGTERM, signal.SIGINT):
+        signal.signal(sig, lambda *_: stopping.set())
+    print("Telegram worker started", flush=True)
+    while not stopping.is_set():
+        try:
+            payload = {"timeout": 25, "allowed_updates": ["message"]}
+            if offset is not None:
+                payload["offset"] = offset
+            updates = api_call(token, "getUpdates", payload)
+            next_offset = process_updates(
+                updates,
+                lambda method, data: api_call(token, method, data),
+            )
+            if next_offset is not None:
+                offset = next_offset
+        except Exception:
+            # A request exception may contain the token URL. Do not print it.
+            print("Telegram request failed; retrying in 5 seconds", flush=True)
+            stopping.wait(5)
+
+
+if __name__ == "__main__":
+    main()
 ```
 
-Проверки охватывают текстовые ответы, игнорируемые обновления, пустые опросы и неудачные отправки. Запустите бота локально с `TELEGRAM_BOT_TOKEN`, только если планируете отправлять ответы. Остановите этот локальный процесс перед запуском размещённого рабочего процесса.
+```dockerfile filename="Dockerfile"
+FROM python:3.13-slim
+WORKDIR /app
+COPY worker.py .
+CMD ["python", "-u", "worker.py"]
+```
 
-<span id="deploy-as-a-worker" />
+Чтобы изменить ответы бота, отредактируйте `process_updates`. Тесты для этой функции есть в [примере на GitHub](https://github.com/lizard-build/docs/tree/main/_examples/telegram-worker).
 
-## Деплой как рабочий процесс
+## 3. Разверните его как воркер [#3-deploy-it-as-a-worker]
+
+В этой папке создайте проект и пустой сервис:
 
 ```bash
-lizard init --name telegram-bot
+lizard init --name my-project
 lizard add --service bot
 ```
 
-Выполните вход через `lizard login`, если команда сообщает, что требуется аутентификация. Установите `TELEGRAM_BOT_TOKEN` в **сервисе бота** перед деплоем. Можно использовать редактор переменных в панели управления или поместить значение в локальный файл `.env` и импортировать его:
+Следующую строку выполните отдельно. Она ждёт токен и не показывает его: вставьте токен и нажмите Enter.
 
 ```bash
-lizard secrets import --service bot < .env
-lizard run --service bot -- python3 check_bot.py
+read -rs TELEGRAM_BOT_TOKEN
+```
+
+Сохраните токен в Lizard и запустите деплой:
+
+```bash
+lizard secrets set TELEGRAM_BOT_TOKEN="$TELEGRAM_BOT_TOKEN" --service bot
 lizard up --service bot --port 0
 ```
 
-Предварительная проверка валидирует токен через `getMe` и отклоняет бота с активным вебхуком. Она не удаляет и не меняет этот вебхук. Второй процесс опроса всё ещё может конфликтовать: остановите любую локальную копию перед деплоем.
+`--port 0` сообщает Lizard, что у сервиса нет порта. После изменений в коде снова выполните `lizard up --service bot`.
 
-Внутри git-репозитория `.gitignore` из примера не пропускает `.env*` в загрузку. Вне git CLI загружает `.env`, поэтому сначала выполните `git init` в директории примера; `.dockerignore` в любом случае не пускает этот файл в образ. Держите токен вне исходных файлов и скриншотов. Читайте итоговое событие деплоя и логи даже если команда завершилась успешно.
-
-Для существующего сервиса явно установите режим рабочего процесса:
+## 4. Отправьте ему сообщение [#4-send-it-a-message]
 
 ```bash
-lizard service set bot --set containerPort=0
+lizard logs --service bot
 ```
 
-После смены режима рабочего процесса на запущенном сервисе примените его с `lizard redeploy --service bot`. Проверьте события деплоя перед запросом следующей сборки. Режим рабочего процесса пропускает проверки HTTP-порта и маршрут балансировщика; не добавляйте фиктивный веб-сервер только для того, чтобы этот процесс выглядел как HTTP-приложение.
+В логе появится `Telegram worker started`. Напишите боту в Telegram `hello`, и он ответит `Echo: hello`.
 
-<span id="verify-the-result" />
+## Запускайте одну копию на токен [#run-one-copy-per-token]
 
-## Проверка результата
+Telegram не даёт второму процессу читать сообщения с тем же токеном. Остановите бота на своём компьютере до деплоя и оставьте сервису одну реплику. При новом деплое Lizard останавливает старую копию до запуска новой, поэтому бот ненадолго пропадает. Telegram хранит сообщения до 24 часов, и бот отвечает на них, когда возвращается.
 
-```bash
-lizard ps --json
-lizard logs --service bot --json
-lizard events --json
-```
+Бот помнит, где остановился, только пока работает. После сбоя он может ответить на последние сообщения дважды. Прежде чем бот начнёт принимать платежи или заказы, сохраняйте `update_id` каждого обработанного сообщения в [Managed Postgres](/addons/postgres) и пропускайте те, которые уже видели.
 
-В логе должно появиться `Telegram worker started`. Отправьте сообщение боту и проверьте, пришёл ли один эхо-ответ. Затем остановите и перезапустите рабочий процесс в утвержденное тестовое окно и подтвердите, что он переподключился. Рабочий процесс, помеченный как запущенный, всё равно требует этой проверки на уровне приложения.
+## Боты на библиотеках [#library]
 
-<span id="common-failures" />
+Бот на `python-telegram-bot`, `aiogram`, `grammY` или `Telegraf` разворачивается командами из шага 3, если он использует polling. Без Dockerfile Lizard запускает:
 
-## Типичные сбои
+- **Python:** `app.py`, `main.py` или `server.py` с пакетами из `requirements.txt`. Для другого файла добавьте `Procfile` со строкой `web: python bot.py`. Lizard читает только строку `web:`, для воркера тоже.
+- **Node.js:** скрипт `start` из `package.json`.
 
-| Симптом | Проверка |
+Бот, который получает сообщения через webhook, — это веб-приложение. Разверните его с портом, затем передайте Telegram адрес сервиса через `setWebhook`.
+
+## Если что-то пошло не так [#if-something-goes-wrong]
+
+| Что вы видите | Что сделать |
 |---|---|
-| Процесс завершается сразу | Установите `TELEGRAM_BOT_TOKEN` на потребляющем сервисе. |
-| HTTP-проверка здоровья никогда не проходит | Режим рабочего процесса должен использовать `containerPort=0`. |
-| Обновления прекращаются или появляются ошибки конфликта | Только один процесс опроса должен использовать этот токен; проверьте локальный процесс, другую реплику или активный вебхук. |
-| Повторные ответы после сбоя | Демоверсия не сохраняет смещения и не дедуплицирует ID обновлений. Добавьте устойчивую идемпотентность перед обработкой необратимых действий. |
-| Частые повторные попытки | Проверьте сетевой доступ, валидность токена, лимиты Telegram и ваш обработчик. Не печатайте URL запросов: они содержат токен. |
+| `KeyError: 'TELEGRAM_BOT_TOKEN'` | У этого сервиса нет токена. Задайте его с `--service bot`. |
+| `Telegram request failed; retrying in 5 seconds`, снова и снова | Проверьте токен: `curl "https://api.telegram.org/bot$TELEGRAM_BOT_TOKEN/getMe"`. Если он в порядке, значит, работает другая копия бота, у бота есть webhook или Telegram отклонил ответ. |
+| Раньше у бота был webhook | Удалите его: `curl "https://api.telegram.org/bot$TELEGRAM_BOT_TOKEN/deleteWebhook"`. |
+| Деплой не удаётся, потому что порт никто не слушает | Выполните `lizard port 0 --service bot`, затем `lizard redeploy --service bot`. |
+| Бот снова отвечает на старое сообщение | Он остановился или не смог ответить до того, как подтвердил это сообщение в Telegram. Сохраняйте `update_id`, как описано выше. |
 
-<span id="state-and-cost" />
+## Смотрите также [#related]
 
-## Состояние и стоимость
-
-Для устойчивого состояния бота подключите [Managed Postgres](/addons/postgres). Храните обработанные ID обновлений и делайте обработчики безопасными для повторных вызовов. Long polling может держать рабочий процесс активным между сообщениями; планируйте бюджет от [цен](https://lizard.build/ru/pricing) и наблюдаемого потребления ресурсов, а не только от количества сообщений.
-
-<span id="related-guides" />
-
-## Связанные руководства
-
-- [Фоновые рабочие процессы](/deploy/workers)
-- [Логи](/observability/logs)
-- [Лимиты](/platform/limits)
-- [Справочник Telegram getUpdates](https://core.telegram.org/bots/api#getupdates)
-
-См. [результаты сценарийных тестов](/guides/validation) для проверенных версий, результатов в облаке и оставшихся ограничений.
+- [Воркеры](/deploy/workers): сервисы без порта.
+- [Discord-бот](/guides/discord-bot): то же для Discord.
+- [Переменные](/variables): секреты для одного сервиса.
+- [Логи и метрики](/observability): следите за ботом.
+- [Telegram Bot API](https://core.telegram.org/bots/api#getupdates): что возвращает `getUpdates`.

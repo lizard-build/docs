@@ -1,0 +1,125 @@
+---
+title: "Fehlgeschlagenes Deployment: Meldungen und Ursachen"
+description: "Meldung aus dem Build- oder Deployment-Log von Lizard finden und beheben: Port nie bereit, Absturz beim Start, Klonfehler, fehlendes Dockerfile, abgebrochene Builds."
+---
+
+# Fehlgeschlagenes Deployment beheben
+
+Beginnen Sie mit dem Build-Log. Es enthält den Build, den Start der neuen Version und, falls die App abgestürzt ist, ihre letzten 50 Zeilen:
+
+```bash
+lizard logs --build --service web
+```
+
+Im Dashboard öffnen Sie den Dienst und wählen das Deployment unter **Übersicht**:
+
+![Details zum Deployment des Dienstes web: Status „Fertig“, Auslöser Git Push, Branch main und der Anfang des Build-Logs](/images/service-deploys.webp)
+
+Suchen Sie dann unten nach der Meldung. Ein fehlgeschlagenes Deployment legt eine App mit Port und ohne Volume nicht lahm: Die vorherige Version läuft weiter.
+
+| Im Log steht | Weiter zu |
+|---|---|
+| `Deploy is taking longer than expected` | [Nie betriebsbereit](#never-healthy) |
+| `Deploy failed: CrashLoopBackOff` | [Die App stoppt beim Start](#crash) |
+| `OOMKilled` | [Arbeitsspeicher reicht nicht](#out-of-memory) |
+| `Could not clone the repository` | [Lizard kann das Repository nicht lesen](#clone) |
+| `not found` bei `pnpm`, `bun`, einem Ordner oder einem Image | [Der Build schlägt fehl](#build-fails) |
+| `Build cancelled: a newer deploy was triggered` | [Zwei Builds](#two-builds) |
+| Kein Fehler, aber die URL funktioniert nicht | [Live, aber keine Antwort](#no-answer) |
+
+## Nie betriebsbereit [#never-healthy]
+
+Der Build gelingt, aber das Log endet mit `Deploy is taking longer than expected`: Die neue Version war nicht rechtzeitig bereit. Bei einer Web-App ist oft der Port falsch. Vergleichen Sie den Port, den Lizard verwendet, mit dem in Ihrem Log:
+
+```bash
+lizard port --service web
+lizard logs --service web
+```
+
+| Ursache | Lösung |
+|---|---|
+| Die App lauscht auf einem anderen Port | Lesen Sie den Port aus `PORT` oder setzen Sie ihn: `lizard port 8000 --service web`, dann `lizard redeploy --service web`. |
+| Die App lauscht auf `127.0.0.1` | Lauschen Sie auf `0.0.0.0`. Zum Beispiel: `uvicorn main:app --host 0.0.0.0 --port $PORT`. |
+| Es ist keine Web-App | Machen Sie daraus einen [Worker](/deploy/workers): `lizard port 0 --service web`, dann stellen Sie neu bereit. |
+| Die App startet langsam | Sie kann trotzdem noch hochkommen: Prüfen Sie `lizard ps`. Um das zu vermeiden, öffnen Sie zuerst den Port und laden Sie Daten danach. |
+
+Ein neuer Dienst aus `lizard up` bekommt Port 3000, wenn weder `--port` noch eine `EXPOSE`-Zeile etwas anderes sagt. FastAPI-, Django- und Flask-Apps ohne Dockerfile verwenden 8000, PHP und `nginx` 80 und viele Java-Apps 8080.
+
+## Die App stoppt beim Start [#crash]
+
+Im Log stehen `Deploy failed: CrashLoopBackOff`, dann der Exit-Code und die letzten Zeilen der App. Lesen Sie zuerst diese Zeilen.
+
+| In den letzten Zeilen steht | Lösung |
+|---|---|
+| Ein Modul oder Paket fehlt | Fügen Sie es zu `package.json` oder `requirements.txt` hinzu. Django- und Flask-Apps brauchen dort `gunicorn`. |
+| Eine Variable fehlt, oder eine Datenbank-URL ist leer | [Setzen Sie die Variable](/variables) oder lesen Sie [Der Wert ist leer oder alt](/variables#reference-not-applied). |
+| `bash: start.sh: No such file or directory` | Lizard hat keinen Stack gefunden, den es kennt. Prüfen Sie `rootDirectory` oder fügen Sie ein [Dockerfile](/deploy/dockerfile) hinzu. |
+| Nichts, und der Exit-Code ist 0 | Das Programm hat sich beendet. Eine Web-App oder ein Worker muss ständig laufen. |
+
+Bei einem späteren Absturz führen Sie `lizard logs --restart latest --service web` aus.
+
+## Zu wenig Arbeitsspeicher [#out-of-memory]
+
+`OOMKilled (exit 137)` bedeutet, dass die App mehr Arbeitsspeicher genutzt hat, als ihr Limit erlaubt. Die [Testphase](/platform/limits#trial) erlaubt bis zu 4096 MB pro App. Mit Pro können Sie auf 8192 MB erhöhen:
+
+```bash
+lizard scale --service web --memory 8192
+```
+
+## Lizard kann das Repository nicht lesen [#clone]
+
+| Im Log steht | Lösung |
+|---|---|
+| `branch "main" was not found` oder `Remote branch main not found` | Der Branch heißt anders: `lizard git checkout web master`. |
+| `the repository was not found` | Prüfen Sie Inhaber und Namen. |
+| `the repository needs authentication or access was denied` | Führen Sie `lizard git connect` aus. Ist GitHub schon verbunden, geben Sie der Lizard GitHub App in ihren Einstellungen auf GitHub Zugriff auf das Repository. |
+| `the clone timed out` | Führen Sie `lizard redeploy --service web` aus. |
+
+## Der Build schlägt fehl [#build-fails]
+
+| Im Log steht | Lösung |
+|---|---|
+| `build context '…' does not exist in the source` | `rootDirectory` ist falsch. Es ist ein Pfad ab dem Stammordner des Repositorys. |
+| `Dockerfile '…' not found` | `dockerfilePath` ist ein Pfad ab `rootDirectory`, oder ab dem Stammordner, wenn dieser Wert leer ist. |
+| `pnpm: not found` | Setzen Sie beide Befehle: `lizard service set web --set buildCommand="pnpm run build" --set startCommand="pnpm start"`. |
+| `bun: not found` | Fügen Sie ein [Dockerfile](/deploy/dockerfile) hinzu, das auf einem Bun-Image aufbaut. |
+| Ein Image wie `python:3.11,<3-slim` oder `node:lts/iron-slim` | Schreiben Sie nur eine Nummer in `.python-version` oder `.nvmrc`. Siehe [Sprachversionen](/concepts/build-pipeline#runtime-versions). |
+| `neither 'setup.py' nor 'pyproject.toml' found` | Fügen Sie eine `requirements.txt` hinzu, oder eine `uv.lock` neben Ihrer `pyproject.toml`. |
+| `Build timed out after 30 minutes` | Verkürzen Sie den Build oder bauen Sie weniger in ein Image. |
+| Ein Fehler aus Ihrem eigenen Build-Skript | Führen Sie denselben Befehl auf Ihrem Computer in einer sauberen Kopie des Repositorys aus. |
+
+Nach einer Korrektur in den Einstellungen führen Sie `lizard redeploy --service web` aus, außer [ein Build hat schon begonnen](#two-builds). Nach einer Korrektur im Code pushen Sie oder führen `lizard up` aus.
+
+## Lizard verwendet ein anderes Dockerfile als meines [#lizard-uses-another-dockerfile-than-mine]
+
+Ist am Dienst ein Build- oder Startbefehl gesetzt, schreibt Lizard ein eigenes Dockerfile. Bei einem Dienst aus GitHub passiert das auch, wenn Ihr Dockerfile nur gebaute Dateien kopiert. Damit Lizard Ihres verwendet, setzen Sie `dockerfilePath`: siehe [Lizard verwendet mein Dockerfile nicht](/deploy/dockerfile#incomplete-dockerfile).
+
+## Zwei Builds [#two-builds]
+
+Das Log des ersten Builds endet mit `--- Build cancelled: a newer deploy was triggered ---`. Nichts ist kaputt: Ein zweites Deployment wurde gestartet und hat das erste ersetzt. Das passiert oft, wenn Sie `lizard redeploy` direkt nach `lizard service set` ausführen.
+
+Wenn Sie Repository, Branch, `rootDirectory`, `dockerfilePath` oder `buildCommand` ändern, startet bei einem laufenden Dienst bereits ein Build. Führen Sie `lizard redeploy` nur nach einer Änderung aus, die auf das nächste Deployment wartet, zum Beispiel am Port oder an `startCommand`. Die ganze Liste steht unter [Was startet einen Build?](/concepts/build-pipeline#what-starts-a-build). `lizard events` zeigt, ob ein Build läuft.
+
+## Live, aber keine Antwort [#no-answer]
+
+| Was Sie sehen | Ursache und Lösung |
+|---|---|
+| HTTP 503 | Die App ist vielleicht pausiert. `lizard resume web`. |
+| Keine Antwort, und `lizard port` meldet `worker mode` | Der Port ist 0. Setzen Sie einen echten: `lizard port 3000 --service web`, dann stellen Sie neu bereit. |
+| Die alte Version | Das letzte Deployment ist fehlgeschlagen, deshalb läuft noch die vorherige Version. Lesen Sie das Build-Log. |
+| Ihre eigene Domain funktioniert nicht, `onlizard.com` schon | Siehe [Domains und Netzwerk](/networking#if-something-goes-wrong). |
+| Eine Änderung in den Einstellungen wirkt nicht | Sie wartet auf ein Deployment. Führen Sie `lizard redeploy --service web` aus. |
+
+## Ein Befehl wird abgelehnt [#a-command-is-refused]
+
+| Was Sie sehen | Was Sie tun |
+|---|---|
+| HTTP 402 mit einem Checkout-Link | Das Konto hat keinen Plan. Führen Sie `lizard billing start` aus. |
+| `TRIAL_APP_LIMIT` oder `TRIAL_ADDON_LIMIT` | Das [Limit](/platform/limits) der Testphase ist erreicht. Löschen Sie etwas oder starten Sie Pro. |
+| `The app is paused: resume it first` | `lizard resume web` |
+| `No prior build to redeploy` | Der Dienst hat noch keinen Code. Führen Sie `lizard up` aus oder verbinden Sie ein Repository. |
+| `config revision mismatch` | Jemand hat die Einstellungen gleichzeitig geändert. Führen Sie den Befehl noch einmal aus. |
+
+## Hängt der Job immer noch? [#still-stuck]
+
+Schreiben Sie an den [Support](/platform/support) und nennen Sie das Projekt, den Dienst und die letzten Zeilen des Build-Logs.

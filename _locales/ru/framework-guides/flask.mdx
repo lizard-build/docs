@@ -1,0 +1,116 @@
+---
+title: "Деплой приложения Flask с Gunicorn"
+description: "Хостинг приложения Flask одной командой: requirements.txt, Procfile для запуска Gunicorn, фабрики приложений, рабочие процессы, Managed Postgres и ошибки."
+---
+
+# Flask
+
+Разместите приложение Flask с сервером Gunicorn. Lizard находит `requirements.txt`, ставит пакеты на Python 3.13 и запускает сервер по вашему `Procfile`.
+
+## Разверните приложение [#deploy]
+
+В проекте нужны три файла:
+
+```python filename="app.py"
+from flask import Flask
+
+app = Flask(__name__)
+
+
+@app.get("/")
+def index():
+    return "Hello from Lizard\n"
+```
+
+```text filename="requirements.txt"
+flask
+gunicorn
+```
+
+```text filename="Procfile"
+web: gunicorn --bind 0.0.0.0:$PORT app:app
+```
+
+Нужны [Lizard CLI](/install) и аккаунт Lizard на тарифе Pro или в 7-дневном пробном периоде. Выполните в папке с `requirements.txt`:
+
+```bash
+lizard up --service web
+```
+
+Lizard загружает папку, собирает её и печатает адрес приложения. Если деплой нужен при каждом push в `main`, вместо этого [подключите GitHub](/deploy/github) и добавьте репозиторий:
+
+```bash
+lizard git connect
+lizard add -r your-org/your-app -n web
+```
+
+## Что нужно проекту [#what-the-project-needs]
+
+- **Команда запуска:** в `app:app` первое слово — это файл, а второе — объект Flask. Для фабрики приложения возьмите одинарные кавычки: `gunicorn --bind 0.0.0.0:$PORT 'app:create_app()'`.
+- **Порт:** `PORT` задаёт Lizard. Без `Procfile` Lizard запускает это приложение через Gunicorn на порту 8000, поэтому разверните его командой `lizard up --service web --port 8000`.
+- **Версия Python:** укажите `3.12` или другую версию в `.python-version`.
+- **Версии:** зафиксируйте пакеты, которые вы проверили, например через `pip freeze > requirements.txt`.
+- **uv, Poetry или Pipenv:** см. [менеджеры пакетов](/framework-guides/python#package-managers).
+
+`flask run` и `app.run()` запускают сервер для разработки. Используйте их только на своём компьютере.
+
+## Добавьте базу данных [#add-a-database]
+
+Добавьте в проект Managed Postgres. Когда `lizard ps` покажет для него `running`, передайте сервису его адрес:
+
+```bash
+lizard add postgres
+lizard secrets set DATABASE_URL='${{postgres.DATABASE_PRIVATE_URL}}' --service web
+```
+
+Одинарные кавычки обязательны: [ссылку](/variables#references) подставляет Lizard, а не ваш shell. Если `lizard add` вывел не `postgres`, а другое имя, используйте его. Добавьте `flask-sqlalchemy`, `flask-migrate` и `psycopg[binary]` в `requirements.txt`. SQLAlchemy нужен драйвер в адресе. Вставьте эти строки в начало `app.py` вместо старых, а свои маршруты оставьте под ними:
+
+```python filename="app.py"
+import os
+
+from flask import Flask
+from flask_migrate import Migrate
+from flask_sqlalchemy import SQLAlchemy
+
+app = Flask(__name__)
+app.config["SQLALCHEMY_DATABASE_URI"] = os.environ["DATABASE_URL"].replace(
+    "postgresql://", "postgresql+psycopg://", 1
+)
+db = SQLAlchemy(app)
+Migrate(app, db)
+```
+
+Установите зависимости на своём компьютере и запускайте миграции с него:
+
+```bash
+lizard run --service postgres -- flask db upgrade
+```
+
+`lizard run` передаёт команде `DATABASE_URL`, который работает вне Lizard. В новом проекте сначала выполните так же `flask db init` и `flask db migrate`.
+
+## Задайте переменные [#set-variables]
+
+```bash
+lizard secrets set SECRET_KEY="$(openssl rand -hex 32)" WEB_CONCURRENCY=2 --service web
+```
+
+Читайте их через `os.environ["SECRET_KEY"]`. После изменения приложение перезапускается без новой сборки. `WEB_CONCURRENCY` Gunicorn читает сам: это число рабочих процессов, по умолчанию один.
+
+## Если что-то пошло не так [#if-something-goes-wrong]
+
+| Что вы видите | Что сделать |
+|---|---|
+| Приложение не проходит проверку готовности | Порт или хост задан жёстко. Напишите `--bind 0.0.0.0:$PORT` в `Procfile`. См. [Проверка готовности не проходит](/deploy/troubleshooting#never-healthy) |
+| `Running on http://127.0.0.1:5000` в логе | Lizard запустил сам файл. Добавьте `Procfile` |
+| `gunicorn: not found` | Добавьте `gunicorn` в `requirements.txt` |
+| `Failed to find attribute 'app' in 'app'` | Объект Flask называется иначе или создаётся фабрикой. Измените `Procfile` |
+| `Syntax error: "(" unexpected` | В строке `Procfile` стоят двойные кавычки. Замените их на одинарные |
+| `url_for(..., _external=True)` даёт ссылки с `http://` | Оберните приложение в `ProxyFix(app.wsgi_app, x_proto=1, x_host=1)` из Werkzeug |
+| Загруженные файлы пропадают после деплоя | Диск контейнера каждый раз начинается пустым. Храните файлы в [Managed Object Storage](/addons/storage) |
+
+## Смотрите также [#related]
+
+- [Managed Postgres](/addons/postgres)
+- [Воркеры](/deploy/workers): запускайте фоновые задачи
+- [Скрипты Python](/framework-guides/python): все правила для проектов на Python
+- [FastAPI](/framework-guides/fastapi) и [Django](/framework-guides/django)

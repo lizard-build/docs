@@ -1,115 +1,150 @@
 ---
-description: "Lizard CLI をスクリプト化: すべてのコマンドで --json、ストリーミングビルドでは行区切りイベント、スキーマ検出、CI でのトークン認証。"
+title: "Lizard CLI の JSON 出力: スクリプトとエージェント用"
+description: "Lizard CLI をスクリプト、CI、コーディングエージェントから使う方法です。JSON になる条件、エラーの形、終了コード、対処すべきエラーコード、ストリーム出力のコマンド。"
 ---
 
-<span id="json--automation" />
+# JSON 出力
 
-# JSON と自動化
-
-CLI はスクリプト化できるように作られています。機械可読な出力には `--json` を渡し、CI からはトークンで操作し、任意のコマンドのスキーマをランタイム時に検出できます。
-
-この出力のもう 1 つの読み手は AI コーディングエージェントです — [Claude Code からのデプロイ](https://lizard.build/ja/blog/deploy-from-claude-code#check-the-result-from-the-outside) では、エージェントがデプロイを確認するために実行する JSON ログコマンドを示しています。
-
-<span id="--json-everywhere" />
-
-## どこでも `--json`
-
-構造化出力のために、任意のコマンドに `--json` を追加します。stdout が TTY でない場合、CLI は自動的に JSON に切り替わります。
+ほとんどのコマンドは、`--json` を付けたとき、または stdout がターミナルでないときに JSON を出力します。データは stdout に、進捗、メモ、警告は stderr に出ます。
 
 ```bash
-lizard ps --json
-lizard secrets list --json
-lizard metrics --json
+lizard sandbox list --json
+lizard ps | jq '.apps[].name'    # a pipe also gets JSON
 ```
 
-<span id="streaming-commands" />
+次の例外があります。
 
-### ストリーミングコマンド
+- `lizard run`、`lizard sandbox exec`、`lizard sandbox files cat`、`lizard browser download <id> <name> -o -` は、`--json` を付けても、コマンドの出力やファイルの中身をそのまま出力します。
+- `lizard service show` と `lizard config apply --dry-run` は、常に JSON を出力します。
+- `lizard skills get`、`lizard browser cdp`、`lizard browser upload`、`--help`、`--version` は、パイプでも `--json` を付けたときだけ JSON を出力します。
 
-ストリーミングコマンドでは（`--detach` を付けない `lizard up`）、`--json` は **1 行につき 1 つの JSON オブジェクト** を出力します:
+## エラー [#errors]
 
-```json
-{ "event": "log", "line": "Step 1/8 : FROM node:20" }
-{ "event": "log", "line": "..." }
-{ "event": "deployed", "status": "running", "url": "https://app.onlizard.com" }
-```
-
-ビルドストリームは `done` または `error` で終了します。`done` の後、`--ci` を付けない `lizard up` は、`status` を含む最終的な `deployed`、`failed`、または `deploying` イベントを出力します。`url`（`null` の場合があります）を含むのは `deployed` だけです。`error` の後に最終イベントはなく、コマンドは `1` で終了します。
-
-<span id="logs---json-is-a-snapshot-not-a-stream" />
-
-### `logs --json` はストリームではなくスナップショットです
-
-`lizard logs --json` は **直近 200 行** を返し（`--tail N` で上書き可能、最大 1000）、終了します。さらに出力があることを期待して待機しないでください。特定のインシデントについては、`--restart latest` または `--restart <id>` を使用します。
-
-<span id="errors" />
-
-### エラー
-
-JSON モードで失敗したコマンドは、stdout にエラーオブジェクトを 1 つ出力し、0 以外のコードで終了します（「CI / ヘッドレス利用」の表を参照）:
+コマンドが失敗すると、`0` 以外のコードで終了します。ほとんどのエラーは、stdout に 1 つのオブジェクトとして出ます。
 
 ```json
 {
   "error": {
     "code": "ERROR",
     "status": null,
-    "message": "Project \"my-projet\" not found.",
-    "body": null
+    "message": "No project linked. Run `lizard init` or pass --project <id>.",
+    "body": null,
+    "support": "Lizard bug? Optional: lizard support --help"
   }
 }
 ```
 
-`code` は API のエラーコード、`NOT_AUTHENTICATED` や `PROJECT_DELETED` などの CLI のコード、または一般的なエラーを表す `ERROR` です。フラグの誤りでは `commander.unknownOption` のようなコードになります。`status` は HTTP ステータスで、API が応答する前に CLI が失敗した場合は `null` です。`body` は API のレスポンスか `null` です。
+`--wait` やビルドが失敗したときは、代わりにその状態や最後のイベントが出ることがあります。不明なオプションのエラーは、`--json` を付けたときだけ JSON になります。
 
-サインインしていない場合、コマンドは `NOT_AUTHENTICATED` で失敗し、`2` で終了します。CI 以外では、`body.login` にサインインリンク（`authUrl`、`authUrls`）と `instruction` が入ります。エージェントはリンクをユーザーに渡し、その後コマンドを再実行できます。
+| フィールド | 内容 |
+|---|---|
+| `code` | 判定に使える固定の名前。名前がないエラーでは `ERROR` |
+| `status` | API の HTTP ステータス。CLI 自身が拒否したときは `null` |
+| `message` | 何が起きたか（人が読むための文） |
+| `body` | API のレスポンス全体、または `null` |
+| `support` | ヒント。ほとんどのエラーに付く。`AGENT_SUPPORT=0` で出なくなる |
 
-<span id="schema-discovery" />
+## 終了コード [#exit-codes]
 
-## スキーマ検出
+| コード | 意味 | スクリプトの対処 |
+|---|---|---|
+| `0` | 成功 | 続行する |
+| `1` | その他のエラー | `error.code` と `error.message` を読む |
+| `2` | 未ログイン、アクセス権なし（`401`、`403`）、またはオプションの誤り（`USAGE`） | キー、プラン、またはコマンドを直す |
+| `3` | 見つからない（`404`） | ID を確認する |
+| `4` | タイムアウト（`408`、`504`、ネットワーク） | 何が起きたかを確認してから再試行する |
+| `5` | 人がキャンセルした | 停止する |
 
-任意のコマンドの正確な引数、オプション、終了コードを出力します:
+`lizard run` と `lizard sandbox exec` は、実行したコマンドのコードで終了します。そのコマンドが存在しない場合、`lizard run` は `127` で終了します。
+
+`--wait`、ビルド、デプロイが失敗すると `1` で終了します。
+
+## 対処すべきエラーコード [#error-codes-worth-handling]
+
+| `error.code` | 何が起きたか | 対処 |
+|---|---|---|
+| `NOT_AUTHENTICATED` | 誰もログインしていない | `LIZARD_TOKEN` を設定する。CI 以外では、ユーザーが開くリンクが `error.body.login` に入る |
+| `PAYMENT_REQUIRED` | プランがない、トライアルの利用分を使い切った、未払いの請求書がある、または支出上限に達した | [`error.body.status`](/rest-api#payment-required) を確認し、メッセージ内のリンクを開く |
+| `ACCOUNT_SCOPE_REQUIRED` | キーがプロジェクトまたはワークスペースに限定されているが、このコマンドにはアカウント全体へのアクセスが必要 | スコープ制限のないキーを使うか、ログインする |
+| `PROJECT_DELETED` | プロジェクトがゴミ箱にある | 別のプロジェクトを使う |
+| `SANDBOX_LIMIT_REACHED` | 起動すると vCPU または sandbox 数の上限を超える | sandbox を一時停止または削除する |
+| `SANDBOX_RATE_LIMITED` | sandbox の起動が多すぎる | `error.body.retryAfterS` があれば、その秒数だけ待つ |
+| `TRIAL_SIZE_RUNNING` | 起動するとトライアルの 4 vCPU を超える | sandbox を一時停止または削除する |
+| `TRIAL_SANDBOX_LIFETIME` | トライアルの sandbox の有効期間は最長 1 時間 | `--timeout` を短くする。`error.body.maxTimeoutMs` を確認する |
+| `WORKSPACE_SANDBOX_LIMIT`、`WORKSPACE_USAGE_LIMIT` | [ワークスペースのオーナーが設定した上限](/cli/projects#lizard-workspace)に達した | 空きを作るか、オーナーに相談する |
+| `region_unavailable` | このリージョンでは新しい sandbox を作れない | `error.body.availableRegions` にあるリージョンを使う |
+| `EXEC_TIMEOUT` | `lizard sandbox exec` が 150 秒待った。コマンドはまだ動いている可能性がある | 長いジョブは[バックグラウンドで](/cli/sandbox#lizard-sandbox-exec)開始する |
+| `UPGRADE_NOT_INSTALLED` | `lizard upgrade` が CLI を置き換えられなかった | メッセージ内のコマンドを実行する |
+| `USAGE`、`MISSING_SUBCOMMAND`、`UNKNOWN_COMMAND`、`commander.…` | コマンドラインに誤りがある | コマンドを直す。[スキーマ](#find-commands-and-options)を参照 |
+
+## 実行前の確認 [#confirmations]
+
+ターミナルがない環境では、何かを削除するコマンドや料金が発生するコマンドの一部に `-y` が必要です。
 
 ```bash
-lizard --help --json                 # whole tree + global flags + exit codes
+lizard service delete api -y --json
+```
+
+確認せずに削除するコマンドもあります。`lizard browser profile delete`、`lizard sandbox rm`、`lizard sandbox snapshot-rm`、`lizard volume rm`、`lizard shared-volume rm`、`lizard keys rm`、`lizard workspace rm` などです。
+
+## ストリーム出力のコマンド [#commands-that-stream]
+
+`lizard logs --json` は、直近 200 行を 1 行 1 オブジェクトで出力して終了します。`--tail` には `1000` まで指定できます。
+
+`lizard up --json` は、ビルド中に 1 行 1 オブジェクトで出力します。
+
+```json
+{"event": "log", "line": "..."}
+{"event": "done"}
+{"event": "deployed", "status": "running", "url": "https://..."}
+```
+
+| `event` | 意味 |
+|---|---|
+| `log` | ビルドログの 1 行 |
+| `done` | ビルドとデプロイが完了した。`--ci` を付けた場合は、これが最後の行 |
+| `error` | ビルドまたはデプロイが失敗したか、新しいデプロイに置き換えられた。`message` を参照 |
+| `deployed` | アプリが動いている。ワーカーでは `url` が `null` |
+| `failed` | アプリが起動しなかった |
+| `deploying` | CLI が待つのをやめた時点で、アプリはまだ起動中だった |
+
+`lizard sandbox prompt --json` も、エージェントのイベントを同じ形で出力します。最後は `finished`、`failed`、`interrupted` のいずれかです。
+
+## デプロイを待つ [#wait-for-a-deploy]
+
+`--wait` を付けると、`redeploy` と `restart` は新しいバージョンの準備ができてから戻ります。そのため、結果は終了コードでわかります。
+
+```bash
+if lizard redeploy --service api --wait --json > result.json; then
+  jq -r '.domain' result.json
+else
+  jq -r '.status // .error.message' result.json
+fi
+```
+
+`--wait` を付けない場合は、`"status": "deploying"` または `"restarting"` を出力してすぐに終了します。
+
+## CI で使う [#use-it-in-ci]
+
+API キーをシークレット `LIZARD_TOKEN` として保存します。必要なプロジェクトだけにアクセスできる[キーを作成](/cli/account#lizard-keys)してください。CLI は環境変数からキーを読み取ります。
+
+```bash
+curl -fsSL https://lizard.build/install.sh | bash
+lizard init --name my-project
+lizard up --ci --service api
+```
+
+`up --ci` はビルドログをストリーム出力し、ビルドまたはデプロイが失敗すると `1` で終了します。長いビルドがまだ動いているうちに CLI が待つのをやめた場合は、`0` で終了します。最後にアプリ自体の確認はしません。
+
+接続が切れた場合、CLI は読み取りだけのコマンドを最大 2 回まで再試行します。何かを変更するコマンドは再試行しません。
+
+## コマンドとオプションを調べる [#find-commands-and-options]
+
+CLI は自分の仕様を出力できるので、エージェントが推測する必要はありません。
+
+```bash
+lizard --help --json                 # every command
 lizard service set --help --json     # one command
 ```
 
-レスポンスの形式は `{ cli, version, agents, command: { arguments, options, subcommands }, globalOptions, exitCodes }` です。これはインストール済みのバイナリから生成されるため、常に使用中のバージョンと一致します — フラグをハードコードするよりこちらを優先してください。
-
-<span id="ci--headless-usage" />
-
-## CI / ヘッドレス利用
-
-トークンで認証し、プロジェクトを明示的にリンクします。そうしないと、ヘッドレスな `up` はアカウントのデフォルトプロジェクトにデプロイします:
-
-```bash
-# Set LIZARD_TOKEN through your CI secret store.
-lizard init --name my-project
-lizard up --ci --service api --detach   # creates api on the first run
-```
-
-終了コードを確認してパイプラインを分岐してください:
-
-| コード | 意味 |
-|------|---------|
-| `0` | 成功 |
-| `1` | 一般的なエラー |
-| `2` | 認証 — トークンがない / 期限切れ |
-| `3` | 見つからない: その ID のものが API にない |
-| `4` | タイムアウト |
-| `5` | キャンセル済み |
-
-どれにも一致しないプロジェクト名やサービス名は `1` で終了します。`lizard run`、`lizard sandbox exec`、`lizard sandbox ssh` は、実行したコマンド自身の終了コードで終了します（`run` がコマンドを見つけられない場合は `127`）。
-
-`--wait` を付けると、`redeploy` はビルドと新しいデプロイが ready になるまで待機します。付けない場合、JSON モードは Lizard がビルドリクエストを受け付けた時点で `0` で終了します。
-
-```bash
-if lizard redeploy --service api --wait --json; then
-  echo "Deploy succeeded"
-else
-  status=$?
-  echo "Deploy failed with code $status" >&2
-  lizard logs --build --json || true
-  exit "$status"
-fi
-```
+出力には `command` とその `arguments`、`options`、`aliases`、`subcommands` が入り、続いて `globalOptions` と `exitCodes` が入ります。

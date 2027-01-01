@@ -1,37 +1,52 @@
 ---
-description: "Despliega Astro en Lizard como un sitio estático o con el adaptador standalone de Node. Configura la salida, los comandos de compilación y los puertos, y luego comprueba las rutas del servidor y las páginas que no existen."
+title: "Despliega un sitio de Astro, estático o con servidor"
+description: "Aloja un sitio de Astro: páginas estáticas con nginx o bajo demanda con el adaptador de Node.js (standalone). Configuración, comandos, variables y errores comunes."
 ---
 
-<span id="deploy-astro-on-lizard" />
+# Astro
 
-# Implementar Astro en Lizard
+Aloja un sitio de Astro de una de estas dos formas: páginas estáticas servidas por nginx o un servidor Node.js para páginas que se renderizan con cada solicitud. Lizard detecta `astro` en `package.json`, lee `astro.config.*` y elige la correcta.
 
-Astro tiene dos rutas de implementación en Lizard: servir un directorio estático `dist/` en el puerto `80`, o ejecutar el adaptador standalone de Node en el puerto `3000` para rutas bajo demanda. Elige el modo antes de implementar porque el adaptador cambia tanto la salida como el entorno de ejecución.
+## Despliega [#deploy]
 
-<span id="choose-a-mode" />
+Necesitas [Lizard CLI](/install) y una cuenta de Lizard con Pro o con la prueba de 7 días. Ejecuta esto en la carpeta que tiene `package.json`:
 
-## Elige un modo
+```bash
+lizard up --service web --port 80
+```
 
-| Modo | Configuración | Entorno de ejecución | Puerto |
-|---|---|---|---|
-| Sitio estático | Salida estática sin un adaptador de servidor | nginx sirve `dist/` | `80` |
-| Servidor Node | `@astrojs/node` en modo standalone | `node ./dist/server/entry.mjs` | `3000` |
+Lizard sube la carpeta, ejecuta tu script `build` e imprime la dirección del sitio. Deja `--port 80` en un sitio estático, porque nginx agrega cualquier otro puerto a sus redirecciones. Un servidor funciona en cualquier puerto.
 
-Ambas rutas usan un script `build` que ejecuta `astro build`. Haz commit del lockfile y mantén la ruta de salida predeterminada `dist`. La detección lee la configuración de Astro y las dependencias instaladas. Una dependencia de adaptador Node sin usar, por sí sola, no selecciona la ruta del servidor. Usa valores literales de `output` y de configuración del adaptador; los valores dinámicos, las rutas de salida personalizadas y el modo middleware necesitan un Dockerfile.
+Si prefieres desplegar en cada push a `main`, [conecta GitHub](/deploy/github) y agrega el repositorio:
 
-<span id="configure-a-node-server" />
+```bash
+lizard git connect
+lizard add -r your-org/your-app -n web --no-deploy
+lizard port 80 --service web
+lizard redeploy web
+```
 
-## Configura un servidor Node
+## ¿Estático o con servidor? [#static-or-server]
 
-Para páginas bajo demanda, añade una versión del adaptador Node compatible con tu versión de Astro:
+| Tu configuración | Qué ejecuta Lizard |
+|---|---|
+| Sin adaptador, y sin `output` o con `'static'` | nginx, con los archivos de `dist` |
+| `output: 'server'` y `@astrojs/node` en modo standalone | `node ./dist/server/entry.mjs` |
+| Otro adaptador, el modo middleware o tu propio `outDir` | Nada: la compilación se detiene y pide un [Dockerfile](/deploy/dockerfile) |
+
+Las dos formas necesitan un script `build` que ejecute `astro build`. Haz commit del archivo de bloqueo para que cada compilación instale las mismas versiones. Para pnpm y Bun, consulta [gestores de paquetes](/framework-guides/nodejs#package-managers).
+
+## Renderiza páginas con cada solicitud [#render-pages-on-request]
+
+Agrega el adaptador de Node.js:
 
 ```bash
 npx astro add node
 ```
 
-Comprueba `astro.config.mjs`:
+Luego comprueba que la configuración tenga los dos ajustes:
 
-```js
+```js filename="astro.config.mjs"
 import { defineConfig } from 'astro/config';
 import node from '@astrojs/node';
 
@@ -41,58 +56,56 @@ export default defineConfig({
 });
 ```
 
-El modo standalone inicia su propio servidor HTTP. El modo middleware requiere un servidor independiente y no encaja con este comando de inicio. Lee la [guía del adaptador Node de Astro](https://docs.astro.build/en/guides/integrations-guide/node/) si necesitas middleware o una mezcla de rutas prerenderizadas y bajo demanda.
+Escribe `output` y `mode` como texto literal, igual que arriba. Lizard lee el archivo sin ejecutarlo, así que no puede resolver una variable ni un spread (`...options`).
 
-<span id="test-locally" />
+Una página que nunca cambia se puede generar igualmente de antemano: agrégale `export const prerender = true`. Lizard define `HOST` y `PORT` para el servidor.
 
-## Prueba localmente
+## Define variables [#set-variables]
 
-```bash
-npm ci
-npm run build
-```
+Un sitio estático recibe sus valores durante la compilación, y una compilación de `lizard up` solo ve archivos. Pon los valores públicos, como `PUBLIC_API_URL`, en `.env.production` y haz commit del archivo; fuera de un repositorio git, `lizard up` omite los archivos `.env`.
 
-Para el modo Node:
+El código del servidor lee las variables cuando se ejecuta:
 
 ```bash
-HOST=0.0.0.0 PORT=3000 node ./dist/server/entry.mjs
+lizard secrets set API_KEY=... --service web
 ```
 
-Solicita una ruta que realmente se ejecute en el servidor y un recurso compilado. Para un sitio estático, usa `npm run preview` localmente e inspecciona los archivos de ruta generados en `dist/`.
+```ts filename="src/pages/api/status.ts"
+import type { APIRoute } from 'astro';
 
-<span id="deploy" />
+export const GET: APIRoute = () =>
+  Response.json({ configured: Boolean(process.env.API_KEY) });
+```
 
-## Implementa
+`import.meta.env.API_KEY` queda fijado durante la compilación, así que sigue vacío. Usa `process.env`, o `getSecret()` de `astro:env/server`.
 
-Después de la [configuración de CLI](/framework-guides#prepare-the-project), crea el proyecto:
+## Agrega una base de datos [#add-a-database]
+
+Para esto hace falta el modo servidor. Agrega Managed Postgres al proyecto. Cuando `lizard ps` lo muestre como `running`, dale su dirección al servicio:
 
 ```bash
-lizard init --name astro-app
-lizard add --service web
+lizard add postgres
+lizard secrets set DATABASE_URL='${{postgres.DATABASE_PRIVATE_URL}}' --service web
 ```
 
-Para el adaptador Node:
+Conserva las comillas simples: la [referencia](/variables#references) la completa Lizard, no tu shell. Si `lizard add` imprimió un nombre distinto de `postgres`, usa ese nombre.
 
-```bash
-lizard up --service web --port 3000
-```
+Los archivos que escribe el servidor se pierden en el siguiente despliegue, igual que las sesiones de Astro guardadas en disco. Guárdalos en [Managed Postgres](/addons/postgres) o [Managed Redis](/addons/redis).
 
-Para un sitio estático:
+## Si algo sale mal [#if-something-goes-wrong]
 
-```bash
-lizard up --service web --port 80
-```
+| Qué ves | Qué hacer |
+|---|---|
+| `Astro adapter configuration needs a Dockerfile` | Usa `@astrojs/node` con `output: 'server'` y `mode: 'standalone'`. Para páginas estáticas, quita `adapter` y `output` |
+| `ERESOLVE` al ejecutar `npx astro add node` | El adaptador más reciente necesita un Astro más nuevo. Ejecuta `npm install astro@latest` o instala una versión anterior de `@astrojs/node` |
+| `/guide` lleva a una dirección con `:3000` | El sitio estático usa el puerto 3000. Ejecuta `lizard port 80 --service web` y luego `lizard redeploy web` |
+| Una página que no existe muestra el 404 propio de nginx | Lizard no sirve tu `404.html`. Para que lo haga, consulta [rutas y 404](/framework-guides/static-sites#routes) |
+| Una variable está vacía en el código del servidor | Léela con `process.env`, no con `import.meta.env` |
+| Una página estática muestra el valor anterior | Solo cambia con una compilación nueva. Haz commit del nuevo `.env.production` y luego haz push o ejecuta `lizard up --service web` |
 
-Usa solo el comando para el modo que hayas elegido. Deja sin configurar las anulaciones del comando del servicio para la detección de lizardpack. Lee `lizard logs --build --service web --json` y luego revisa los logs del entorno de ejecución y la URL en vivo.
+## Consulta también [#related]
 
-<span id="variables-sessions-and-routes" />
-
-## Variables, sesiones y rutas
-
-Los valores usados para generar HTML estático requieren una nueva compilación cuando cambian. El código del servidor puede leer variables de ejecución mediante los mecanismos compatibles con tu versión de Astro; configúralas en [variables y secretos](/variables). Los valores visibles en el navegador no deben contener credenciales.
-
-Si tu aplicación usa sesiones, elige un almacenamiento que se adapte a reinicios y múltiples réplicas. No dependas del sistema de archivos del contenedor como un almacén compartido y duradero. Consulta [almacenamiento y recuperación](/platform/storage-and-recovery).
-
-Para un sitio de contenido estático, prueba una URL inexistente y usa [rutas estáticas y 404](/framework-guides/static-routing) para devolver el estado correcto. Si una implementación SSR se detiene o no sirve rutas, verifica que `dist/server/entry.mjs` exista, que el adaptador use el modo standalone y que el puerto del servicio sea `3000`.
-
-Consulta [versiones probadas y resultados en la nube](/framework-guides/validation) para las comprobaciones de implementación del 9 de septiembre de 2026 y sus límites.
+- [Docusaurus, VitePress, Hugo](/framework-guides/static-sites): otros sitios estáticos
+- [Dominios y redes](/networking): usa tu propio dominio
+- [Variables](/variables)
+- [Versiones probadas](/framework-guides/validation)

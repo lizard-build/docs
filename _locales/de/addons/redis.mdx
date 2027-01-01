@@ -1,94 +1,111 @@
 ---
-title: "Managed Redis: Verbindungs-URL und Persistenz"
-description: "Fügen Sie auf Lizard eine Redis-8-Instanz für Caching, Warteschlangen, Rate Limiting und Pub/Sub hinzu, verbinden Sie sie per Verweis und erfahren Sie, was passiert, wenn der Arbeitsspeicher ausgeht."
+title: "Managed Redis: Cache, Warteschlange und Sessions"
+description: "Redis-Instanz auf Lizard anlegen, App mit Node.js oder Python per Referenz verbinden, als Cache oder Warteschlange nutzen und wissen, wann Daten verloren gehen."
 ---
-
-<span id="managed-redis" />
 
 # Managed Redis
 
-Managed Redis auf Lizard (lizard.build) ist ein Redis-Server für Caching, Warteschlangen, Rate Limiting und Pub/Sub. Neue Instanzen laufen standardmäßig mit Redis 8. Fügen Sie eine mit `lizard add redis` hinzu; Ihre Services lesen `REDIS_PRIVATE_URL` oder `REDIS_URL` über einen Verweis wie `${{redis.REDIS_PRIVATE_URL}}`. Die Instanz hat keine Eviction-Richtlinie und keine Append-only-Datei. Speichern Sie darin nur Daten, die sich neu aufbauen lassen. Einen Überblick und die Preise finden Sie auf der [Seite zu Managed Redis](https://lizard.build/de/redis).
+Legen Sie in Ihrem Projekt eine Redis-Instanz für Cache, Warteschlange, Rate-Limits oder Sessions an. Sie brauchen [Lizard CLI](/install) und ein Projekt mit einer App, die hier `web` heißt.
 
-<span id="provision" />
+> Redis kann die neuesten Schreibvorgänge verlieren, wenn es neu startet oder der Arbeitsspeicher voll ist. Speichern Sie Daten, die nicht verloren gehen dürfen, in [Managed Postgres](/addons/postgres).
 
-## Bereitstellen
+## 1. Instanz anlegen [#1-create-it]
 
 ```bash
 lizard add redis
 ```
 
-Das erste Redis-Add-on heißt `redis`, daher funktioniert `${{redis.REDIS_URL}}` sofort.
+Die erste heißt `redis` und läuft mit Redis 8, in `us-east-1`, wenn Sie nicht `--region` angeben.
 
-<span id="environment-variables" />
-
-## Umgebungsvariablen
-
-| Variable | Beschreibung |
-|----------|-------------|
-| `REDIS_URL` | Vollständige Verbindungszeichenfolge über den öffentlichen Endpunkt (`redis://…`) |
-| `REDIS_PRIVATE_URL` | Verbindungszeichenfolge über das private Netzwerk des Projekts (`<name>.lizard.internal:6379`) |
-
-Beide Zeichenfolgen haben die Form `redis://default:<password>@<host>:<port>`. Die private funktioniert nur von Services im selben Projekt und in derselben Region aus; siehe [privates Netzwerk](/networking#private-networking). Ein Service in einer anderen Region muss `REDIS_URL` verwenden. Damit er die private URL nutzen kann, erstellen Sie Redis in seiner Region mit `lizard add redis --region <code>`. `<name>` ist der Name, den das Add-on beim Vergeben der privaten Adresse hatte, `redis` für das erste; eine Umbenennung ändert ihn nicht.
-
-<span id="connect-a-service" />
-
-## Einen Service verbinden
+## 2. App verbinden [#2-connect-your-app]
 
 ```bash
-lizard secrets set REDIS_URL='${{redis.REDIS_PRIVATE_URL}}' --service api
-lizard redeploy --service api
+lizard secrets set REDIS_URL='${{redis.REDIS_PRIVATE_URL}}' --service web
 ```
 
-Der Verweis wird beim Bereitstellen aufgelöst; Services erhalten die aktuellen Werte des Addons beim nächsten Deploy. Verwenden Sie `REDIS_URL` für Clients außerhalb des Projekts oder in einer anderen Region. Jeder Service im Projekt erhält außerdem die öffentliche `REDIS_URL` des Addons mit der niedrigsten Priorität; ein expliziter Verweis überschreibt sie.
+Das gibt der App `web` die private Adresse und startet sie neu. Lesen Sie sie in Ihrem Code. Das Paket heißt für Node.js und für Python `redis`:
 
-<span id="memory-and-durability" />
-<span id="does-managed-redis-keep-data" />
+```ts
+import { createClient } from 'redis';
 
-## Behält Managed Redis Daten?
+const redis = createClient({ url: process.env.REDIS_URL });
+await redis.connect();
+await redis.set('greeting', 'hello', { EX: 60 });
+console.log(await redis.get('greeting'));
+```
 
-Managed Redis speichert nicht jeden Schreibvorgang dauerhaft. Managed Redis hat keine Eviction-Richtlinie und keine Append-only-Datei. Wenn der Arbeitsspeicher ausgeht, startet die Instanz neu, und kürzlich geschriebene Daten können verloren gehen. Verwenden Sie sie für Daten, die sich neu aufbauen lassen, und speichern Sie Daten, die Sie nicht verlieren dürfen, in [Managed Postgres](/addons/postgres).
+```python
+import os
+import redis
 
-<span id="common-uses" />
+r = redis.from_url(os.environ["REDIS_URL"], decode_responses=True)
+r.set("greeting", "hello", ex=60)
+print(r.get("greeting"))
+```
 
-## Häufige Anwendungsfälle
-
-- **Cache** — speichert berechnete Ergebnisse anhand der Anfrage.
-- **Warteschlange / Worker**: Kombinieren Sie Redis mit einem [Service im Worker-Modus](/deploy/workers), der Jobs verarbeitet. [Einen Queue-Consumer ausführen](/deploy/workers#run-a-queue-consumer) zeigt das Beispiel redis-worker Schritt für Schritt.
-- **Rate Limiting / Sitzungen** — schneller gemeinsam genutzter Status über [Replikate](/deploy/scaling) hinweg.
+## 3. Von Ihrem Computer aus öffnen [#3-open-it-from-your-computer]
 
 ```bash
-# A worker that drains a Redis queue
-lizard add -r your-org/worker -n jobs --no-deploy
-lizard service set jobs --set containerPort=0
+lizard run --service redis -- sh -c 'redis-cli -u "$REDIS_URL"'
+```
+
+Dafür brauchen Sie `redis-cli` auf Ihrem Computer. Im Dashboard öffnen Sie die Datenbank, um ihre Schlüssel zu durchsuchen.
+
+## Welche Adresse verwende ich? [#which-address-do-i-use]
+
+| Variable | Erreichbar von | Form |
+|---|---|---|
+| `REDIS_PRIVATE_URL` | Diensten im selben Projekt und in derselben Region | `redis://default:…@redis.lizard.internal:6379` |
+| `REDIS_URL` | überall | `redis://default:…@<host>:<port>` |
+
+Redis auf Lizard verwendet kein TLS. Eine URL, die mit `rediss://` beginnt, funktioniert deshalb nicht. Bevorzugen Sie die private Adresse: Ihr Datenverkehr bleibt im Netzwerk von Lizard.
+
+## Als Warteschlange nutzen [#use-it-as-a-queue]
+
+Betreiben Sie den Consumer als [Worker](/deploy/workers), also als Dienst ohne Port:
+
+```bash
+lizard add --service jobs
 lizard secrets set REDIS_URL='${{redis.REDIS_PRIVATE_URL}}' --service jobs
-lizard redeploy --service jobs
+lizard up --service jobs --port 0
 ```
 
-<span id="browse-keys" />
+Das [Beispiel für eine Warteschlange](/deploy/workers#example-a-redis-queue) enthält den Code eines kleinen Consumers.
 
-## Schlüssel durchsuchen
+## Was passiert, wenn der Arbeitsspeicher voll ist? [#what-happens-when-memory-is-full]
 
-Öffnen Sie den **Redis-Browser** im Dashboard (`lizard open`), um Schlüssel und Werte zu prüfen. Für lokalen Zugriff mit den Verbindungswerten des Addons:
+Redis hat keine Eviction-Policy: Es löscht keine alten Schlüssel, um Platz zu schaffen. Überschreitet es sein Limit für den Arbeitsspeicher, am Anfang 4 GB, startet es mit dem letzten Snapshot auf der Festplatte neu. Schreibvorgänge nach diesem Snapshot sind verloren. Zwei Dinge verhindern das:
 
-```bash
-lizard run --service redis -- sh -c 'exec redis-cli -u "$REDIS_URL"'
+- Geben Sie jedem Cache-Schlüssel eine Lebensdauer, wie `EX: 60` oben.
+- Beobachten Sie den Arbeitsspeicher mit `lizard metrics --service redis`. Mit einem bezahlten Plan können Sie ihn mit `lizard scale --service redis --memory 8192` erhöhen.
+
+Redis speichert Snapshots nach seinen Standardregeln und führt keine Append-only-Datei. Ein Neustart kann deshalb jederzeit die neuesten Schreibvorgänge verlieren.
+
+## Version wählen [#choose-the-version]
+
+Die CLI legt Redis 8 an. Für 7 oder 7.4 verwenden Sie die REST API. `PROJECT_ID` ist die `projectId`, die `lizard status --json` in einem [verknüpften Ordner](/cli/projects#lizard-link) ausgibt.
+
+```bash tab=rest
+curl -X POST https://lizard.build/api/projects/$PROJECT_ID/addons \
+  -H "Authorization: Bearer $LIZARD_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{"type": "redis", "config": {"version": "7.4"}}'
 ```
 
-<span id="grow-storage" />
+Das Dashboard legt Redis 7 an.
 
-## Speicher erweitern
+## Wenn etwas nicht klappt [#if-something-goes-wrong]
 
-```bash
-lizard scale --service redis --storage 4096
-```
+| Was Sie sehen | Was Sie tun |
+|---|---|
+| `ENOTFOUND redis.lizard.internal` | Die private Adresse funktioniert nur von Diensten im selben Projekt und in derselben Region aus. Verwenden Sie `REDIS_URL`. |
+| `NOAUTH Authentication required` | Das Passwort fehlt. Verwenden Sie die ganze URL aus der Variablen. |
+| Schlüssel sind weg | Sie sind abgelaufen, oder Redis wurde neu gestartet. Suchen Sie in `lizard logs --service redis` nach einem Neustart und prüfen Sie den Arbeitsspeicher. |
+| `Storage resize must grow the volume` | Die Festplatte hat schon 1 GB. Wählen Sie 2048 oder mehr. |
 
-Der Speicher lässt sich nur vergrößern. Erlaubte Größen sind 512, 1024, 2048, 4096, 8192 oder 16384 MB. Beim Vergrößern stoppt Lizard Redis, kopiert die Daten auf ein größeres Volume und startet Redis wieder. Rechnen Sie also mit einer kurzen Ausfallzeit. Setzen Sie eine pausierte Instanz vorher mit [`lizard resume`](/cli/pause) fort.
+## Siehe auch [#related]
 
-<span id="see-also" />
-
-## Siehe auch
-
-- [Managed Addons](/addons) — Benennung, Verweise und die Browser im Dashboard.
-- [Background Workers](/deploy/workers) — Redis mit einem Worker kombinieren, der eine Warteschlange verarbeitet.
-
-`lizard run --service redis` startet den Befehl auf Ihrem Rechner mit den öffentlichen Verbindungswerten des Addons. Installieren Sie `redis-cli` lokal.
+- [Worker](/deploy/workers): einen Queue-Consumer ausführen.
+- [Datenbanken](/addons): Namen, Größen und Adressen.
+- [Variablen](/variables): wie Referenzen funktionieren.
+- [Skalierung und Regionen](/deploy/scaling): Schlafmodus, Pause und Arbeitsspeicher.

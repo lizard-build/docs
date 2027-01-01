@@ -1,0 +1,628 @@
+---
+title: "Lizard SDK: apps, bases de datos, navegadores, facturación"
+description: "Métodos de Lizard SDK fuera de sandboxes, en TypeScript y Python: proyectos, apps, bases de datos, variables, dominios, navegadores, claves de API, métricas y facturación."
+---
+
+# Métodos de la plataforma
+
+El cliente `lizard` gestiona más que sandboxes: proyectos, apps, bases de datos, navegadores, claves de API y facturación. Necesitas el SDK y una clave: consulta [Instala el SDK y define la clave](/sandboxes/sdk-reference#install).
+
+```ts
+import { Lizard } from '@lizard-build/sdk';
+
+const lizard = new Lizard({ project: 'my-project' });
+const projectId = await lizard.projectId();
+```
+
+```python
+from lizard import Lizard
+
+lizard = Lizard(project="my-project")
+project_id = lizard.project_id()
+```
+
+Los ejemplos siguientes usan este cliente y este ID. Salvo los de navegadores, los métodos no usan el proyecto del cliente: reciben un ID.
+
+| Grupo | Qué gestiona |
+|---|---|
+| [`projects`](#projects) | Proyectos, ajustes, logs |
+| [`services`](#apps) | Apps |
+| [`addons`](#databases), [`storage`](#object-storage) | Bases de datos y buckets |
+| [`secrets`](#variables), [`domains`](#domains) | Variables y dominios |
+| [`metrics`](#metrics), [`regions`](#regions) | Uso y ubicaciones |
+| [`browsers`](#browsers) | Chrome en la nube |
+| [`workspaces`](#workspaces), [`apiKeys`](#api-keys), [`billing`](#billing) | Cuenta |
+| [`github`, `githubActions`](#github) | Repositorios y runners |
+| [`platform`](#raw-http) | Cualquier otro endpoint |
+
+## Proyectos [#projects]
+
+| TypeScript | Python | Qué hace |
+|---|---|---|
+| `projects.list({ workspaceId })` | `projects.list(workspace_id=None)` | Lista los proyectos |
+| `projects.get(id)` | `projects.get(id)` | Lee uno |
+| `projects.create({ workspaceId, name })` | `projects.create(workspace_id=..., name=...)` | Crea uno. Los dos valores son obligatorios |
+| `projects.update(id, { name })` | `projects.update(id, name=...)` | Renombra uno |
+| `projects.delete(id)` | `projects.delete(id)` | Mueve uno a la papelera durante 3 días |
+| `projects.pause(id)`, `projects.resume(id)` | igual | Pausa o reanuda todas las apps, bases de datos y sandboxes. Los sandboxes que pausaste tú siguen en pausa. Devuelve `done` y `skipped` |
+| `projects.services(id)` | `projects.services(id)` | Lista `apps` y `addons` |
+| `projects.apply(id, config)` | `projects.apply(id, config)` | Cambia apps, bases de datos y variables en una sola llamada. `config` es el cuerpo de [Cambiar ajustes](/rest-api/platform#change-settings) |
+| `projects.logs(id, { service, level, limit, since, until })` | `projects.logs(id, service=None, level=None, limit=200, since=None, until=None)` | Lee las últimas líneas de log, hasta 1000 |
+| `projects.streamLogs(id)` | `projects.stream_logs(id)` | Sigue los logs en directo |
+| `projects.volumeLimits(id)` | `projects.volume_limits(id)` | Tamaños y precio de un nuevo [Persistent Volume](/sandboxes/volumes) |
+
+```ts
+const logs = await lizard.projects.logs(projectId, {
+  service: 'web',
+  level: 'error',
+});
+for (const line of logs) console.log(line.message);
+```
+
+```python
+logs = lizard.projects.logs(project_id, service="web", level="error")
+for line in logs:
+    print(line)
+```
+
+## Apps [#apps]
+
+El SDK llama servicio a una app.
+
+| TypeScript | Python | Qué hace |
+|---|---|---|
+| `services.list({ projectId })` | `services.list(project_id=...)` | Lista las apps de un proyecto |
+| `services.get(id)` | `services.get(id)` | Lee una, con `status` y `deployStatus` (Python `deploy_status`) |
+| `services.deploy(options)` | `services.deploy(...)` | [Despliega un repositorio](#deploy-an-app) |
+| `services.upload(options)` | `services.upload(...)` | [Despliega un archivo comprimido](#deploy-an-app) |
+| `services.redeploy(id)` | `services.redeploy(id)` | Vuelve a compilar y desplegar |
+| `services.restart(id)` | `services.restart(id)` | Reinicia sin compilar |
+| `services.update(id, changes, { revision, force })` | `services.update(id, changes, revision=None, force=False)` | Cambia [ajustes](/rest-api/platform#fields-of-an-app), como `startCommand`. Python acepta un diccionario con los mismos nombres |
+| `services.scale(id, { replicas, cpuMillis, memoryMi })` | `services.scale(id, replicas=None, cpu_millis=None, memory_mi=None)` | Define las copias, la CPU y la memoria. 1000 equivale a una vCPU |
+| `services.pause(id)`, `services.resume(id)` | igual | La detiene y la inicia de nuevo. Se conservan el dominio, las variables y el volumen |
+| `services.getSleep(id)` | `services.get_sleep(id)` | Lee el ajuste de inactividad |
+| `services.setSleep(id, { enabled, idleMinutes })` | `services.set_sleep(id, enabled=..., idle_minutes=None)` | [Duerme en inactividad](/deploy/scaling#sleep-when-idle) después de 5 a 1440 minutos, 10 de forma predeterminada. Necesita una sola réplica y un puerto |
+| `services.logs(id, { limit, since })` | `services.logs(id, limit=200, since=None)` | Lee las últimas líneas de log, hasta 1000 |
+| `services.history(id, { limit, before, level })` | `services.history(id, limit=None, before=None, level=None)` | Lee líneas anteriores por páginas: `entries` y `oldest` |
+| `services.streamLogs(id)` | `services.stream_logs(id)` | Sigue los logs en directo |
+| `services.buildLogs(buildId)` | `services.build_logs(build_id)` | Sigue una compilación |
+| `services.events(id, buildId)` | `services.events(id, build_id=None)` | Lista las últimas 10 compilaciones, o una por ID, con sus fallos |
+| `services.pods(id)` | `services.pods(id)` | Muestra cada copia en ejecución |
+| `services.delete(id)` | `services.delete(id)` | La elimina. Una app de GitHub desaparece de inmediato |
+
+`update` lanza `ConflictError` si alguien cambia el proyecto en el mismo momento. `force` omite esta comprobación.
+
+### Despliega una app [#deploy-an-app]
+
+| TypeScript | Python | Predeterminado | Qué hace |
+|---|---|---|---|
+| `projectId` | `project_id` | obligatorio | Dónde va la app |
+| `name` | `name` | obligatorio | Si ya existe una app con este nombre, se actualiza y se vuelve a desplegar |
+| `repoUrl` | `repo_url` | ninguno | `https://github.com/your-org/your-app`. Sin este valor, obtienes una app vacía |
+| `branch` | `branch` | `main` | Rama que se compila |
+| `rootDirectory` | `root_directory` | la raíz | Carpeta del repositorio que se compila |
+| `dockerfilePath` | `dockerfile_path` | detectado | Dockerfile con el que se compila |
+| `buildCommand` | `build_command` | detectado | Compila la app |
+| `startCommand` | `start_command` | detectado | Inicia la app |
+| `preDeployCommand` | `pre_deploy_command` | ninguno | Se ejecuta antes del comando de inicio cada vez que se inicia un contenedor. Necesita un comando de inicio |
+| `port` | `port` | `3000` | Puerto en el que escucha la app. `0` = un worker |
+| `envVars` | `env_vars` | ninguno | Variables |
+| `cpuLimit`, `memoryLimit` | `cpu_limit`, `memory_limit` | `4000m`, `4Gi` | Límites. En la prueba, `2000m` de CPU |
+| `region` | `region` | `us-east-1` | Dónde se ejecuta |
+| `skipInitialDeploy` | `skip_initial_deploy` | `false` | La crea sin desplegarla |
+| `waitForDeploy` | `wait_for_deploy` | `false` | Devuelve el control solo cuando la app está en ejecución |
+
+`sourceType` (Python `source_type`) es `github` y no hace falta cambiarlo. `upload` acepta `source`, los bytes de un `.tar.gz`, y `projectId`, `name`, los tres comandos, `port` y `region` de esta tabla. `serviceId` (Python `service_id`) en lugar de `name` elige una app que ya existe.
+
+```ts
+const deploy = await lizard.services.deploy({
+  projectId,
+  name: 'web',
+  repoUrl: 'https://github.com/your-org/your-app',
+});
+for await (const line of deploy.logs()) process.stdout.write(line);
+const { url } = await deploy.wait();
+console.log(url);
+```
+
+```python
+deploy = lizard.services.deploy(
+    project_id=project_id,
+    name="web",
+    repo_url="https://github.com/your-org/your-app",
+)
+for line in deploy.logs():
+    print(line, end="")
+print(deploy.wait()["url"])
+```
+
+`deploy`, `upload` y `redeploy` devuelven de inmediato un `DeployHandle`:
+
+| TypeScript | Python | Qué hace |
+|---|---|---|
+| `deploy.serviceId` | `deploy.service_id` | El ID de la app |
+| `deploy.logs()` | `deploy.logs()` | Sigue el log de compilación hasta el final |
+| `deploy.wait({ timeoutMs, pollMs })` | `deploy.wait(timeout_ms=600000, poll_ms=3000)` | Espera hasta que la app esté en ejecución. Devuelve `url` y `status` |
+
+`wait` lanza `LizardError` si falla la compilación o la app, y `TimeoutError` después de 10 minutos.
+
+## Bases de datos [#databases]
+
+El SDK llama complemento (addon) a una base de datos o a un almacenamiento de objetos. `type` es `postgres`, `redis` o `s3`. Consulta [Bases de datos](/addons).
+
+| TypeScript | Python | Qué hace |
+|---|---|---|
+| `addons.list({ projectId })` | `addons.list(project_id=...)` | Los lista, en TypeScript con su `connection` |
+| `addons.get(projectId, addonId)` | `addons.get(project_id, addon_id)` | Lee uno |
+| `addons.create(options)` | `addons.create(...)` | Crea uno. Las opciones están más abajo |
+| `addons.resize(projectId, addonId, { vcpu, memoryMb, storageGb })` | `addons.resize(project_id, addon_id, cpu_millis=None, memory_mi=None, storage_mi=None)` | Cambia la CPU, la memoria o el disco. El disco solo puede crecer. En la prueba no se puede ampliar nada |
+| `addons.rename(projectId, addonId, name)` | `addons.rename(project_id, addon_id, name)` | Lo renombra. Cambia también las referencias con el nombre anterior |
+| `addons.secrets(projectId, addonId)` | `addons.secrets(project_id, addon_id)` | Lista sus variables, como `DATABASE_URL` |
+| `addons.pause(projectId, addonId)`, `addons.resume(...)` | igual | Detiene Postgres o Redis y lo inicia de nuevo |
+| `addons.getSleep(projectId, addonId)` | `addons.get_sleep(project_id, addon_id)` | Lee el ajuste de inactividad |
+| `addons.setSleep(projectId, addonId, { enabled, idleMinutes })` | `addons.set_sleep(project_id, addon_id, enabled=..., idle_minutes=None)` | Duerme en inactividad: Postgres 14 o posterior, y Redis |
+| `addons.redeploy(projectId, addonId)` | `addons.redeploy(project_id, addon_id)` | Inicia de nuevo uno cuyo `status` es `failed` |
+| `addons.logs(projectId, addonId)` | `addons.logs(project_id, addon_id)` | Sigue sus logs. El bucle no termina solo |
+| `addons.delete(projectId, addonId)` | `addons.delete(project_id, addon_id)` | Lo mueve a la papelera durante 3 días |
+
+| `create` en TypeScript | Python | Predeterminado | Qué hace |
+|---|---|---|---|
+| `projectId` | `project_id` | obligatorio | Dónde va |
+| `type` | `type` | obligatorio | `postgres`, `redis` o `s3` |
+| `name` | `name` | el tipo | Su nombre, con un sufijo si el predeterminado ya está en uso |
+| `version` | `version` | Postgres 18, Redis 8 | Versión mayor |
+| `region` | `region` | `us-east-1` | Dónde se ejecuta |
+| `vcpu` | `cpu_millis` | según el tipo | CPU en vCPU enteras. En Python, 1000 equivale a una |
+| `memoryMb` | `memory_mi` | `4096` | Memoria en MB. Para `s3`, no indiques CPU ni memoria |
+| `storageGb` | `storage_mi` | Postgres y Redis 1 GB, `s3` 16 GB | Disco, hasta 16 GB. TypeScript cuenta en GB, Python en MB |
+
+```ts
+const db = await lizard.addons.create({ projectId, type: 'postgres' });
+await lizard.secrets.set(projectId, {
+  serviceId: deploy.serviceId,
+  key: 'DATABASE_URL',
+  value: '${{' + db.name + '.DATABASE_URL}}',
+});
+```
+
+```python
+db = lizard.addons.create(project_id=project_id, type="postgres")
+lizard.secrets.set(
+    project_id,
+    {"DATABASE_URL": "${{" + db.name + ".DATABASE_URL}}"},
+    service_id=deploy.service_id,
+)
+```
+
+## Almacenamiento de objetos [#object-storage]
+
+Para la mayoría de los casos, usa un cliente de S3 con las variables de `addons.secrets`. Estos dos métodos no necesitan ninguno:
+
+| TypeScript | Python | Qué hace |
+|---|---|---|
+| `storage.list(projectId, addonId, { bucket, prefix })` | `storage.list(project_id, addon_id, bucket="default", prefix=None)` | Lista los objetos, los primeros 1,000 como máximo |
+| `storage.upload(projectId, addonId, { key, source, bucket, contentType })` | `storage.upload(project_id, addon_id, key=..., source=..., bucket="default", content_type=...)` | Sube un objeto. Devuelve `key`, `etag`, `size` y `url` |
+
+```ts
+import { readFile } from 'node:fs/promises';
+
+await lizard.storage.upload(projectId, addonId, {
+  key: 'images/logo.png',
+  source: await readFile('logo.png'),
+  contentType: 'image/png',
+});
+```
+
+```python
+from pathlib import Path
+
+lizard.storage.upload(
+    project_id,
+    addon_id,
+    key="images/logo.png",
+    source=Path("logo.png").read_bytes(),
+    content_type="image/png",
+)
+```
+
+## Variables [#variables]
+
+Si no indicas un servicio, todas las apps del proyecto comparten la variable. Las apps en ejecución se reinician con los valores nuevos. [Variables](/variables) explica las referencias.
+
+| TypeScript | Python | Qué hace |
+|---|---|---|
+| `secrets.list(projectId, { serviceId })` | `secrets.list(project_id, service_id=None)` | Lista `key` y `value` |
+| `secrets.set(projectId, { key, value, serviceId })` | `secrets.set(project_id, {"KEY": "value"}, service_id=None)` | Define una. TypeScript también acepta un array, Python varias claves |
+| `secrets.delete(projectId, { key, serviceId })` | `secrets.delete(project_id, key, service_id=None)` | Elimina una |
+| `secrets.refs(projectId, serviceId)` | `secrets.refs(project_id, service_id=None)` | Lista las referencias que puedes usar |
+
+```ts
+await lizard.secrets.set(projectId, [
+  { key: 'LOG_LEVEL', value: 'info' },
+  { key: 'REGION', value: 'us' },
+]);
+```
+
+```python
+lizard.secrets.set(project_id, {"LOG_LEVEL": "info", "REGION": "us"})
+```
+
+## Dominios [#domains]
+
+| TypeScript | Python | Qué hace |
+|---|---|---|
+| `domains.list(serviceId)` | `domains.list(service_id)` | Lista los dominios de una app, cada uno con `verified` |
+| `domains.info(serviceId)` | `domains.info(service_id)` | Todo: los dominios, los pendientes y el estado del DNS |
+| `domains.add(serviceId, domain, { force })` | `domains.add(service_id, domain, force=False)` | Agrega tu dominio. Devuelve los registros DNS que debes crear. `force` se lo quita a otra app tuya |
+| `domains.verify(serviceId, domain)` | `domains.verify(service_id, domain)` | Comprueba el registro TXT de un dominio pendiente y lo activa |
+| `domains.generate(serviceId)` | `domains.generate(service_id)` | Le da a la app un dominio de `onlizard.com` |
+| `domains.delete(serviceId, hostname)` | `domains.delete(service_id, hostname)` | Quita un dominio |
+
+```ts
+const serviceId = deploy.serviceId;
+const records = await lizard.domains.add(serviceId, 'app.example.com');
+console.log(records); // create these at your DNS provider
+```
+
+```python
+service_id = deploy.service_id
+records = lizard.domains.add(service_id, "app.example.com")
+print(records)  # create these at your DNS provider
+```
+
+Cuando existan los registros, comprueba el dominio:
+
+```ts
+if (!records.verified) {
+  const check = await lizard.domains.verify(serviceId, records.domain);
+  console.log(check.verified);
+}
+```
+
+```python
+if not records.verified:
+    check = lizard.domains.verify(service_id, records.domain)
+    print(check.verified)
+```
+
+[Dominios y redes](/networking) explica los registros.
+
+## Métricas [#metrics]
+
+`range` es `1h` (el valor predeterminado), `6h`, `24h`, `7d`, `14d` o `30d`.
+
+| TypeScript | Python | Qué hace |
+|---|---|---|
+| `metrics.cpu(id, range)` | `metrics.cpu(id, range="1h")` | vCPU de una app a lo largo del tiempo |
+| `metrics.memory(id, range)` | `metrics.memory(id, range="1h")` | Memoria en bytes |
+| `metrics.network(id, range)` | `metrics.network(id, range="1h")` | `rx` y `tx` |
+| `metrics.disk(id, range)` | `metrics.disk(id, range="1h")` | `read` y `write` |
+| `metrics.all(id, range)` | `metrics.all(id, range="1h")` | Todas las anteriores en una sola llamada |
+| `metrics.service(id, range)` | `metrics.service(id, range="1h")` | La respuesta de la API REST para una app |
+| `metrics.addon(projectId, addonId, range)` | `metrics.addon(project_id, addon_id, range="1h")` | Lo mismo para una base de datos |
+| `metrics.project(id, { range, live })` | `metrics.project(id, range="1h", live=False)` | Lo mismo para todo lo que hay en un proyecto |
+| `metrics.cost(projectId, range)` | `metrics.cost(project_id, range="30d")` | Cuánto costó el proyecto, en `costUsd`. 30 días de forma predeterminada |
+
+```ts
+const cpu = await lizard.metrics.cpu(serviceId, '24h');
+console.log(cpu.length ? Math.max(...cpu.map(p => p.value)) : 'No samples');
+```
+
+```python
+cpu = lizard.metrics.cpu(service_id, range="24h")
+print(max((p.value for p in cpu), default="No samples"))
+```
+
+Un punto tiene `value` y una hora en segundos Unix: `t` en TypeScript, `ts` en Python.
+
+## Regiones [#regions]
+
+`lizard.regions.list()` lista las regiones. Envía el `id` de una como `region`. Para ver cuáles aceptan sandboxes nuevos, usa la [API REST](/rest-api/sandboxes#list-sandbox-regions).
+
+## Navegadores [#browsers]
+
+`lizard.browsers` inicia Chrome en la nube para Playwright, Puppeteer u otro cliente CDP. La guía es [Lizard Browsers](/browsers). Todavía no está en todas las cuentas: [únete a la lista de espera](https://lizard.build/browsers). Sin acceso, las llamadas lanzan `NotFoundError`.
+
+```ts
+const browser = await lizard.browsers.create({
+  country: 'us',
+  metadata: { job: 'crawl-42' },
+});
+console.log(browser.id, browser.status);
+await browser.stop();
+```
+
+```python
+browser = lizard.browsers.create(
+    country="us", metadata={"job": "crawl-42"}
+)
+print(browser.id, browser.status)
+browser.stop()
+```
+
+En Python, `with lizard.browsers.create() as browser:` detiene el navegador al final del bloque.
+
+### Métodos de navegadores [#browser-methods]
+
+| TypeScript | Python | Qué hace |
+|---|---|---|
+| `browsers.create(options)` | `browsers.create(...)` | Inicia un navegador. Devuelve el control cuando Chrome está en ejecución |
+| `browsers.get(id)` | `browsers.get(id)` | Lee uno |
+| `browsers.stop(id)` | `browsers.stop(id)` | Detiene uno y guarda su perfil, en unos 10 segundos |
+| `browsers.list(filters)` | `browsers.list(...)` | Una página de navegadores, con los detenidos y los fallidos al final |
+| `browsers.listPage(filters)` | `browsers.list_page(...)` | Una página y el cursor de la siguiente: `{ browsers, nextCursor }`, en Python una tupla |
+| `browsers.iterate(filters)` | `browsers.iterate(...)` | Todos los navegadores, página a página |
+| `browsers.limits({ projectId })` | `browsers.limits(project_id=None)` | Cuántos hay en ejecución: `running`, `runningLimit`, `unit`, `vcpuLimit` |
+| `browsers.countries()` | `browsers.countries()` | `countries` con `code` y `name`, `proxyPricePerGb` y `proxiesAvailable` |
+
+Los filtros son `projectId`, `status` (`running`, `stopped` o `all`, el predeterminado), `metadata`, `limit` (de 1 a 100, 50 de forma predeterminada) y `cursor`. En `metadata`, un texto debe coincidir, y `true` significa que la etiqueta existe.
+
+`create`, `get`, `list` e `iterate` devuelven objetos `Browser` con estos métodos. Cada uno existe también en `browsers` con el ID como primer argumento, como `browsers.getProxy(id)`.
+
+| TypeScript | Python | Qué hace |
+|---|---|---|
+| `browser.stop()` | `browser.stop()` | Lo detiene y guarda su perfil |
+| `browser.getProxy()` | `browser.get_proxy()` | Cómo sale a internet: `mode`, `country`, `proxy` y `exitIp`, la dirección que ven los sitios |
+| `browser.setProxy(change)` | `browser.set_proxy(...)` | [Cambia el proxy](/browsers/proxies#change-the-proxy-while-it-runs): `{ country }`, `{ proxy }`, `{ rotate: true }` o `{ mode: 'direct' }`. Python: `country`, `proxy`, `rotate=True` o `direct=True` |
+| `browser.rotateProxy()` | `browser.rotate_proxy()` | Obtiene una dirección nueva en el mismo país. Necesita un proxy residencial de Lizard |
+| `browser.downloads()` | `browser.downloads()` | Lista los archivos descargados, los más recientes primero: `name`, `size`, `modifiedAt` |
+| `browser.download(name)` | `browser.download(name)` | Los bytes de uno |
+| `browser.upload(name, data)` | `browser.upload(name, data)` | Envía un archivo de hasta 25 MB. Devuelve `path`, `name` y `size` |
+
+### Opciones de navegadores [#browser-options]
+
+| TypeScript | Python | Predeterminado | Qué hace |
+|---|---|---|---|
+| `projectId` | `project_id` | el proyecto del cliente | A qué proyecto pertenece el navegador |
+| `country` | `country` | el del perfil | Sale por un [proxy residencial](/browsers/proxies) en este país, como `us`. `null` (Python `None`) significa sin proxy |
+| `proxy` | `proxy` | ninguno | La URL de tu propio proxy |
+| `profile` | `profile` | ninguno | Nombre o ID de un [perfil](#browser-profiles), o `new` |
+| `size` | `size` | `medium` | `small`, `medium`, `large` o `big`. En la prueba, `small` o `medium` |
+| `timeoutMinutes` | `timeout_minutes` | `60` | Lo detiene después de este tiempo, hasta 10,080. `0` significa sin límite. En la prueba, 60 como máximo |
+| `solveCaptchas` | `solve_captchas` | `true` | Resuelve reCAPTCHA v2 y Cloudflare Turnstile |
+| `viewport` | `viewport` | 1920 por 1080 | Tamaño de la página: `{ width, height }`, de 640 por 480 a 3840 por 2160 |
+| `fixedViewport` | `fixed_viewport` | `true` | Mantiene las páginas en este tamaño, pida lo que pida tu código |
+| `allowResizing` | `allow_resizing` | `false` | Permite que tu código cambie el tamaño de la ventana. Los sitios pueden notarlo |
+| `metadata` | `metadata` | ninguno | Hasta 10 etiquetas: nombres de hasta 64 caracteres, valores de hasta 256 |
+| `idempotencyKey` | `idempotency_key` | ninguno | La misma solicitud con la misma clave en un plazo de 24 horas devuelve el primer navegador |
+
+### Campos de navegadores [#browser-fields]
+
+| TypeScript | Python | Qué contiene |
+|---|---|---|
+| `id`, `region`, `size` | igual | Qué es |
+| `status` | `status` | `starting`, `running`, `pausing`, `paused`, `resuming`, `stopped` o `failed` |
+| `error` | `error` | Por qué falló |
+| `cdpUrl` | `cdp_url` | La dirección para Playwright y Puppeteer |
+| `liveUrl` | `live_url` | Una página que muestra el navegador |
+| `desktopUrl` | `desktop_url` | El escritorio en el que se ejecuta |
+| `country`, `proxy` | igual | Cómo sale a internet. El proxy no incluye la contraseña |
+| `profileId`, `profileName` | `profile_id`, `profile_name` | Su perfil |
+| `solveCaptchas`, `viewport`, `fixedViewport`, `allowResizing`, `metadata` | en snake case | Sus opciones |
+| `createdAt`, `stoppedAt`, `expiresAt` | `created_at`, `stopped_at`, `expires_at` | Fechas y horas como texto ISO |
+| `durationSeconds` | `duration_seconds` | Cuánto tiempo lleva en ejecución |
+| `pricePerHour`, `browserCost` | `price_per_hour`, `browser_cost` | Dólares estadounidenses: por hora y el total hasta ahora |
+| `proxyBytes`, `proxyCost` | `proxy_bytes`, `proxy_cost` | Tráfico del proxy residencial y su costo |
+
+Las tres URL contienen un token de acceso, así que trátalas como contraseñas. `console.log` y `print` de Python las ocultan cuando imprimes un navegador.
+
+### Perfiles de navegador [#browser-profiles]
+
+Un [perfil](/browsers/profiles) conserva las cookies y los inicios de sesión entre navegadores. `ref` es su nombre o su ID.
+
+| TypeScript | Python | Qué hace |
+|---|---|---|
+| `browsers.profiles.create({ name, country, projectId })` | `browsers.profiles.create(name=None, country=None, project_id=None)` | Crea uno. Sin un nombre, recibe uno aleatorio |
+| `browsers.profiles.get(ref)` | `browsers.profiles.get(ref)` | Lee uno |
+| `browsers.profiles.list({ query, projectId, limit, cursor })` | `browsers.profiles.list(query=None, project_id=None, limit=None, cursor=None)` | Una página, los más recientes primero. `query` es una parte del nombre |
+| `browsers.profiles.listPage(filters)` | `browsers.profiles.list_page(...)` | Una página y el cursor de la siguiente: `{ profiles, nextCursor }`, en Python una tupla |
+| `browsers.profiles.iterate(filters)` | `browsers.profiles.iterate(...)` | Todos los perfiles, página a página |
+| `browsers.profiles.rename(ref, name)` | `browsers.profiles.rename(ref, name)` | Renombra uno |
+| `browsers.profiles.update(ref, { name, country })` | `browsers.profiles.update(ref, name=None, country=...)` | Cambia el nombre o el país. `null` (Python `None`) quita el país |
+| `browsers.profiles.delete(ref)` | `browsers.profiles.delete(ref)` | Elimina uno con sus cookies e inicios de sesión |
+
+`get`, `rename`, `update` y `delete` buscan un nombre en el proyecto del cliente. Para buscar en otro, agrega `{ projectId }` como último argumento, en Python `project_id`.
+
+```ts
+await lizard.browsers.profiles.create({ name: 'shop', country: 'us' });
+const browser = await lizard.browsers.create({ profile: 'shop' });
+```
+
+```python
+lizard.browsers.profiles.create(name="shop", country="us")
+browser = lizard.browsers.create(profile="shop")
+```
+
+Un perfil tiene `id`, `name`, `projectId`, `region`, `country`, `createdAt`, `lastUsedAt`, `inUseBy` (el ID del navegador que lo usa ahora) y `lastLocation` (`mode` y `country` de su último navegador). Python los escribe en snake case.
+
+## Espacios de trabajo [#workspaces]
+
+Un espacio de trabajo contiene proyectos. Dale uno a cada uno de tus usuarios, con una clave que solo acceda a ese espacio:
+
+```ts
+const workspace = await lizard.workspaces.create({ name: 'user-42' });
+const project = await lizard.projects.create({
+  workspaceId: workspace.id,
+  name: 'default',
+});
+const key = await lizard.apiKeys.create({
+  name: 'user-42',
+  workspaces: [workspace.id],
+});
+console.log(key.key); // shown only now
+```
+
+```python
+workspace = lizard.workspaces.create(name="user-42")
+project = lizard.projects.create(
+    workspace_id=workspace.id, name="default"
+)
+key = lizard.api_keys.create(name="user-42", workspaces=[workspace.id])
+print(key.key)  # shown only now
+```
+
+Tú pagas lo que usa el espacio de trabajo. Ejecuta esto con una clave sin scopes.
+
+| TypeScript | Python | Qué hace |
+|---|---|---|
+| `workspaces.list()` | `workspaces.list()` | Lista aquellos a los que accede la clave |
+| `workspaces.find(nameOrSlugOrId)` | `workspaces.find(name_or_slug_or_id)` | Busca uno. `null` (Python `None`) si no hay ninguno |
+| `workspaces.create({ name })` | `workspaces.create(name=...)` | Crea uno |
+| `workspaces.pause(id)`, `workspaces.resume(id)` | igual | Lo mismo que para un proyecto, con todos los proyectos que contiene. Solo el propietario |
+| `workspaces.getLimits(id)` | `workspaces.get_limits(id)` | Sus límites y lo que está en uso. Una clave para proyectos sueltos no recibe el uso |
+| `workspaces.setLimits(id, limits)` | `workspaces.set_limits(id, ...)` | Define [límites](/platform/limits#workspace-limits): `maxRunningSandboxes`, `maxCpuVcpus`, `maxMemoryMb`, `maxDiskGb` (Python en snake case). `null` (Python `None`) quita uno. Solo el propietario |
+| `workspaces.delete(id, { force })` | `workspaces.delete(id, force=False)` | Elimina uno vacío. `force` elimina también sus proyectos. Solo el propietario |
+
+> Eliminar un espacio de trabajo también elimina para siempre los proyectos de su papelera. Con `force`, pierdes todos los proyectos con sus sandboxes, volúmenes y snapshots.
+
+## Claves de API [#api-keys]
+
+Estos métodos necesitan una clave sin scopes. [Claves de API](/api-keys#scopes) explica qué puede hacer una clave con scopes.
+
+| TypeScript | Python | Qué hace |
+|---|---|---|
+| `apiKeys.list()` | `api_keys.list()` | Lista las claves, sin mostrar las claves en sí |
+| `apiKeys.create({ name, projects, workspaces })` | `api_keys.create(name=..., projects=None, workspaces=None)` | Crea una para estos proyectos y espacios de trabajo. Sin ninguno de los dos, accede a toda tu cuenta |
+| `apiKeys.delete(id)` | `api_keys.delete(id)` | Elimina una |
+
+`create` también acepta `scopes` en lugar de `projects` y `workspaces`: la lista que usa la [API REST](/rest-api/platform#create-an-api-key). En Python, importa `ApiKeyScope` desde `lizard` y pasa `type="project"` o `type="workspace"` con el `id` correspondiente.
+
+## Facturación [#billing]
+
+Estos métodos necesitan una clave sin scopes, excepto `summary` y `live`. Algunos cobran en tu tarjeta, así que llámalos solo cuando lo pida el propietario de la cuenta. Consulta [Planes y facturación](/platform/billing).
+
+| TypeScript | Python | Qué hace |
+|---|---|---|
+| `billing.subscription({ workspaceId })` | `billing.subscription(workspace_id=None)` | El plan, la prueba, el uso de este período y el próximo cobro |
+| `billing.summary({ workspaceId, range })` | `billing.summary(workspace_id=..., range=None)` | Qué usó y cuánto costó cada proyecto |
+| `billing.live({ workspaceId })` | `billing.live(workspace_id=...)` | Qué está en ejecución ahora y su costo por hora. Solo el propietario |
+| `billing.transactions({ limit, cursor, includeUsage })` | `billing.transactions(limit=None, cursor=None, include_usage=False)` | Los cambios de saldo, por páginas, sin los pagos de Pro |
+| `billing.balance()` | `billing.balance()` | El saldo y el costo por hora, para Enterprise |
+| `billing.startCheckout({ returnUrl, tier })` | `billing.start_checkout(return_url=None, tier=None)` | La `url` de una página para iniciar la prueba o un plan |
+| `billing.startProNow()` | `billing.start_pro_now()` | Termina la prueba y activa Pro. Cobra $19 |
+| `billing.changeTier(tier)` | `billing.change_tier(tier)` | Cambia a `pro`, `pro_99`, `pro_199` o `pro_499`. Subir de plan cobra en la tarjeta |
+| `billing.cancel()` | `billing.cancel()` | Cancela al final del período. Devuelve la fecha: `{ cancelAt }`, en Python el número |
+| `billing.resume()` | `billing.resume()` | Anula la cancelación |
+| `billing.redeemPromo(code)` | `billing.redeem_promo(code)` | Usa un código promocional |
+| `billing.paymentMethods()` | `billing.payment_methods()` | Lista las tarjetas |
+| `billing.removePaymentMethod(id)` | `billing.remove_payment_method(id)` | Quita una tarjeta. No es posible en Pro ni en la prueba |
+
+`startProNow` y `changeTier` pueden devolver el estado `requires_action`. En ese caso, una persona debe abrir `invoiceUrl` (Python `invoice_url`) y confirmar el pago. Un cambio a un plan más pequeño queda `scheduled` para el siguiente período. Durante la prueba, `changeTier` lanza `ConflictError` con `TRIAL_ACTIVE`.
+
+```ts
+const { period } = await lizard.billing.subscription();
+if (period) console.log(period.usedCents / 100, 'dollars used');
+```
+
+```python
+period = lizard.billing.subscription().period
+if period:
+    print(period.used_cents / 100, "dollars used")
+```
+
+## GitHub [#github]
+
+| TypeScript | Python | Qué hace |
+|---|---|---|
+| `github.status()` | `github.status()` | Si GitHub está conectado a la cuenta |
+| `github.installUrl()` | `github.install_url()` | La página que instala la GitHub App de Lizard. Ábrela en un navegador |
+| `github.checkout(serviceId, branch)` | `github.checkout(service_id, branch)` | Cambia una app a otra rama y la despliega. Devuelve un `DeployHandle` |
+| `githubActions.capacity()` | `github_actions.capacity()` | Cuántos jobs se iniciarían ahora en los [runners de Lizard](/ci/runners), para cada tamaño |
+
+`capacity()` necesita una clave sin scopes, y no todas las cuentas lo tienen: sin acceso lanza `NotFoundError`. La [página de REST](/rest-api/platform#get-runner-capacity) muestra sus campos. En Python, `capacity().size("medium")` devuelve un solo tamaño.
+
+## HTTP directo [#raw-http]
+
+`lizard.platform` llama a cualquier ruta de la [API REST](/rest-api) con tu clave. Lanza los mismos errores que los demás métodos.
+
+```ts
+const usage = await lizard.platform.get(
+  '/api/billing/summary?workspaceId=ws_123&range=7d',
+);
+```
+
+```python
+usage = lizard.platform.get(
+    "/api/billing/summary?workspaceId=ws_123&range=7d"
+)
+```
+
+| TypeScript | Python | Qué hace |
+|---|---|---|
+| `get(path)`, `delete(path, body)` | igual | Envía una solicitud, lee JSON |
+| `post(path, body)`, `put(path, body)`, `patch(path, body)` | igual | Envía JSON, lee JSON |
+| `request(method, path, body)` | ninguno | Lo mismo con cualquier método |
+| `bytes(path)` | `get_bytes(path)` | Lee un archivo |
+| `sendBytes(method, path, data, contentType)` | `send_bytes(method, path, data, content_type=...)` | Envía un archivo |
+| `postForm(path, form)` | `post_file(path, filename, data, extra=None)` | Envía un formulario con un archivo |
+| `events(path, { method, body })` | `events(path, method="GET", body=None)` | Lee un [stream](/rest-api#streaming): cada elemento tiene `event`, `data` e `id` |
+| `streamSse(path)` | `stream_sse(path)` | Lee solo los `data` de un stream |
+| `applyConfig(projectId, body)` | `apply_config(project_id, body)` | [Cambia ajustes](/rest-api/platform#change-settings) y lanza `ConfigApplyError` si falla un paso posterior |
+| ninguno | `close()` | Cierra las conexiones |
+
+Sin un cliente, crea tú el mismo objeto. TypeScript: `new PlatformClient({ apiKey })`. Python: `PlatformClient(ConnectionConfig(api_key="liz_..."))`, de `lizard.platform` y `lizard.config`.
+
+## Errores [#errors]
+
+Estos métodos lanzan los errores de [Métodos del SDK](/sandboxes/sdk-reference#errors) y uno más. `ConfigApplyError` significa que tu cambio está guardado, pero que falló un despliegue o un reinicio posterior. Lo pueden lanzar `projects.apply`, `services.update`, `services.scale`, `addons.create`, `addons.resize`, `secrets.set`, `secrets.delete` y `github.checkout`. Lee `result` antes de intentarlo de nuevo:
+
+```ts
+import { ConfigApplyError } from '@lizard-build/sdk';
+
+try {
+  await lizard.secrets.set(projectId, { key: 'LOG_LEVEL', value: 'info' });
+} catch (err) {
+  if (!(err instanceof ConfigApplyError)) throw err;
+  console.error(err.result);
+}
+```
+
+```python
+from lizard import ConfigApplyError
+
+try:
+    lizard.secrets.set(project_id, {"LOG_LEVEL": "info"})
+except ConfigApplyError as err:
+    print(err.result)
+```
+
+`sideEffectFailures` en el resultado indica qué falló. En TypeScript, `result` tiene el tipo `unknown`, así que haz un cast antes de leer el campo.
+
+## Ejecuta Lizard CLI desde código [#cli]
+
+`LizardCLI` ejecuta el comando `lizard` en esta máquina, sin un shell, y lee su [salida JSON](/cli/json). [Lizard CLI](/cli) debe estar instalada.
+
+| TypeScript | Python | Predeterminado | Qué hace |
+|---|---|---|---|
+| `executable` | `executable` | `lizard` | El comando |
+| `cwd` | `cwd` | la carpeta actual | Dónde se ejecuta |
+| `apiKey` | `api_key` | la sesión de la CLI | La clave |
+| `apiUrl` | `api_url` | ninguno | Otra dirección de la API |
+| `timeoutMs` | `timeout_ms` | `600000` | Cuánto puede durar |
+
+```ts
+import { LizardCLI } from '@lizard-build/sdk';
+
+const cli = new LizardCLI({ cwd: './my-app' });
+const result = await cli.run(['status']);
+if (result.code !== 0) throw new Error(result.stderr);
+console.log(result.events);
+```
+
+```python
+from lizard import LizardCLI
+
+cli = LizardCLI(cwd="./my-app")
+result = cli.run(["status"])
+if result.code != 0:
+    raise RuntimeError(result.stderr)
+print(result.events)
+```
+
+`run` también acepta `stdin`. Devuelve `code`, `stdout`, `stderr` y `events`, los objetos JSON que imprimió el comando. Un comando que falla no lanza una excepción: comprueba `code`. Un tiempo límite agotado o la falta de `lizard` sí pueden lanzarla.
+
+## Consulta también [#related]
+
+- [Métodos del SDK](/sandboxes/sdk-reference): sandboxes, volúmenes y programaciones.
+- [Endpoints de la plataforma](/rest-api/platform): lo mismo por HTTP.
+- [Claves de API](/api-keys): crea y limita una clave.

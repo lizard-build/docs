@@ -1,0 +1,125 @@
+---
+title: "Arregla un despliegue fallido: errores y causas"
+description: "Busca el mensaje de tu log de compilación o despliegue en Lizard y arréglalo: puerto, fallo al iniciar, errores de clonación, sin Dockerfile, compilación cancelada."
+---
+
+# Arreglar un despliegue fallido
+
+Empieza por el log de compilación. Contiene la compilación, el inicio de la versión nueva y, si la app falló, sus últimas 50 líneas:
+
+```bash
+lizard logs --build --service web
+```
+
+En el panel, abre el servicio y elige el despliegue en **Resumen**:
+
+![Detalles del despliegue del servicio web: estado Hecho, activador Git Push, rama main y el principio del log de compilación](/images/service-deploys.webp)
+
+Luego busca el mensaje más abajo. Un despliegue que falla no tumba una app con puerto y sin volumen: la versión anterior sigue en ejecución.
+
+| El log dice | Ve a |
+|---|---|
+| `Deploy is taking longer than expected` | [Nunca llega a estar operativa](#never-healthy) |
+| `Deploy failed: CrashLoopBackOff` | [La app se detiene al iniciarse](#crash) |
+| `OOMKilled` | [Sin memoria](#out-of-memory) |
+| `Could not clone the repository` | [Lizard no puede leer el repositorio](#clone) |
+| `not found` para `pnpm`, `bun`, una carpeta o una imagen | [La compilación falla](#build-fails) |
+| `Build cancelled: a newer deploy was triggered` | [Dos compilaciones](#two-builds) |
+| No hay ningún error, pero la URL no funciona | [En marcha, pero sin respuesta](#no-answer) |
+
+## Nunca llega a estar operativa [#never-healthy]
+
+La compilación termina bien, pero el log acaba con `Deploy is taking longer than expected`: la versión nueva no estuvo lista a tiempo. En una app web, lo que suele estar mal es el puerto. Compara el puerto que usa Lizard con el de tu log:
+
+```bash
+lizard port --service web
+lizard logs --service web
+```
+
+| Causa | Solución |
+|---|---|
+| La app escucha en otro puerto | Lee el puerto de `PORT` o defínelo: `lizard port 8000 --service web` y luego `lizard redeploy --service web`. |
+| La app escucha en `127.0.0.1` | Escucha en `0.0.0.0`. Por ejemplo: `uvicorn main:app --host 0.0.0.0 --port $PORT`. |
+| No es una app web | Conviértela en un [worker](/deploy/workers): `lizard port 0 --service web`, y vuelve a desplegar. |
+| La app tarda en iniciarse | Todavía puede llegar a iniciarse: revisa `lizard ps`. Para evitarlo, abre primero el puerto y carga los datos después. |
+
+Un servicio nuevo creado con `lizard up` recibe el puerto 3000 si ni `--port` ni una línea `EXPOSE` indican otro. Las apps de FastAPI, Django y Flask sin Dockerfile usan el 8000, PHP y `nginx` el 80, y muchas apps de Java el 8080.
+
+## La app se detiene al iniciarse [#crash]
+
+El log dice `Deploy failed: CrashLoopBackOff`, y después el código de salida y las últimas líneas de la app. Lee primero esas líneas.
+
+| Las últimas líneas dicen | Solución |
+|---|---|
+| Falta un módulo o un paquete | Agrégalo a `package.json` o `requirements.txt`. Las apps de Django y Flask necesitan `gunicorn` ahí. |
+| Falta una variable, o la URL de una base de datos está vacía | [Define la variable](/variables) o consulta [El valor está vacío o es antiguo](/variables#reference-not-applied). |
+| `bash: start.sh: No such file or directory` | Lizard no encontró ningún stack que conozca. Revisa `rootDirectory` o agrega un [Dockerfile](/deploy/dockerfile). |
+| Nada, y el código de salida es 0 | El programa terminó. Una app web o un worker debe seguir en ejecución. |
+
+Para un fallo posterior, ejecuta `lizard logs --restart latest --service web`.
+
+## Sin memoria [#out-of-memory]
+
+`OOMKilled (exit 137)` significa que la app usó más memoria que su límite. La [prueba](/platform/limits#trial) permite hasta 4096 MB por app. En Pro, puedes subirlo a 8192 MB:
+
+```bash
+lizard scale --service web --memory 8192
+```
+
+## Lizard no puede leer el repositorio [#clone]
+
+| El log dice | Solución |
+|---|---|
+| `branch "main" was not found` o `Remote branch main not found` | La rama tiene otro nombre: `lizard git checkout web master`. |
+| `the repository was not found` | Comprueba el propietario y el nombre. |
+| `the repository needs authentication or access was denied` | Ejecuta `lizard git connect`. Si GitHub ya está conectado, dale a la Lizard GitHub App acceso al repositorio en su configuración en GitHub. |
+| `the clone timed out` | Ejecuta `lizard redeploy --service web`. |
+
+## La compilación falla [#build-fails]
+
+| El log dice | Solución |
+|---|---|
+| `build context '…' does not exist in the source` | `rootDirectory` es incorrecto. Es una ruta desde la raíz del repositorio. |
+| `Dockerfile '…' not found` | `dockerfilePath` es una ruta desde `rootDirectory`, o desde la raíz si ese valor está vacío. |
+| `pnpm: not found` | Define los dos comandos: `lizard service set web --set buildCommand="pnpm run build" --set startCommand="pnpm start"`. |
+| `bun: not found` | Agrega un [Dockerfile](/deploy/dockerfile) que parta de una imagen de Bun. |
+| Una imagen como `python:3.11,<3-slim` o `node:lts/iron-slim` | Escribe un número sin más en `.python-version` o `.nvmrc`. Consulta [versiones de lenguajes](/concepts/build-pipeline#runtime-versions). |
+| `neither 'setup.py' nor 'pyproject.toml' found` | Agrega un `requirements.txt`, o un `uv.lock` junto a tu `pyproject.toml`. |
+| `Build timed out after 30 minutes` | Acorta la compilación o compila menos cosas en una misma imagen. |
+| Un error de tu propio script de compilación | Ejecuta el mismo comando en tu máquina, en una copia limpia del repositorio. |
+
+Después de corregir la configuración, ejecuta `lizard redeploy --service web`, salvo que [ya se haya iniciado una compilación](#two-builds). Después de corregir el código, haz push o ejecuta `lizard up`.
+
+## Lizard usa un Dockerfile que no es el mío [#lizard-uses-another-dockerfile-than-mine]
+
+Si el servicio tiene un comando de compilación o de inicio, Lizard escribe su propio Dockerfile. En un servicio de GitHub, también lo hace si tu Dockerfile solo copia archivos ya compilados. Para usar el tuyo, define `dockerfilePath`: consulta [Lizard no usa mi Dockerfile](/deploy/dockerfile#incomplete-dockerfile).
+
+## Dos compilaciones [#two-builds]
+
+El log de la primera compilación termina con `--- Build cancelled: a newer deploy was triggered ---`. No hay nada roto: se inició un segundo despliegue y reemplazó al primero. Ocurre a menudo cuando ejecutas `lizard redeploy` justo después de `lizard service set`.
+
+Cambiar el repositorio, la rama, `rootDirectory`, `dockerfilePath` o `buildCommand` ya inicia una compilación de un servicio en ejecución. Ejecuta `lizard redeploy` solo después de un cambio que espera al siguiente despliegue, como el puerto o `startCommand`. [¿Qué inicia una compilación?](/concepts/build-pipeline#what-starts-a-build) tiene la lista completa, y `lizard events` muestra si hay una compilación en curso.
+
+## En marcha, pero sin respuesta [#no-answer]
+
+| Qué ves | Causa y solución |
+|---|---|
+| HTTP 503 | Puede que la app esté en pausa. `lizard resume web`. |
+| No hay respuesta, y `lizard port` dice `worker mode` | El puerto es 0. Define uno real: `lizard port 3000 --service web`, y vuelve a desplegar. |
+| La versión anterior | El último despliegue falló, así que la versión anterior sigue en ejecución. Lee el log de compilación. |
+| Tu propio dominio no funciona, pero `onlizard.com` sí | Consulta [Dominios y redes](/networking#if-something-goes-wrong). |
+| Un cambio en la configuración no tiene efecto | Espera a un despliegue. Ejecuta `lizard redeploy --service web`. |
+
+## Se rechaza un comando [#a-command-is-refused]
+
+| Qué ves | Qué hacer |
+|---|---|
+| HTTP 402 con un enlace de Checkout | La cuenta no tiene plan. Ejecuta `lizard billing start`. |
+| `TRIAL_APP_LIMIT` o `TRIAL_ADDON_LIMIT` | Has alcanzado el [límite](/platform/limits) de la prueba. Elimina algo o activa Pro. |
+| `The app is paused: resume it first` | `lizard resume web` |
+| `No prior build to redeploy` | El servicio todavía no tiene código. Ejecuta `lizard up` o conecta un repositorio. |
+| `config revision mismatch` | Alguien cambió la configuración al mismo tiempo. Vuelve a ejecutar el comando. |
+
+## ¿Sigue sin funcionar? [#still-stuck]
+
+Escribe a [Soporte](/platform/support) con el nombre del proyecto y del servicio y las últimas líneas del log de compilación.

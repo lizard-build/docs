@@ -1,0 +1,146 @@
+---
+title: "Docusaurus, VitePress, Hugo oder reines HTML deployen"
+description: "Statische Website mit nginx und HTTPS hosten: Docusaurus, VitePress, Hugo und reines HTML, saubere URLs, echte 404-Seiten und eigene nginx-Konfiguration."
+---
+
+# Docusaurus, VitePress, Hugo
+
+Hosten Sie eine statische Website: Lizard baut sie und liefert die fertigen Seiten mit nginx über HTTPS aus. Docusaurus und VitePress erkennt es an der `package.json`, Hugo an seiner Konfigurationsdatei und reines HTML an `index.html`.
+
+## Bereitstellen [#deploy]
+
+Sie brauchen [Lizard CLI](/install) und ein Lizard-Konto mit Pro oder in der 7-tägigen Testphase. Führen Sie dies im Stammordner der Website aus:
+
+```bash
+lizard up --service web --port 80
+```
+
+Lizard lädt den Ordner hoch, baut ihn und gibt die Adresse der Website aus. Behalten Sie `--port 80` bei: nginx schreibt jeden anderen Port in seine Weiterleitungen, und diese Links lassen sich nicht öffnen.
+
+Soll stattdessen jeder Push auf `main` ein Deployment auslösen, [verbinden Sie GitHub](/deploy/github) und fügen Sie das Repository hinzu:
+
+```bash
+lizard git connect
+lizard add -r your-org/your-app -n web --no-deploy
+lizard port 80 --service web
+lizard redeploy web
+```
+
+Eine Seite ändert sich nur mit einem neuen Build. Ihre öffentliche Adresse kennt die Website nur aus der eigenen Konfiguration. Setzen Sie sie dort und stellen Sie neu bereit. Kanonische Links und die Sitemap verwenden diese Adresse.
+
+## Docusaurus [#docusaurus]
+
+Lizard führt das `build`-Skript aus und liefert den Ordner `build` aus. Setzen Sie die öffentliche Adresse in der Konfiguration:
+
+```js filename="docusaurus.config.js"
+module.exports = {
+  title: 'My docs',
+  url: 'https://docs.example.com',
+  baseUrl: '/',
+  trailingSlash: true,
+  presets: [['classic', { docs: {}, blog: false }]],
+};
+```
+
+Committen Sie `package-lock.json` oder `yarn.lock`. Für pnpm und Bun siehe [Paketmanager](/framework-guides/nodejs#package-managers). Ein [vollständiges Beispiel](https://github.com/lizard-build/docs/tree/main/_examples/docusaurus) finden Sie auf GitHub.
+
+## VitePress [#vitepress]
+
+Lizard findet das Skript, das `vitepress build` enthält, und liest daraus den Ordner der Dokumentation. Führen Sie `lizard up` neben `package.json` aus, nicht in `docs`:
+
+```json filename="package.json"
+{
+  "scripts": {
+    "docs:build": "vitepress build docs"
+  },
+  "devDependencies": {
+    "vitepress": "^1.6.4"
+  }
+}
+```
+
+Mit diesem Skript liefert Lizard `docs/.vitepress/dist` aus. Lassen Sie `outDir` auf dem Standardwert. `cleanUrls: true` funktioniert: `/guide` öffnet `guide.html`. Ein [vollständiges Beispiel](https://github.com/lizard-build/docs/tree/main/_examples/vitepress) finden Sie auf GitHub.
+
+## Hugo [#hugo]
+
+Lizard braucht eine Konfiguration wie `hugo.toml` und einen Ordner `content`. Es führt `hugo --minify` aus und liefert `public` aus:
+
+```toml filename="hugo.toml"
+baseURL = "https://www.example.com/"
+title = "My site"
+```
+
+- **Theme:** Laden Sie die Dateien des Themes mit hoch. Ein Git-Submodul, das nicht ausgecheckt ist, ist ein leerer Ordner. Hugo Modules funktionieren, wenn `go.mod` im Stammordner liegt.
+- **Hugo-Version:** Lizard verwendet eine aktuelle Version, die Sie nicht wählen können. Für eine feste Version schreiben Sie ein [Dockerfile](/deploy/dockerfile).
+- **`package.json`:** Eine Website, die auch Node.js-Pakete braucht, zum Beispiel für Tailwind CSS, braucht ebenfalls ein Dockerfile.
+
+Ein [vollständiges Beispiel](https://github.com/lizard-build/docs/tree/main/_examples/hugo) finden Sie auf GitHub.
+
+## Reines HTML [#html]
+
+Ein Ordner mit `index.html` und ohne `package.json` braucht keine Einrichtung. Lizard liefert jede Datei darin aus. Legen Sie dort also keine privaten Dateien ab.
+
+## Routen und 404-Seiten [#routes]
+
+| Website | `/guide` öffnet | Eine unbekannte Adresse liefert |
+|---|---|---|
+| Docusaurus, VitePress, Hugo, statisches Astro und SvelteKit | `guide.html` oder `guide/index.html` | Status 404 und die eigene Seite von nginx |
+| Reines HTML | `guide/index.html` | `index.html` mit Status 200 |
+| React und Vue mit Vite | `index.html` | `index.html` mit Status 200 |
+
+Um Ihre eigene `404.html` zu zeigen oder eine andere nginx-Regel zu ändern, legen Sie zwei Dateien im Stammordner der Website an. Das Dockerfile ist für eine Website, die mit npm gebaut wird, und braucht eine `package-lock.json`:
+
+```nginx filename="nginx.conf"
+server {
+  listen 80;
+  root /usr/share/nginx/html;
+  absolute_redirect off;
+  error_page 404 /404.html;
+  location / {
+    try_files $uri $uri.html $uri/ =404;
+  }
+}
+```
+
+```dockerfile filename="Dockerfile"
+FROM node:22-slim AS build
+WORKDIR /app
+COPY package.json package-lock.json ./
+RUN npm ci
+COPY . .
+RUN npm run build
+
+FROM nginx:alpine
+COPY --from=build /app/build /usr/share/nginx/html
+COPY nginx.conf /etc/nginx/conf.d/default.conf
+EXPOSE 80
+```
+
+Mit Yarn 1 kopieren Sie stattdessen `yarn.lock` und führen `yarn install --frozen-lockfile` aus. Setzen Sie den Build-Befehl und den Ordner Ihres Tools ein:
+
+| Tool | Build-Befehl | Zu kopierender Ordner |
+|---|---|---|
+| Docusaurus, SvelteKit mit `adapter-static` | `npm run build` | `/app/build` |
+| VitePress | `npm run docs:build` | `/app/docs/.vitepress/dist` |
+| Astro | `npm run build` | `/app/dist` |
+| Nuxt mit `nuxt generate` | `npm run build` | `/app/.output/public` |
+
+Tragen Sie `node_modules`, `.git` und den Ausgabeordner in `.dockerignore` ein. Ab dem nächsten Deployment verwendet Lizard das Dockerfile statt des eigenen Builds und übernimmt den Port aus `EXPOSE`.
+
+## Wenn etwas nicht klappt [#if-something-goes-wrong]
+
+| Was Sie sehen | Was Sie tun |
+|---|---|
+| Ein Link ohne Schrägstrich am Ende führt zu `:3000` | Führen Sie `lizard port 80 --service web` und dann `lizard redeploy web` aus |
+| `Welcome to nginx!` | Der Build hat in einen anderen Ordner geschrieben. Kehren Sie zum Standard-Ausgabeordner zurück |
+| Seiten ohne Styles | `baseUrl`, `base` oder `baseURL` passt nicht zur Adresse der Website |
+| `Hugo with package.json needs a Dockerfile` | Schreiben Sie ein Dockerfile, das die Pakete installiert und dann `hugo --minify` ausführt |
+| Die Sitemap enthält die falsche Adresse | Setzen Sie `url` oder `baseURL` und stellen Sie neu bereit |
+| Hugo baut eine Website ohne Seiten | Der Theme-Ordner ist leer. Führen Sie `git submodule update --init` aus und stellen Sie neu bereit |
+
+## Siehe auch [#related]
+
+- [Statischer Export mit Next.js](/framework-guides/nextjs#static-export)
+- [Astro](/framework-guides/astro) und [SvelteKit](/framework-guides/sveltekit)
+- [Domains und Netzwerk](/networking): eigene Domain verwenden
+- [Getestete Versionen](/framework-guides/validation)

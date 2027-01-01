@@ -1,0 +1,162 @@
+---
+title: "Pydantic AI सैंडबॉक्स: एजेंट के टूल क्लाउड में चलाएँ"
+description: "pydantic-ai-lizard से Pydantic AI एजेंट को Lizard सैंडबॉक्स दें: शेल और फ़ाइल टूल, आपके अपने टूल, विकल्प, और कई रन तक बना रहने वाला सैंडबॉक्स।"
+---
+
+# Pydantic AI
+
+`pydantic-ai-lizard` Pydantic AI एजेंट को काम करने की जगह के रूप में एक Lizard सैंडबॉक्स देता है। एजेंट और मॉडल कॉल आपके Python प्रोसेस में रहते हैं, और शेल कमांड और फ़ाइलें सैंडबॉक्स में जाती हैं।
+
+आपको Pro या 7 दिन के ट्रायल वाला Lizard अकाउंट, [API की](/api-keys), Python 3.11 या नया वर्शन, और अपने मॉडल की API की चाहिए।
+
+## 1. पैकेज इंस्टॉल करें [#1-install-the-package]
+
+```bash
+pip install pydantic-ai-lizard pydantic-ai-harness "pydantic-ai-slim[anthropic]"
+```
+
+`pydantic-ai-harness` में `Shell` और `FileSystem` टूल तैयार मिलते हैं। `pydantic-ai-lizard` Pydantic AI का 2.57 या उससे नया वर्शन लेता है, पर 3 से पहले का। इसे Lizard SDK भी 0.2 से पुराना चाहिए, इसलिए अगर आपके दूसरे कोड को SDK 1.0 चाहिए, तो अलग वर्चुअल एनवायरनमेंट इस्तेमाल करें।
+
+## 2. अपनी कीज़ सेट करें [#2-set-your-keys]
+
+```bash
+export LIZARD_API_KEY="liz_..."
+export LIZARD_PROJECT_ID="proj_123"
+export ANTHROPIC_API_KEY="sk-ant-..."
+```
+
+`LIZARD_PROJECT_ID` में प्रोजेक्ट की ID आती है, उसका नाम नहीं। [Lizard CLI](/install) इसे `lizard project list --json` से दिखाता है। ये कीज़ आपके प्रोसेस में रहती हैं। सैंडबॉक्स को सिर्फ़ वही मिलता है जो प्रोजेक्ट का डिफ़ॉल्ट [एनवायरनमेंट](/sandboxes/environments) उसे देता है: वेरिएबल, निर्देश और GitHub का एक्सेस।
+
+## 3. एजेंट चलाएँ [#3-run-an-agent]
+
+```python filename="agent.py"
+import asyncio
+
+from pydantic_ai import Agent
+from pydantic_ai_harness import FileSystem, Shell
+from pydantic_ai_lizard import LizardSandboxBackend
+
+agent = Agent("anthropic:claude-sonnet-5-6", capabilities=[Shell(), FileSystem()])
+
+
+async def main():
+    workspace = LizardSandboxBackend(lifetime_ms=600_000)
+    try:
+        result = await agent.run(
+            "Write fib.py that prints ten Fibonacci numbers, and run it.",
+            workspace=workspace,
+        )
+        print(result.output)
+    finally:
+        await workspace.destroy()
+
+
+asyncio.run(main())
+```
+
+सैंडबॉक्स रन के साथ, [`interpreter` टेम्प्लेट](/sandboxes/templates) से शुरू होता है, भले ही मॉडल फिर कोई टूल कॉल न करे। कमांड root के रूप में चलती हैं और `/workspace` में शुरू होती हैं।
+
+## कई रन के लिए एक ही सैंडबॉक्स रखें [#keep-one-sandbox-for-several-runs]
+
+एजेंट की capabilities में `LizardSandbox` जोड़ें। तब रन अपना सैंडबॉक्स बनाता है, और जो रन बातचीत आगे बढ़ाता है, वह उसी सैंडबॉक्स में चलता है। चरण 3 के इंपोर्ट रखें:
+
+```python
+from pydantic_ai_lizard import LizardSandbox
+
+lizard = LizardSandbox(lifetime_ms=1_800_000)
+agent = Agent(
+    "anthropic:claude-sonnet-5-6",
+    capabilities=[lizard, Shell(), FileSystem()],
+)
+
+
+async def main():
+    first = await agent.run("Write a plan to plan.md.")
+    ref = first.workspace.ref
+    try:
+        await agent.run(
+            "Read plan.md and do step one.",
+            message_history=first.all_messages(),
+        )
+    finally:
+        await lizard.destroy(ref)
+
+
+asyncio.run(main())
+```
+
+किसी दूसरे प्रोसेस से लौटने के लिए `destroy` कॉल करने की जगह `ref.id` सेव करें, और उसका रेफ़रेंस दें। इंपोर्ट और एजेंट वही रहते हैं:
+
+```python
+from pydantic_ai.workspaces import WorkspaceRef
+
+
+async def main():
+    ref = WorkspaceRef(provider="lizard", id="brave-otter-k3f9")
+    try:
+        result = await agent.run("What is in plan.md?", workspace=ref)
+        print(result.output)
+    finally:
+        await lizard.destroy(ref)
+
+
+asyncio.run(main())
+```
+
+## अपने टूल में सैंडबॉक्स इस्तेमाल करें [#use-the-sandbox-in-your-own-tools]
+
+`ctx.workspace` रन का सैंडबॉक्स है। यह Harness के टूल के साथ भी काम करता है और उनके बिना भी:
+
+```python
+from pydantic_ai import RunContext
+
+
+@agent.tool
+async def run_tests(ctx: RunContext) -> str:
+    """Run the workspace's unittest suite."""
+    result = await ctx.workspace.run("python -m unittest", shell=True, timeout=300)
+    return result.stdout + result.stderr
+```
+
+## विकल्प [#options]
+
+`LizardSandboxBackend` और `LizardSandbox` एक जैसे विकल्प लेते हैं, सिवाय वहाँ जहाँ टेबल में अलग लिखा है:
+
+| विकल्प | डिफ़ॉल्ट | क्या सेट करता है |
+|---|---|---|
+| `size` | `"small"` | `"small"`, `"medium"` या `"large"`। ट्रायल में Large नहीं है |
+| `lifetime_ms` | `3_600_000` | सैंडबॉक्स कितने समय तक चलता है, डिफ़ॉल्ट रूप से एक घंटा |
+| `working_dir` | `"/workspace"` | वह फ़ोल्डर जहाँ कमांड शुरू होती हैं। न हो, तो बन जाता है |
+| `env` | कोई नहीं | हर कमांड के लिए वेरिएबल। आपके अपने एनवायरनमेंट से कुछ कॉपी नहीं होता |
+| `project_id` | `LIZARD_PROJECT_ID` | आपके प्रोजेक्ट की ID |
+| `api_key` | `LIZARD_API_KEY` | आपकी API की। यह सिर्फ़ `LizardSandboxBackend` में है |
+| `ref` | कोई नहीं | पहले से मौजूद सैंडबॉक्स। यह सिर्फ़ `LizardSandboxBackend` में है |
+
+## सैंडबॉक्स कितने समय तक चलता है? [#how-long-does-the-sandbox-live]
+
+जब तक आप `destroy()` कॉल न करें, या `lifetime_ms` खत्म न हो। रन खत्म होने से वह डिलीट नहीं होता, और कमांड चलाने से उसका समय नहीं बढ़ता। अगर आपका प्रोसेस बंद हो जाए, तो सैंडबॉक्स और उसका खर्च लाइफ़टाइम के साथ खत्म होता है, इसलिए उसे ज़रूरत से लंबा न रखें।
+
+## सीमाएँ [#limits]
+
+- `Shell` डिफ़ॉल्ट रूप से `run_command` को 30 सेकंड देता है। लंबी कमांड के लिए `Shell(default_timeout=300)` सेट करें।
+- एक कमांड stdout में 10 MiB और stderr में 10 MiB तक प्रिंट कर सकती है। इससे ज़्यादा पर `WorkspaceOutputLimitError` आता है।
+- कमांड इंटरनेट तक पहुँच सकती हैं। पैकेज में इसे बंद करने का विकल्प नहीं है।
+- यह asyncio के साथ काम करता है, हमेशा `interpreter` टेम्प्लेट पर, और पॉज़ किए सैंडबॉक्स को फिर से शुरू नहीं करता।
+
+## अगर कुछ गड़बड़ हो [#if-something-goes-wrong]
+
+| क्या दिखता है | क्या करें |
+|---|---|
+| `No module named 'pydantic_ai_harness.filesystem'` | दोनों को सबसे ऊपर के मॉड्यूल से इंपोर्ट करें: `from pydantic_ai_harness import FileSystem, Shell` |
+| `Set LIZARD_PROJECT_ID or pass project_id.` | वेरिएबल में प्रोजेक्ट की ID सेट करें |
+| पहले रन में `The sandbox no longer exists.` | `LIZARD_PROJECT_ID` आपके किसी प्रोजेक्ट की ID नहीं है। नाम काम नहीं करता |
+| बाद के किसी रन में `The sandbox no longer exists.` | वह डिलीट हो गया या उसका लाइफ़टाइम खत्म हो गया। नया शुरू करने के लिए `workspace="new"` दें |
+| `Lizard rejected the API key.` | API की और `LIZARD_PROJECT_ID` जाँचें। यही मैसेज तब भी आता है जब [ट्रायल](/platform/limits#trial) का कोई नियम सैंडबॉक्स को रोकता है |
+| `Command 'rm' is denied.` | `Shell` कुछ कमांड रोकता है। सैंडबॉक्स में आप `Shell(denied_commands=[])` से सभी की अनुमति दे सकते हैं |
+
+## ये भी देखें [#related]
+
+- [कमांड और फ़ाइलें](/sandboxes/commands-and-files): सैंडबॉक्स में और क्या कर सकते हैं
+- [LangChain](/sandboxes/langchain) और [OpenAI Agents SDK](/sandboxes/openai-agents-sdk): यही काम दूसरे फ़्रेमवर्क के साथ
+- GitHub पर [pydantic-ai-lizard का सोर्स](https://github.com/lizard-build/integrations/tree/main/packages/pydantic-ai-lizard)
+- [PyPI पर pydantic-ai-lizard](https://pypi.org/project/pydantic-ai-lizard/)

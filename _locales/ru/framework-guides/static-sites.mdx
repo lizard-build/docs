@@ -1,0 +1,146 @@
+---
+title: "Деплой Docusaurus, VitePress, Hugo или простого HTML"
+description: "Хостинг статического сайта на nginx с HTTPS: настройка Docusaurus, VitePress, Hugo и простого HTML, чистые URL, настоящие страницы 404 и свой конфиг nginx."
+---
+
+# Docusaurus, VitePress, Hugo
+
+Разместите статический сайт: Lizard собирает его и раздаёт готовые страницы через nginx по HTTPS. Docusaurus и VitePress он находит по `package.json`, Hugo по файлу конфига, а простой HTML по `index.html`.
+
+## Разверните приложение [#deploy]
+
+Нужны [Lizard CLI](/install) и аккаунт Lizard на тарифе Pro или в 7-дневном пробном периоде. Выполните в корневой папке сайта:
+
+```bash
+lizard up --service web --port 80
+```
+
+Lizard загружает папку, собирает её и выводит адрес сайта. Оставьте `--port 80`: любой другой порт nginx добавит в свои редиректы, и такие ссылки не откроются.
+
+Если вместо этого нужен деплой при каждом push в `main`, [подключите GitHub](/deploy/github) и добавьте репозиторий:
+
+```bash
+lizard git connect
+lizard add -r your-org/your-app -n web --no-deploy
+lizard port 80 --service web
+lizard redeploy web
+```
+
+Страница меняется только с новой сборкой. Сайт узнаёт свой публичный адрес только из собственного конфига, поэтому укажите адрес там и разверните сайт заново. Его используют canonical-ссылки и sitemap.
+
+## Docusaurus [#docusaurus]
+
+Lizard запускает скрипт `build` и раздаёт папку `build`. Укажите публичный адрес в конфиге:
+
+```js filename="docusaurus.config.js"
+module.exports = {
+  title: 'My docs',
+  url: 'https://docs.example.com',
+  baseUrl: '/',
+  trailingSlash: true,
+  presets: [['classic', { docs: {}, blog: false }]],
+};
+```
+
+Закоммитьте `package-lock.json` или `yarn.lock`. Для pnpm и Bun см. [менеджеры пакетов](/framework-guides/nodejs#package-managers). [Полный пример](https://github.com/lizard-build/docs/tree/main/_examples/docusaurus) есть на GitHub.
+
+## VitePress [#vitepress]
+
+Lizard находит скрипт, в котором есть `vitepress build`, и берёт из него папку с документацией. Запускайте `lizard up` рядом с `package.json`, а не внутри `docs`:
+
+```json filename="package.json"
+{
+  "scripts": {
+    "docs:build": "vitepress build docs"
+  },
+  "devDependencies": {
+    "vitepress": "^1.6.4"
+  }
+}
+```
+
+С этим скриптом Lizard раздаёт `docs/.vitepress/dist`. Оставьте `outDir` по умолчанию. `cleanUrls: true` работает: `/guide` открывает `guide.html`. [Полный пример](https://github.com/lizard-build/docs/tree/main/_examples/vitepress) есть на GitHub.
+
+## Hugo [#hugo]
+
+Lizard нужны конфиг, например `hugo.toml`, и папка `content`. Он выполняет `hugo --minify` и раздаёт `public`:
+
+```toml filename="hugo.toml"
+baseURL = "https://www.example.com/"
+title = "My site"
+```
+
+- **Тема:** загрузите её файлы. Сабмодуль git, для которого не сделан checkout, — это пустая папка. Hugo Modules работают, если `go.mod` лежит в корне.
+- **Версия Hugo:** Lizard использует одну из последних, выбрать её нельзя. Если нужна определённая версия, напишите [Dockerfile](/deploy/dockerfile).
+- **`package.json`:** если сайту нужны ещё и пакеты Node.js, например для Tailwind CSS, тоже понадобится Dockerfile.
+
+[Полный пример](https://github.com/lizard-build/docs/tree/main/_examples/hugo) есть на GitHub.
+
+## Простой HTML [#html]
+
+Папку с `index.html` и без `package.json` настраивать не нужно. Lizard отдаёт все файлы из неё, поэтому не храните там приватные.
+
+## Маршруты и 404 [#routes]
+
+| Сайт | `/guide` открывает | Неизвестный адрес даёт |
+|---|---|---|
+| Docusaurus, VitePress, Hugo, статические Astro и SvelteKit | `guide.html` или `guide/index.html` | Статус 404 и стандартную страницу nginx |
+| Простой HTML | `guide/index.html` | `index.html` со статусом 200 |
+| React и Vue с Vite | `index.html` | `index.html` со статусом 200 |
+
+Чтобы показывать свой `404.html` или изменить любое другое правило nginx, добавьте два файла в корень сайта. Этот Dockerfile подходит для сайта, который собирается через npm, и ему нужен `package-lock.json`:
+
+```nginx filename="nginx.conf"
+server {
+  listen 80;
+  root /usr/share/nginx/html;
+  absolute_redirect off;
+  error_page 404 /404.html;
+  location / {
+    try_files $uri $uri.html $uri/ =404;
+  }
+}
+```
+
+```dockerfile filename="Dockerfile"
+FROM node:22-slim AS build
+WORKDIR /app
+COPY package.json package-lock.json ./
+RUN npm ci
+COPY . .
+RUN npm run build
+
+FROM nginx:alpine
+COPY --from=build /app/build /usr/share/nginx/html
+COPY nginx.conf /etc/nginx/conf.d/default.conf
+EXPOSE 80
+```
+
+Для Yarn 1 копируйте вместо него `yarn.lock` и выполняйте `yarn install --frozen-lockfile`. Подставьте команду сборки и папку своего инструмента:
+
+| Инструмент | Команда сборки | Какую папку копировать |
+|---|---|---|
+| Docusaurus, SvelteKit с `adapter-static` | `npm run build` | `/app/build` |
+| VitePress | `npm run docs:build` | `/app/docs/.vitepress/dist` |
+| Astro | `npm run build` | `/app/dist` |
+| Nuxt с `nuxt generate` | `npm run build` | `/app/.output/public` |
+
+Добавьте `node_modules`, `.git` и папку сборки в `.dockerignore`. Начиная со следующего деплоя Lizard использует Dockerfile вместо своей сборки и берёт порт из `EXPOSE`.
+
+## Если что-то пошло не так [#if-something-goes-wrong]
+
+| Что вы видите | Что сделать |
+|---|---|
+| Ссылка без слеша в конце ведёт на `:3000` | Выполните `lizard port 80 --service web`, затем `lizard redeploy web` |
+| `Welcome to nginx!` | Сборка записала файлы в другую папку. Верните папку сборки по умолчанию |
+| Страницы без стилей | `baseUrl`, `base` или `baseURL` не совпадает с адресом сайта |
+| `Hugo with package.json needs a Dockerfile` | Напишите Dockerfile, который ставит пакеты, а затем выполняет `hugo --minify` |
+| В sitemap неверный адрес | Задайте `url` или `baseURL` и разверните сайт заново |
+| Hugo собирает сайт без страниц | Папка темы пуста. Выполните `git submodule update --init` и разверните сайт заново |
+
+## Смотрите также [#related]
+
+- [Статический экспорт Next.js](/framework-guides/nextjs#static-export)
+- [Astro](/framework-guides/astro) и [SvelteKit](/framework-guides/sveltekit)
+- [Домены и сеть](/networking): подключите свой домен
+- [Проверенные версии](/framework-guides/validation)

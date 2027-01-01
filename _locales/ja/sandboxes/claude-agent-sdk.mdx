@@ -1,0 +1,402 @@
+---
+title: "Claude Agent SDK のホスティングと sandbox"
+description: "Claude Agent SDK のアプリをホストし、ユーザーごとに分離した sandbox を使います。TypeScript と Python のコード、セッション、料金も。"
+---
+
+# Claude Agent SDK
+
+Claude Agent SDK で作ったアプリをホストするには、ユーザーまたはセッションごとに専用の Lizard の sandbox を用意します。SDK は Claude Code のプログラムを子プロセスとして起動するので、SDK、Claude Code、シェルコマンド、ファイルを含むエージェント全体が sandbox の中で動きます。サーバーは外に残り、sandbox を起動し、プロンプトを送り、メッセージを読み取ります。
+
+| 要素 | 動く場所 |
+|---|---|
+| アプリ、ユーザーの一覧、Lizard の API キー | 自分のサーバー |
+| Agent SDK、Claude Code、`Bash`、`Read`、`Write`、セッションファイル | ユーザーの sandbox（専用のカーネルを持つ仮想マシン） |
+| モデル | Anthropic の API。sandbox から呼び出す |
+
+Agent SDK は、Linux、Node.js か Python、`api.anthropic.com` への HTTPS 接続があれば、どの sandbox プロバイダーでも動きます。sandbox の中に Lizard のパッケージは要りません。
+
+Pro か 7 日間のトライアルの Lizard アカウント、[API キー](/api-keys)、[Claude の API キー](https://platform.claude.com/)が必要です。
+
+## 1. サーバーに Lizard SDK をインストールする [#1-install-lizard-sdk-on-your-server]
+
+```bash tab=ts
+npm install @lizard-build/sdk
+export LIZARD_API_KEY="liz_..."
+export ANTHROPIC_API_KEY="sk-ant-..."
+```
+
+```bash tab=python
+pip install lizard-sdk
+export LIZARD_API_KEY="liz_..."
+export ANTHROPIC_API_KEY="sk-ant-..."
+```
+
+## 2. エージェントを書く [#2-write-the-agent]
+
+このプログラムは sandbox の中で動きます。プロンプトとセッション ID を受け取り、1 行に 1 つの JSON オブジェクトを出力します。サーバーのコードの隣に `agent.mjs` か `agent.py` として保存します。
+
+```ts
+// agent.mjs
+import { query } from '@anthropic-ai/claude-agent-sdk';
+
+const [prompt, sessionId] = process.argv.slice(2);
+const send = (event) => console.log(JSON.stringify(event));
+
+const options = {
+  cwd: '/workspace',
+  resume: sessionId || undefined,
+  allowedTools: ['Bash', 'Read', 'Write', 'Edit', 'Glob', 'Grep'],
+  permissionMode: 'dontAsk',
+  maxTurns: 50,
+};
+
+try {
+  for await (const message of query({ prompt, options })) {
+    if (message.type === 'system' && message.subtype === 'init') {
+      send({ session: message.session_id });
+    } else if (message.type === 'assistant') {
+      for (const block of message.message.content) {
+        if (block.type === 'text') send({ text: block.text });
+      }
+    }
+  }
+  send({ done: true });
+} catch (error) {
+  send({ error: error.message });
+  process.exitCode = 1;
+}
+```
+
+```python
+# agent.py
+import asyncio
+import json
+import sys
+
+from claude_agent_sdk import (
+    AssistantMessage,
+    ClaudeAgentOptions,
+    SystemMessage,
+    TextBlock,
+    query,
+)
+
+
+def send(**event):
+    print(json.dumps(event), flush=True)
+
+
+async def main(prompt, session_id=""):
+    options = ClaudeAgentOptions(
+        cwd="/workspace",
+        resume=session_id or None,
+        allowed_tools=["Bash", "Read", "Write", "Edit", "Glob", "Grep"],
+        permission_mode="dontAsk",
+        max_turns=50,
+    )
+    try:
+        async for message in query(prompt=prompt, options=options):
+            if isinstance(message, SystemMessage) and message.subtype == "init":
+                send(session=message.data["session_id"])
+            elif isinstance(message, AssistantMessage):
+                for block in message.content:
+                    if isinstance(block, TextBlock):
+                        send(text=block.text)
+        send(done=True)
+    except Exception as error:
+        send(error=str(error))
+        sys.exit(1)
+
+
+asyncio.run(main(*sys.argv[1:]))
+```
+
+- **`allowedTools`** には、確認なしで実行するツールを並べます。`dontAsk` は、確認が必要になる他のツールをすべて拒否するので、エージェントが人を待つことはありません。
+- **`maxTurns`** は、同じことを繰り返すエージェントを止めます。`maxBudgetUsd`（Python では `max_budget_usd`）は、推定費用が設定額に達すると止めます。
+
+## 3. スナップショットを 1 回準備する [#3-prepare-a-snapshot-once]
+
+1 つの sandbox に Agent SDK をインストールし、[スナップショット](/sandboxes/pause-snapshot-fork#snapshot)を作成します。すると、どのユーザーの sandbox も、インストール済みの状態で起動します。TypeScript では npm が入った `claude` テンプレートを、Python では pip が入った `interpreter` を使います。
+
+```ts
+// prepare.mjs
+import { readFile } from 'node:fs/promises';
+import { Sandbox } from '@lizard-build/sdk';
+
+const sandbox = await Sandbox.create('claude', {
+  project: 'my-project',
+  size: 'small',
+  timeoutMs: 600_000,
+});
+await sandbox.fs.write('/opt/agent/agent.mjs', await readFile('agent.mjs'));
+const install = await sandbox.process.exec(
+  'npm install @anthropic-ai/claude-agent-sdk',
+  { workdir: '/opt/agent', timeoutMs: 300_000 },
+);
+if (install.exitCode !== 0) throw new Error(install.stderr);
+
+const snapshot = await sandbox.snapshot('claude-agent');
+console.log(snapshot.id);
+await sandbox.kill();
+```
+
+```python
+# prepare.py
+from pathlib import Path
+from lizard import Sandbox
+
+sandbox = Sandbox.create(
+    "interpreter",
+    project="my-project",
+    size="small",
+    timeout_ms=600_000,
+)
+sandbox.fs.write("/opt/agent/agent.py", Path("agent.py").read_text())
+install = sandbox.process.exec_(
+    "pip install claude-agent-sdk", timeout_ms=300_000
+)
+if install.exit_code != 0:
+    raise RuntimeError(install.stderr)
+
+snapshot = sandbox.snapshot("claude-agent")
+print(snapshot["id"])
+sandbox.kill()
+```
+
+エージェントを変更したときや、SDK を新しくしたいときは、スナップショットを作り直します。パッケージには専用の Claude Code が入っているので、2 つのバージョンは常に一致します。
+
+## 4. ユーザーの sandbox を起動してプロンプトを送る [#4-start-a-sandbox-for-a-user-and-send-prompts]
+
+```ts
+// server.mjs
+import { Sandbox } from '@lizard-build/sdk';
+
+const sandbox = await Sandbox.create({
+  project: 'my-project',
+  snapshotId: 'snap-...', // the ID from step 3
+  size: 'small',
+  timeoutMs: 60 * 60 * 1000,
+  metadata: { user: 'user-42' },
+  environment: 'none',
+});
+
+async function ask(prompt, sessionId = '') {
+  let session = sessionId;
+  const run = await sandbox.process.exec(
+    ['node', '/opt/agent/agent.mjs', prompt, sessionId],
+    {
+      envs: { ANTHROPIC_API_KEY: process.env.ANTHROPIC_API_KEY },
+      timeoutMs: 600_000,
+      onStdout: (line) => {
+        const event = JSON.parse(line);
+        if (event.session) session = event.session;
+        if (event.text) console.log(event.text);
+      },
+    },
+  );
+  if (run.exitCode !== 0) throw new Error(run.stdout + run.stderr);
+  return session;
+}
+
+const session = await ask('Write primes.py: print the first 10 primes. Run it.');
+await ask('Now print 20 of them.', session);
+await sandbox.kill();
+```
+
+```python
+# server.py
+import json
+import os
+from lizard import Sandbox
+
+sandbox = Sandbox.create(
+    project="my-project",
+    snapshot_id="snap-...",  # the ID from step 3
+    size="small",
+    timeout_ms=60 * 60 * 1000,
+    metadata={"user": "user-42"},
+    environment="none",
+)
+
+
+def ask(prompt, session_id=""):
+    session = session_id
+
+    def on_line(line):
+        nonlocal session
+        event = json.loads(line)
+        session = event.get("session", session)
+        if "text" in event:
+            print(event["text"])
+
+    run = sandbox.process.exec_(
+        ["python3", "/opt/agent/agent.py", prompt, session_id],
+        envs={"ANTHROPIC_API_KEY": os.environ["ANTHROPIC_API_KEY"]},
+        timeout_ms=600_000,
+        on_stdout=on_line,
+    )
+    if run.exit_code != 0:
+        raise RuntimeError(run.stdout + run.stderr)
+    return session
+
+
+session = ask("Write primes.py: print the first 10 primes. Run it.")
+ask("Now print 20 of them.", session)
+sandbox.kill()
+```
+
+2 つ目のプロンプトは最初の会話の続きで、`/workspace` にある `primes.py` を見つけます。実際のアプリでは、ユーザーごとに sandbox ID とセッション ID を保存し、ユーザーが使い終わるまで最後の行は実行しないでください。`environment: 'none'` を指定すると、プロジェクトのデフォルトの[環境](/sandboxes/environments)の変数は、ユーザーの sandbox に入りません。
+
+## エージェントが使う Claude の認証情報 [#which-claude-credential-does-the-agent-use]
+
+エージェントは、上の例のようにコマンドと一緒に渡した `ANTHROPIC_API_KEY` を使います。`Sandbox.create` の `envs` に入れると、キーは sandbox のすべてのコマンドに渡ります。
+
+ここでは `lizard agents add anthropic` は役に立ちません。この認証情報が届くのは `lizard sandbox prompt` と `lizard sandbox ssh` のシェルで、`process.exec` で起動したプログラムには届きません。
+
+> エージェントが実行するコマンドは、このキーを読み取れます。利用額の上限を設定した Claude Console のワークスペースのキーを使ってください。または、本物のキーを付け加える[自分のプロキシ](https://code.claude.com/docs/en/agent-sdk/secure-deployment#credential-management)を `ANTHROPIC_BASE_URL` に設定します。その場合、sandbox にキーは入りません。
+
+Anthropic の承認なしに、自分のユーザーに claude.ai のログインを提供することはできません。そのため、他の人が使うアプリには API キーが必要です。
+
+## 次に使うときまでファイルとセッションを残す [#keep-files-and-sessions-between-visits]
+
+Agent SDK は、各会話を sandbox のディスクの `~/.claude/projects` に保存します。ID でセッションを再開するには、そのファイルがそこに必要です。
+
+ユーザーが離れたら、`sandbox.pause()` で sandbox を**一時停止**します。CPU とメモリの料金は止まり、`/tmp` 以外のファイルはすべて残ります。ユーザーが戻ってきたら、手順 4 の `Sandbox.create` の代わりに次を使います。サーバーの別のプロセスからでもかまいません。
+
+```ts
+const sandbox = await Sandbox.connect('brave-otter-k3f9');
+await sandbox.resume();
+await sandbox.waitForStatus('running');
+```
+
+```python
+sandbox = Sandbox.connect("brave-otter-k3f9")
+sandbox.resume()
+sandbox.wait_for_status("running")
+```
+
+次に、保存したセッション ID で `ask` を呼び出します。タブを閉じるユーザーに備えて、sandbox の作成時に[アイドル時間](/sandboxes#pause-when-idle)を設定します。Pro では `onTimeout: 'pause'`（Python では `on_timeout`）も設定できます。有効期間が終わると、sandbox は削除されずに一時停止します。
+
+**[Persistent Volume](/sandboxes/volumes)** を使うと、sandbox を削除しても `/workspace` が残ります。ユーザーごとに 1 つ作成して接続し、`ask` に変数 `CLAUDE_CONFIG_DIR: '/workspace/.claude-state'` を追加して、セッションファイルもボリュームに移します。
+
+## 10 分より長いターンを実行する [#run-a-turn-longer-than-10-minutes]
+
+1 回の `exec` 呼び出しは最大 10 分です。それより長いターンはバックグラウンドで起動し、出力をファイルから読み取ります。
+
+```ts
+const job = await sandbox.process.exec(
+  'nohup node /opt/agent/agent.mjs "$PROMPT" "$SESSION" ' +
+    '>/workspace/turn.jsonl 2>/tmp/turn.stderr </dev/null & echo $!',
+  { envs: { PROMPT: prompt, SESSION: session, ANTHROPIC_API_KEY: key } },
+);
+const pid = Number(job.stdout);
+const output = await sandbox.fs.read('/workspace/turn.jsonl'); // every few seconds
+```
+
+```python
+job = sandbox.process.exec_(
+    'nohup python3 /opt/agent/agent.py "$PROMPT" "$SESSION" '
+    ">/workspace/turn.jsonl 2>/tmp/turn.stderr </dev/null & echo $!",
+    envs={"PROMPT": prompt, "SESSION": session, "ANTHROPIC_API_KEY": key},
+)
+pid = int(job.stdout)
+output = sandbox.fs.read("/workspace/turn.jsonl")  # every few seconds
+```
+
+`done` か `error` の行が出ると、ターンは終わりです。`sandbox.process.kill(pid)` で途中で止められ、その後もセッションを再開できます。
+
+## エージェントのアクセス先を制限する [#limit-what-the-agent-can-reach]
+
+Web トラフィックを Anthropic の API だけに許可するには、手順 4 の `Sandbox.create` に `allowedHosts: ['api.anthropic.com']`（Python では `allowed_hosts`）を追加します。`registry.npmjs.org` など、エージェントに必要なホストも加えてください。[ネットワークアクセス](/sandboxes/network)を見てください。
+
+## 同時に動かせるエージェントの数 [#how-many-agents-can-run-at-once]
+
+1 つのセッションが 1 つの sandbox を使うので、数はプランの vCPU で決まります。Small の sandbox なら、Pro で 30、トライアルで 2 つです。[上限](/platform/limits#sandbox-sizes)を見てください。Anthropic は、まずエージェントごとに 1 CPU と 1 GB のメモリを割り当てることを勧めています。TypeScript なら Mini で足り、料金は Small の半分です。ビルドやテストにはもっと必要です。
+
+Small の sandbox は、待ち時間も含めて 1 時間 $0.0162 なので、10 分の作業は約 $0.003 です。これに加えて、トークンの料金が Anthropic から請求されます。
+
+## 代わりにエージェントを自分のサーバーで動かす [#keep-the-agent-on-your-server-instead]
+
+Agent SDK を自分のサーバーで動かし、sandbox でコマンドを実行するツールを 1 つ渡すこともできます。API キーと自分のツールは自分のサーバーに残ります。エージェントが主に自分の API を呼び出し、マシンがたまにしか要らないときに使ってください。サーバーに `@anthropic-ai/claude-agent-sdk` と `zod`（Python では `claude-agent-sdk`）をインストールします。`sandbox` は実行中の sandbox です。
+
+```ts
+import {
+  createSdkMcpServer, query, tool,
+} from '@anthropic-ai/claude-agent-sdk';
+import { z } from 'zod';
+
+const run = tool(
+  'run',
+  'Run a shell command in a Linux sandbox',
+  { command: z.string() },
+  async ({ command }) => {
+    const { exitCode, stdout, stderr } = await sandbox.process.exec(command);
+    const text = `exit code ${exitCode}\n${stdout}\n${stderr}`;
+    return { content: [{ type: 'text', text }] };
+  },
+);
+
+for await (const message of query({
+  prompt: 'Which Linux kernel runs in the sandbox?',
+  options: {
+    tools: [], // no shell or files on your server
+    settingSources: [],
+    mcpServers: { box: createSdkMcpServer({ name: 'box', tools: [run] }) },
+    allowedTools: ['mcp__box__run'],
+  },
+})) {
+  if (message.type === 'result' && message.subtype === 'success') {
+    console.log(message.result);
+  }
+}
+```
+
+```python
+import asyncio
+from claude_agent_sdk import (
+    ClaudeAgentOptions, ResultMessage, create_sdk_mcp_server, query, tool,
+)
+
+
+@tool("run", "Run a shell command in a Linux sandbox", {"command": str})
+async def run(args):
+    result = await asyncio.to_thread(sandbox.process.exec_, args["command"])
+    text = f"exit code {result.exit_code}\n{result.stdout}\n{result.stderr}"
+    return {"content": [{"type": "text", "text": text}]}
+
+
+async def main():
+    options = ClaudeAgentOptions(
+        tools=[],  # no shell or files on your server
+        setting_sources=[],
+        mcp_servers={"box": create_sdk_mcp_server("box", tools=[run])},
+        allowed_tools=["mcp__box__run"],
+    )
+    prompt = "Which Linux kernel runs in the sandbox?"
+    async for message in query(prompt=prompt, options=options):
+        if isinstance(message, ResultMessage) and message.subtype == "success":
+            print(message.result)
+
+
+asyncio.run(main())
+```
+
+## うまくいかないとき [#if-something-goes-wrong]
+
+| 表示される内容 | 対処 |
+|---|---|
+| `Not logged in · Please run /login` | エージェントに認証情報が届いていない。コマンドの `envs` で `ANTHROPIC_API_KEY` を渡す |
+| `Invalid API key · Fix external API key` | Anthropic がキーを拒否した。Claude Console でキーを確認する |
+| `No conversation found with session ID` | この sandbox にセッションファイルがない。一時停止した sandbox を再開するか、`CLAUDE_CONFIG_DIR` でボリュームを使う |
+| `cannot be used with root/sudo privileges` | Claude Code は root での `bypassPermissions` を拒否する。`dontAsk` のまま使うか、`envs` で `IS_SANDBOX=1` を設定する |
+| 終了コード `-1` | ターンが `timeoutMs` を超えた。同じセッション ID で次のプロンプトを送るか、ターンをバックグラウンドで実行する |
+| ターンの最後の数行が欠ける | 1 回の `exec` が返すのは、ストリームで受け取った行も含めて最大 512 KiB。出力を減らすか、ファイルに書き込む |
+| `ALREADY_DELETED` | sandbox の有効期間が終わったか、sandbox が削除された。Pro では、`timeoutMs` を長くするか、`onTimeout: 'pause'` を設定する |
+
+## 関連ページ [#related]
+
+- [sandbox で動かす Claude Code](/sandboxes/guides/claude-code): 同じエージェントをターミナルから使う。コードを書く必要はない
+- [Claude Managed Agents](/sandboxes/claude-managed-agents): エージェントは Anthropic が、コマンドは Lizard が実行する
+- [アプリビルダー](/sandboxes/guides/app-builder)と[バックグラウンドのコーディングエージェント](/sandboxes/guides/background-agent): この方法で作る 2 つのプロダクト
+- [分離とセキュリティ](/sandboxes/security): sandbox どうしを分けているもの
+- Anthropic のドキュメントの [Hosting the Agent SDK](https://code.claude.com/docs/en/agent-sdk/hosting) と [sessions](https://code.claude.com/docs/en/agent-sdk/sessions)

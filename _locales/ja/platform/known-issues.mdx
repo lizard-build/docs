@@ -1,53 +1,62 @@
 ---
-description: "運用前に確認すべき、現在の Sandboxes のライフサイクル上の注意点、デプロイ復旧の制限、ビルド設定の優先順位。"
+title: "Lizard の sandbox とデプロイの既知の問題と制限"
+description: "Lizard の sandbox、ボリューム、デプロイ、ドメインで今できないことと代わりの方法。一時停止、フォーク、SSH、ロールバック、Dockerfile など。"
 ---
-
-<span id="known-issues" />
 
 # 既知の問題
 
-このページでは、運用前に確認すべき Lizard の挙動を一覧にしています: sandbox の一時停止と有効期限、ロールバックではない再デプロイ、Dockerfile の優先順位、そして確認日付きの修正済みの問題です。レビュー中の修正が、稼働中のサービスに反映されているとは限りません。
+Lizard で今できないことと、その代わりの方法です。同時に使える vCPU などの数値は[上限](/platform/limits)にあります。
 
-<span id="sandbox-pause-and-expiration" />
+## Sandboxes [#sandboxes]
 
-## サンドボックス の一時停止と有効期限
+| 起こりうること | 対処 |
+|---|---|
+| `connect` は一時停止中の sandbox を再開しない。状態を読み取るだけ | 先に `resume` を呼び出す |
+| 一時停止すると、すべてのプロセスとネットワーク接続が終わる。ファイルは残る | 再開した後、サーバーを起動し直す |
+| 一時停止に失敗すると、sandbox は動き続け、料金がかかる | `pauseError` で理由を確認し、もう一度一時停止するか、削除する |
+| フォークできるのは、ボリュームのない実行中の sandbox だけ。ボリュームがあると 409 が返る | [スナップショットを作成する](/sandboxes/pause-snapshot-fork)か、ファイルをコピーする |
+| 自作のテンプレートイメージはアップロードできない | sandbox にツールをインストールし、スナップショットを作成する |
+| `lizard sandbox ssh` はシェルを開くが、SSH プロトコルには対応していない。`ssh`、`scp`、ポート転送は使えない | [ファイルのコマンド](/sandboxes/commands-and-files)と[プレビュー URL](/sandboxes/preview-urls) を使う |
 
-`connect` は一時停止中や停止済みの sandbox を再開しません。また fork は、ボリュームが接続されている場合は HTTP 409 を返します。sandbox の [ライフサイクル](/sandboxes#lifecycle) を参照してください。
+## ボリューム [#volumes]
 
-一時停止すると、実行中のプロセスは終了し、開いているネットワーク接続は閉じられます。一時停止に失敗した場合、sandbox は実行を続け、理由を `pauseError` に記録します。
+> Persistent Volume は 1 台のサーバーのディスクにあります。そのサーバーが失われると、ファイルも失われます。作り直せないファイルは、[Managed Object Storage](/addons/storage) など別の場所にもコピーを置いてください。
 
-一時停止ではディスク全体が残ります。停止（kill または期限切れ）後に残るのは、接続した Persistent Volumes の `/workspace` 上のファイルと、自分で作成したスナップショットの中身だけです。スナップショットはディスク全体を保持します。また、ボリュームはノードローカルのストレージを使います。ノード障害後も必要なファイルは別の場所へ書き出してください。[保存と課金](/sandboxes#storage-and-billing) を参照してください。
+- Persistent Volume を sandbox に接続できるのは、sandbox の作成時だけです。同時に使える sandbox は 1 つです。
+- 実行中の sandbox の間でファイルを共有するには、[Shared Volume](/sandboxes/shared-volumes) を使います。
 
-<span id="redeploy-is-not-rollback" />
+## デプロイ [#deploys]
 
-## 再デプロイはロールバックではありません
+### 古いビルドへのロールバックはない [#there-is-no-rollback-to-an-older-build]
 
-`lizard redeploy` は、選択したソースを現在の構成でもう一度ビルドします。以前のビルドを選択するわけではありません。ビルド失敗と起動失敗では影響が異なります。復旧手順を選ぶ前に、アクティブなサービスとそのログを確認してください。起動失敗時でも、すべてのランタイムが古いリリースの提供を維持するとは限りません。
+`lizard redeploy` は、今の設定でソースをもう一度ビルドします。前の状態に戻すには、コミットを revert してプッシュするか、古いバージョンを `lizard up` でアップロードします。
 
-<span id="dockerfile-precedence" />
+デプロイが失敗したとき、今動いているバージョンは次のようになります。
 
-## Dockerfile の優先順位
+| 失敗したもの | ボリュームのない Web アプリ | ワーカー、またはボリューム付きのアプリ |
+|---|---|---|
+| ビルド | 動き続ける | 動き続ける |
+| 起動 | 動き続ける | 停止する。起動できるバージョンをデプロイするまで止まったまま |
 
-明示的な build コマンドまたは start コマンドは、リポジトリの Dockerfile より優先されます。`dockerfilePath` を選択する場合は、これらのオーバーライドをクリアしてください。設定更新それ自体がビルドを開始することがあるため、別の再デプロイを送る前にイベントを確認してください。[Dockerfile のトラブルシューティング](/deploy/troubleshooting/incomplete-dockerfile)を参照してください。
+### ビルドコマンドは Dockerfile より優先される [#build-commands-win-over-a-dockerfile]
 
-<span id="templates-and-mcp" />
+サービスに独自のビルドコマンドか起動コマンドがあると、Lizard はそれを使い、リポジトリの `Dockerfile` を無視します。Dockerfile からビルドするには、これらのコマンドを空にします。`dockerfilePath` を設定すると、イメージはそのファイルから作られます。その場合も、起動コマンドは Dockerfile の `CMD` を置き換えます。[Dockerfile からのデプロイ](/deploy/dockerfile)を見てください。
 
-## テンプレートと MCP
+### 設定を変えるとビルドが始まることがある [#a-settings-change-can-start-a-build]
 
-テンプレートの利用可否はリージョンとプールの空き容量によって変わります。また、公開 CLI には独自テンプレートのアップロード機能はありません。ツールのバージョンは sandbox 内で確認してください。カタログは [ランタイムとテンプレート](/sandboxes#runtime-and-templates) にあります。
+実行中のサービスのリポジトリ、ブランチ、ビルド設定を変えると、自動でビルドが始まることがあります。`lizard redeploy` を実行する前に `lizard events` を確認してください。確認しないと、2 回ビルドすることがあります。
 
-Lizard Skill は Lizard CLI を使用し、MCP トランスポートは公開しません。MCP クライアントには、ホストされた Lizard MCP サーバーを使ってください。[Lizard MCP](/agents#lizard-mcp) を参照してください。独自のリモート MCP サーバーをホストするには、別個のアプリケーションデプロイが必要です。[ガイド](/guides/deploy-mcp-server)を参照してください。
+## ドメイン [#domains]
 
-<span id="service-port-changes-fixed-and-verified-on-2026-09-09" />
+Lizard は `*.example.com` のようなワイルドカードドメインに対応していません。[名前を 1 つずつ追加](/networking)してください。
 
-## サービスポートの変更: 2026-09-09 に修正済み・確認済み
+## 問題を報告する [#report-a-problem]
 
-9 月 7 日の確認では、準備完了のプロセスがあるにもかかわらず、アップロードサービスのポートを `3000` から `80` に変更した後に HTTP 503 が発生しました。本番修正により、選択したポートが実行中のサービスに適用され、アップロード時および再ビルド時にも明示的なポートが維持されるようになりました。実環境でのポート変更確認は 9 月 9 日に成功しました。デプロイ後は、サービス状態だけでなく公開 URL も確認してください。
+このページにない問題が起きたら、[チケットを作成](/platform/support)してください。
 
-<span id="upload-archives-and-failed-build-exit-codes-fixed" />
+## 関連ページ [#related]
 
-## アップロードアーカイブとビルド失敗時の終了コード: 修正済み
-
-Lizard CLI 0.3.95 は、ソースアップロードから macOS の `._*` メタデータエントリを除外し、クラウドビルド失敗時に非ゼロの終了コードを返します。古い CLI バージョンは更新してください。`COPYFILE_DISABLE` はもう不要です。[フレームワークチェック](/framework-guides/validation)では、現在の CLI を使った macOS からのアップロードをカバーしています。
-
-ビルドの成功だけでは、アプリが動作する証明にはなりません。デプロイ後に公開 URL、ルート、フォーム、データ操作を確認してください。
+- [上限](/platform/limits): サイズ、有効期間、各プランで使える量
+- [バックアップと復元](/platform/storage-and-recovery): 保存されるものと、自分でバックアップが必要なもの
+- [失敗したデプロイを直す](/deploy/troubleshooting): エラーから解決まで
+- [GitHub Actions のトラブルシューティング](/ci/troubleshooting): 待ったまま、または失敗するジョブ

@@ -1,0 +1,184 @@
+---
+title: "Кеш GitHub Actions: слои Docker и зависимости"
+description: "Храните слои Docker, зависимости, инструменты и историю git между job GitHub Actions на раннерах Lizard. Что хранится, какие job пишут кеш, лимиты и цена."
+---
+
+# Кеш
+
+Lizard хранит слои Docker и инструменты приватного репозитория на машинах, где выполняются его job, поэтому следующие job могут их использовать. [Некоторые репозитории](#which-repositories-get-a-cache-disk) кеш не получают. Workflow, которые используют кеш GitHub, продолжают работать без изменений.
+
+## Что кешируется и где? [#what-is-cached-and-where]
+
+| Что | Где хранится | Что делаете вы |
+| --- | --- | --- |
+| Образы и слои Docker из `docker build` | Диск кеша Lizard | Ничего |
+| Слои Docker из action от Docker | Диск кеша Lizard | [Замените два action](#docker-layers) |
+| Инструменты, которые скачивают action `setup-*` | Диск кеша Lizard | Ничего |
+| `actions/cache` и `cache:` в action `setup-*` | Кеш GitHub | Ничего или [замените `actions/cache`](#dependencies), чтобы хранить файлы на Lizard |
+| История git | Диск кеша Lizard | [Замените `actions/checkout`](#checkout) |
+
+У Lizard есть своя версия четырёх action. Они принимают те же параметры и работают на любом другом раннере, поэтому `runs-on` можно вернуть обратно, не меняя их:
+
+| Исходный | На Lizard |
+| --- | --- |
+| `actions/checkout` | `lizard-build/checkout@v1` |
+| `actions/cache` | `lizard-build/cache@v1` |
+| `docker/setup-buildx-action` | `lizard-build/setup-docker-builder@v1` |
+| `docker/build-push-action` | `lizard-build/build-push-action@v1` |
+
+[Мастер переноса](/ci/quickstart) заменяет их за вас, как и `lizard gha migrate --cache --docker`.
+
+## Кешируйте зависимости [#dependencies]
+
+`lizard-build/cache` восстанавливает файлы с собственного диска раннера, а не скачивает их с GitHub:
+
+```yaml filename=".github/workflows/ci.yml"
+name: CI
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  test:
+    runs-on: lizard-medium-ubuntu-2404
+    steps:
+      - uses: lizard-build/checkout@v1
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 22
+      - uses: lizard-build/cache@v1
+        with:
+          path: ~/.npm
+          key: npm-${{ hashFiles('package-lock.json') }}
+          restore-keys: npm-
+      - run: npm ci
+      - run: npm test
+```
+
+Action сохраняет файлы, только если job завершился успешно. Job в ветке по умолчанию сохраняет их на диск Lizard. Job в другой ветке или в pull request сохраняет их в кеш GitHub и ищет там же, если на диске нет точного ключа. Если ничего не подошло, `cache-hit` равен `'false'`, а `actions/cache` оставляет его пустым.
+
+У `actions/cache/restore` и `actions/cache/save` нет версии Lizard. Оставьте их как есть, и они будут использовать кеш GitHub.
+
+## Кешируйте слои Docker [#docker-layers]
+
+Обычный `docker build` на раннере Lizard использует сохранённые слои без всяких изменений. Если в workflow есть action от Docker, замените оба:
+
+```yaml filename=".github/workflows/ci.yml"
+name: Image
+on:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+  packages: write
+
+jobs:
+  image:
+    runs-on: lizard-large-ubuntu-2404
+    steps:
+      - uses: lizard-build/checkout@v1
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - uses: lizard-build/setup-docker-builder@v1
+      - uses: lizard-build/build-push-action@v1
+        with:
+          context: .
+          push: true
+          tags: ghcr.io/your-org/your-app:latest
+```
+
+Эти два action собирают образы в Docker самого раннера, где лежат слои. `driver`, `cache-from` и `cache-to` можно убрать: на раннере Lizard action от Lizard их игнорируют.
+
+Для образа под несколько платформ, например `linux/amd64,linux/arm64`, оставьте action от Docker, как делают мастер и CLI. Docker раннера собирает образ только для одной платформы за раз.
+
+## Кешируйте checkout [#checkout]
+
+`lizard-build/checkout` хранит копию репозитория на диске кеша и получает с GitHub только новые коммиты. Больше всего это помогает при длинной истории или `fetch-depth: 0`. С параметром `ssh-key` он делает обычный checkout.
+
+## Какие job читают и записывают кеш? [#who-writes]
+
+Каждый job из самого репозитория читает кеш. Записывают его только job в ветке по умолчанию, поэтому pull request не может изменить то, из чего собирается `main`.
+
+| Job | Читает | Его изменения сохраняются |
+| --- | --- | --- |
+| Ветка по умолчанию: `push`, `schedule`, `workflow_dispatch`, `repository_dispatch` | Да | Да |
+| Другая ветка, тег или pull request | Да | Нет |
+| Pull request из форка | Нет | Нет |
+
+На каждой машине своя копия, общая для всех workflow репозитория. Job на машине начинают с пустым кешем, пока job в ветке по умолчанию не сохранит там копию.
+
+## Какие репозитории получают диск кеша? [#which-repositories-get-a-cache-disk]
+
+Приватные репозитории в организации на платном тарифе GitHub и приватные репозитории в [вашем личном аккаунте](/ci/personal-repositories). В случаях ниже каждый job получает пустой диск, который удаляется вместе с раннером:
+
+- Публичные репозитории.
+- Организации на GitHub Free. В них нельзя создать группу раннеров для каждого репозитория, а с её помощью Lizard разделяет диски.
+- Репозиторий, который хоть раз запускал job из форка.
+
+Action от Lizard там тоже работают и используют кеш GitHub или обычный fetch.
+
+## Лимиты и цена [#limits-and-price]
+
+| Лимит | Значение |
+| --- | --- |
+| Диск кеша | 24 GB, на Big 64 GB |
+| Место, которое сохраняется для следующего job | 20 GB. Если занято больше, job начинает с пустым кешем |
+| Записи `lizard-build/cache` | 10 GB на диск кеша. Lizard сначала удаляет записи, которые не использовались дольше всего |
+| Сколько хранится кеш | 8 дней после последнего сохранения из job, меньше, если машине нужно место |
+
+Занятое место стоит около $0.14 за GB в месяц и оплачивается блоками по 10 минут. Копии одного репозитория могут быть на нескольких машинах, и каждая копия считается отдельно.
+
+После каждого job Lizard удаляет контейнеры, тома Docker и сети. Образы и слои остаются.
+
+Persistent Volumes и Shared Volumes подключаются к приложениям и sandbox, но не к раннерам. Диска, который workflow может подключить по имени, нет.
+
+## Посмотрите и очистите кеш [#clear]
+
+Выполните `lizard gha --json` в репозитории: команда печатает ID проекта в поле `billedTo.projectId`. Ей нужен ваш собственный вход, поэтому запустите её до того, как зададите `LIZARD_API_KEY`. Затем получите список кешей проекта с [API-ключом](/api-keys):
+
+```bash
+curl https://lizard.build/api/projects/proj_123/build-cache \
+  -H "Authorization: Bearer $LIZARD_API_KEY"
+```
+
+У каждой записи в `caches` есть `key`, `name`, `type` (`gha` для раннеров), размер в `bytes` и `monthlyCost`. Очистите одну запись по её ключу:
+
+```bash
+curl -X POST https://lizard.build/api/projects/proj_123/build-cache/clear \
+  -H "Authorization: Bearer $LIZARD_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{"keys": ["gha-123456789-i98765432"]}'
+```
+
+Без `keys` вызов очищает все кеши сборки в проекте, включая кеши ваших приложений.
+
+Чтобы хранить кеши сборки проекта меньше времени, задайте `retentionHours` равным `6`, `24`, `72` или `168`. `0` удаляет кеш примерно в течение десяти минут после job, а `null` возвращает значение по умолчанию:
+
+```bash
+curl -X PUT https://lizard.build/api/projects/proj_123/build-cache/settings \
+  -H "Authorization: Bearer $LIZARD_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{"retentionHours": 24}'
+```
+
+## Если что-то пошло не так [#if-something-goes-wrong]
+
+| Что вы видите | Что сделать |
+| --- | --- |
+| Каждый job начинает с пустым кешем | Проверьте, что репозиторий может получить диск кеша и что workflow уже запускался в ветке по умолчанию |
+| Docker заново собирает каждый слой | Используйте `docker build` или два action Docker от Lizard. `setup-buildx-action` от Docker создаёт новый builder без слоёв |
+| Слои собираются заново после одного из шагов | Изменился файл, который копируется перед этим шагом. Копируйте lock-файлы и устанавливайте зависимости до остального кода |
+| Кеш был и пропал | Он превысил 20 GB, ни один job не сохранял его 8 дней, или job выполнялся на другой машине. Удалите старые образы в job в ветке по умолчанию |
+| `No space left on device` | Смотрите [Диск заполнен](/ci/troubleshooting#disk-full) |
+
+## Смотрите также [#related]
+
+- [Перенос первого workflow](/ci/quickstart): мастер заменяет action в одном pull request.
+- [Размеры и цены раннеров](/ci/runners): диски и память каждого размера.
+- [`lizard gha migrate`](/cli/gha#lizard-gha-migrate): замените action из терминала.
+- [Тарифы и оплата](/platform/billing): включённое использование и лимит расходов.

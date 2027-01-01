@@ -1,0 +1,167 @@
+---
+title: "GitHub Actions を Lizard ランナーに移す"
+description: "GitHub を Lizard に接続し、ワークフローの runs-on を変更、プッシュしてジョブを確認。残りのジョブはダッシュボードか CLI から移します。"
+---
+
+# 最初のワークフローを移す
+
+1 つのジョブを Lizard ランナーで実行し、結果を確認してから、残りを移します。Lizard のアカウント（Pro または 7 日間のトライアル）と、自分がオーナーである GitHub Organization のリポジトリが必要です。
+
+リポジトリが自分の GitHub アカウントにある場合は、[個人リポジトリ](/ci/personal-repositories)の手順 1 を行ってから、ここの手順 2 に戻ってください。
+
+## 1. GitHub を接続する [#1-connect-github]
+
+[ダッシュボード](/dashboard)で **GitHub Actions** を開き、**Migration wizard** を選びます。最初のステップで次の操作をします。
+
+1. GitHub アカウントを求められたら、**Connect** を選んで GitHub にログインします。
+2. **Organization** で **Another organization** を選び、**Authorize** を選びます。GitHub で Lizard GitHub App のページが開きます。
+3. GitHub で Organization とリポジトリを選び、App をインストールします。Organization のオーナーでない場合は、GitHub がオーナーにリクエストを送ります。
+
+GitHub からデプロイしているなど、App がすでにある場合は、メニューで Organization を選んで **Connect** を選びます。
+
+これで Organization が Lizard アカウントに接続され、ランナーのジョブの料金はそのアカウントが支払います。1 つの Organization を同時に接続できる Lizard アカウントは 1 つです。
+
+ターミナルから行うには、リポジトリの中で [Lizard CLI](/install) を実行します。次に必要な操作が、リンク付きで 1 つ表示されます。その操作をしてから、コマンドをもう一度実行します。
+
+```bash
+lizard login
+lizard gha
+```
+
+App をインストール済みで未接続の場合は、次のコマンドで接続します。
+
+```bash
+lizard gha connect
+```
+
+## 2. `runs-on` を変更する [#2-change-runs-on]
+
+Linux のジョブを 1 つ選びます。変更前:
+
+```yaml filename=".github/workflows/ci.yml"
+name: CI
+on: push
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - run: npm ci
+      - run: npm test
+```
+
+変更後:
+
+```yaml filename=".github/workflows/ci.yml"
+name: CI
+on: push
+
+jobs:
+  test:
+    runs-on: lizard-medium-ubuntu-2404
+    steps:
+      - uses: actions/checkout@v6
+      - run: npm ci
+      - run: npm test
+```
+
+`lizard-medium-ubuntu-2404` は 4 vCPU、メモリ 8 GB です。別のサイズを使う場合は、[ランナーのサイズと料金](/ci/runners)からラベルを選びます。
+
+## 3. プッシュしてジョブを確認する [#3-push-and-watch-the-job]
+
+変更は新しいブランチでプッシュします。ジョブが成功するまで、デフォルトブランチは変わりません。
+
+```bash
+git switch -c lizard-runners
+git commit -am "Run tests on a Lizard runner"
+git push -u origin lizard-runners
+```
+
+ジョブは、これまでどおり GitHub の **Actions** にライブログ付きで表示されます。プルリクエストでのみ動くワークフローの場合は、プルリクエストを作成してください。
+
+Lizard では **GitHub Actions → Run history** を開きます。各行は 1 回の実行で、状態、所要時間、最長の待ち時間、ジョブ数が表示されます。行を展開すると、ジョブとランナーのサイズが表示されます。
+
+![6 回のワークフロー実行が並ぶ Run history。2 つはまだ実行中](/images/ci-runs.webp)
+
+ターミナルの場合:
+
+```bash
+lizard gha jobs
+```
+
+Organization を接続する前から GitHub で待っていたジョブも開始されます。実行し直す必要はありません。
+
+## 4. 残りのジョブを移す [#4-move-the-other-jobs]
+
+ダッシュボードでプルリクエストを作成する、CLI でファイルを編集する、自分で行を変更する、のいずれかを選べます。
+
+**ダッシュボードからプルリクエストを作成する。** **Migration wizard** には 5 つのステップがあります。
+
+1. **Repository**: 移すリポジトリを選びます。
+2. **Runners**: ジョブごとにサイズか **Keep on GitHub** を選びます。**Use the Lizard cache** は、`actions/cache` を Lizard 版に置き換えます。
+3. **Docker builds**: レイヤーを残す Lizard のアクションに置き換えます。複数のプラットフォーム向けにビルドするジョブでは、Docker 公式のアクションをそのまま使います。
+4. **Git checkout**: git の履歴を残す Lizard のアクションに置き換えます。
+5. **Pull request**: 変更を確認し、**Generate pull request** を選びます。
+
+![Migration wizard の Runners ステップ。3 つのジョブが ubuntu-latest のラベルから Lizard の Small、Medium、Large ランナーに移る](/images/ci-migrate.webp)
+
+置き換えはデフォルトでオンです。不要なものはオフにしてください。それぞれの内容と、キャッシュを使えるリポジトリは、[キャッシュ](/ci/cache)で説明しています。
+
+Lizard は、1 つのコミットを含むプルリクエストを 1 つ作成します。マージするまで、デフォルトブランチは変わりません。プルリクエストで動くワークフローはすでに Lizard ランナーを使うので、マージ前に結果を確認できます。このジョブにも料金がかかります。
+
+**CLI を使う。** 先に変更内容を確認します。このコマンドが編集するのは、ディスク上のワークフローファイルだけです。
+
+```bash
+lizard gha migrate --dry-run
+```
+
+次に変更を書き込み、いつもどおりファイルをコミットします。
+
+```bash
+lizard gha migrate
+git add .github/workflows
+git commit -m "Run GitHub Actions on Lizard runners"
+```
+
+[`lizard gha migrate`](/cli/gha#lizard-gha-migrate) には、サイズとキャッシュ対応アクションのフラグがあります。
+
+**コーディングエージェントに任せる。** Migration wizard の **Agent** タブに、コピーできるプロンプトがあります。エージェントは `lizard gha` を実行し、その手順に従います。
+
+## 移るジョブ [#which-jobs-move]
+
+Migration wizard と CLI は、GitHub、ほかのプロバイダー、自分のサーバーで動いている Linux x64 のジョブを移します。
+
+| ジョブの `runs-on` | 結果 |
+| --- | --- |
+| `ubuntu-latest`、`ubuntu-24.04`、`ubuntu-22.04`、`ubuntu-20.04` | Medium に移る |
+| `linux-8vcpu` など、CPU 数を読み取れる Linux ラベル | ランナーのサイズに切り上げる。最大 16 vCPU |
+| その他の Linux x64 ラベル | Medium に移る |
+| `${{ matrix.os }}` | 固定リストの Linux x64 の項目だけが移る。マトリックスは変わらない |
+| macOS、Windows、Arm、GPU | 移らない |
+| `./.github/workflows/other.yml` を呼ぶだけのジョブ | 移らない。呼び出し先のファイルのジョブは移る |
+
+編集されるのは、`runs-on` と、選んだ `uses:` の行だけです。ファイルの残りは変わりません。トライアル中は、表より小さいサイズになることがあります。
+
+## GitHub のランナーに戻す [#go-back-to-githubs-runners]
+
+`runs-on` を `ubuntu-latest` に戻してプッシュします。Lizard のアクションに置き換えた場合は、そのままで構いません。ほかのランナーでは元のアクションと同じように動きます。
+
+Organization 全体の接続を解除するには、先にすべての `runs-on` を元に戻し、Organization の GitHub 設定で Lizard App をアンインストールします。この Organization での [GitHub からのデプロイ](/deploy/github)も止まります。
+
+## うまくいかないとき [#if-something-goes-wrong]
+
+| 表示される内容 | 対処 |
+| --- | --- |
+| Migration wizard に **Reconnect** が出る | GitHub のログインが無効になっている。選択してもう一度ログインする |
+| Organization の横に **Needs approval** が出る | オーナーが **Review on GitHub** を開き、App の新しい権限を承認する |
+| `You can't connect your-org` | 別の Lizard アカウントが接続済みか、自分がオーナーではない。オーナーに接続を依頼する |
+| リポジトリが一覧にない | **Change access on GitHub** を選び、App に追加する |
+| ジョブが GitHub で待ったままで、**Run history** にない | ラベルと App を確認する。[止まったジョブを直す](/ci/troubleshooting)を参照 |
+
+## 関連ページ [#related]
+
+- [ランナーのサイズと料金](/ci/runners): すべての `runs-on` ラベルとイメージの内容
+- [キャッシュ](/ci/cache): Docker レイヤーと依存関係をジョブの間で残す
+- [上限とキュー](/ci/limits): 同時実行ジョブ数、ジョブの実行時間、トライアル
+- [`lizard gha`](/cli/gha): すべてのコマンドとフラグ

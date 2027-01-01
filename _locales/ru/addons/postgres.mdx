@@ -1,163 +1,141 @@
 ---
-title: "Managed Postgres: строка подключения и настройка"
-description: "Добавьте базу PostgreSQL 18 на Lizard, найдите её строку подключения и переменные PG, подключите сервисы по ссылке, запускайте миграции и увеличивайте хранилище."
+title: "Managed Postgres: подключение, миграции и бэкапы"
+description: "Создайте базу PostgreSQL в Lizard, получите строку подключения, подключите приложение на Node.js или Python, запустите миграции, увеличьте диск и сделайте бэкап."
 ---
 
 # Managed Postgres
 
-Команда `lizard add postgres` добавляет в проект Lizard (lizard.build) базу PostgreSQL под управлением Managed Postgres. Новые базы по умолчанию работают на PostgreSQL 18. Lizard сохраняет строку подключения в `DATABASE_URL`, а её части записывает в `PGHOST`, `PGPORT`, `PGUSER`, `PGPASSWORD` и `PGDATABASE`; ваши сервисы читают их через ссылку вида `${{postgres.DATABASE_PRIVATE_URL}}`. Вы платите за CPU, память и хранилище базы по тем же [тарифам](/platform/billing#resource-rates), что и для приложений, а в панели управления для неё есть SQL-редактор. Обзор и цены смотрите на [странице Managed Postgres](https://lizard.build/ru/postgres).
+Создайте базу данных PostgreSQL в своём проекте и подключите к ней приложение. Нужны [Lizard CLI](/install) и проект с приложением, здесь оно называется `web`.
 
-<span id="provision" />
-
-## Создание
+## 1. Создайте базу данных [#1-create-the-database]
 
 ```bash
 lizard add postgres
 ```
 
-Первое дополнение Postgres получает имя `postgres`, поэтому `${{postgres.DATABASE_URL}}` работает сразу.
+Первая база называется `postgres` и работает на PostgreSQL 18, в `us-east-1`, если вы не передали `--region`.
 
-<span id="environment-variables" />
+## 2. Подключите приложение [#2-connect-your-app]
 
-## Переменные окружения
+```bash
+lizard secrets set DATABASE_URL='${{postgres.DATABASE_PRIVATE_URL}}' \
+  --service web
+```
 
-Дополнение предоставляет стандартный набор переменных подключения:
+Команда передаёт приложению `web` приватную строку подключения и перезапускает его. Прочитайте её в коде через пакет `pg` для Node.js или `psycopg[binary]` для Python:
 
-| Переменная | Описание |
-|----------|-------------|
-| `DATABASE_URL` | Полная строка подключения через публичную точку доступа (`postgresql://…`) |
-| `DATABASE_PRIVATE_URL` | Строка подключения через приватную сеть проекта (`<name>.lizard.internal:5432`) |
-| `PGHOST` | Хост |
-| `PGPORT` | Порт |
-| `PGUSER` | Пользователь |
-| `PGPASSWORD` | Пароль |
-| `PGDATABASE` | Имя базы данных |
-| `POSTGRES_USER` | Алиас пользователя |
-| `POSTGRES_DB` | Алиас базы данных |
-| `POSTGRES_PASSWORD` | Алиас пароля |
-
-<span id="postgres-connection-string" />
-
-## Строка подключения к Postgres
-
-У каждой базы две строки подключения. Обе используют пользователя `postgres` и базу `postgres`:
-
-| Переменная | Откуда подключаться | Формат |
-|---|---|---|
-| `DATABASE_PRIVATE_URL` | Сервисы в том же проекте и регионе | `postgresql://postgres:<password>@<name>.lizard.internal:5432/postgres` |
-| `DATABASE_URL` | Ваша машина, CI или сервис в другом проекте или регионе | `postgresql://postgres:<password>@<host>:<port>/postgres` |
-
-`<name>` — имя, которое было у базы, когда она получила приватный адрес; у первой базы это `postgres`. Переименование базы его не меняет. Публичные хост и порт Lizard назначает при создании базы. Берите хосты из `DATABASE_PRIVATE_URL`, `DATABASE_URL`, `PGHOST` и `PGPORT`, а не вводите вручную.
-
-Приватный адрес работает только из сервисов того же проекта и того же региона; см. [приватную сеть](/networking#private-networking). Сервис в другом регионе должен использовать `DATABASE_URL`. Чтобы он мог работать через приватный адрес, создайте базу в регионе сервиса: `lizard add postgres --region <code>`.
-
-Большинство драйверов принимают строку как есть:
-
-```js
-// Node.js with pg
+```ts
 import pg from 'pg';
+
 const pool = new pg.Pool({ connectionString: process.env.DATABASE_URL });
+const { rows } = await pool.query('select now()');
 ```
 
 ```python
-# Python with psycopg
-import os, psycopg
-conn = psycopg.connect(os.environ["DATABASE_URL"])
+import os
+import psycopg
+
+with psycopg.connect(os.environ["DATABASE_URL"]) as conn:
+    print(conn.execute("select now()").fetchone())
 ```
 
-`psql` и другие инструменты libpq читают переменные `PG*`, поэтому подключаются без аргументов.
+Большинство библиотек и ORM принимают эту строку без изменений.
 
-<span id="how-do-i-see-the-connection-string" />
-
-### Как посмотреть строку подключения?
-
-- **Панель управления:** откройте базу в проекте. На вкладке **Overview** показаны `DATABASE_URL` и приватный URL с кнопками копирования. На вкладке **Secrets** перечислены все переменные подключения и ссылка `${{…}}`, которую можно вставить в сервис.
-- **CLI:** `lizard run --service postgres -- printenv DATABASE_URL` выводит публичную строку. В ней есть пароль, поэтому не вставляйте её в логи и чаты.
-
-Строка подключения содержит учётные данные. Подключайте к ней сервисы через ссылку, а не копируйте её в секрет: так сервисы получат актуальное значение при каждом развёртывании.
-
-<span id="connect-a-service" />
-
-## Подключение сервиса
-
-Укажите ссылку на приватную строку подключения в сервисе, которому нужна база, и выполните повторное развёртывание:
+## 3. Откройте базу со своего компьютера [#3-open-it-from-your-computer]
 
 ```bash
-lizard secrets set DATABASE_URL='${{postgres.DATABASE_PRIVATE_URL}}' --service api
-lizard redeploy --service api
+lizard run --service postgres -- sh -c 'psql "$DATABASE_URL"'
 ```
 
-Ссылка вычисляется при развёртывании, поэтому каждый сервис получает актуальные значения дополнения при следующем развёртывании. Для клиентов за пределами проекта или в другом регионе используйте `DATABASE_URL`. Кроме того, каждый сервис в проекте получает публичный `DATABASE_URL` дополнения с самым низким приоритетом; явная ссылка переопределяет его.
+Для этого на компьютере нужен `psql`. `lizard run` передаёт ему публичный адрес и пароль.
 
-Проверьте подключение со своего компьютера, не выводя строку подключения:
+В дашборде откройте базу данных, чтобы выполнять SQL и править таблицы в браузере:
+
+![Таблицы базы данных Postgres: слева пять таблиц, справа строки таблицы orders](/images/postgres-data.webp)
+
+## Какую строку подключения использовать? [#which-connection-string-do-i-use]
+
+| Переменная | Откуда работает | Вид |
+|---|---|---|
+| `DATABASE_PRIVATE_URL` | Из сервисов в том же проекте и регионе | `postgresql://postgres:…@postgres.lizard.internal:5432/postgres` |
+| `DATABASE_URL` | Откуда угодно | `postgresql://postgres:…@<host>:<port>/postgres` |
+
+И пользователь, и база данных называются `postgres`. Дашборд показывает обе строки на вкладке **Обзор**, с кнопкой копирования. Вывести публичную:
 
 ```bash
-lizard run --service postgres -- sh -c 'psql "$DATABASE_URL" -c "SELECT 1"'
+lizard run --service postgres -- printenv DATABASE_URL
 ```
 
-`lizard run --service postgres` выполняет команду на вашем компьютере с публичными значениями подключения базы, поэтому локально должен быть установлен `psql`. `lizard run --service api` передаст ссылки `${{…}}` как буквальный текст; см. [`lizard run`](/cli/run).
+В ней есть пароль, поэтому не показывайте её в логах и чатах. В своих сервисах используйте [ссылку](/variables#references), а не копию.
 
-<span id="run-migrations-on-deploy" />
+Части строки тоже доступны: `PGHOST`, `PGPORT`, `PGUSER`, `PGPASSWORD`, `PGDATABASE`, а также `POSTGRES_USER`, `POSTGRES_PASSWORD`, `POSTGRES_DB`. База данных принимает подключения с TLS и без него. Если ваша библиотека требует TLS, добавьте `?sslmode=require` к публичной строке.
 
-## Запуск миграций при развёртывании
-
-Используйте команду перед развёртыванием для запуска миграций. Она выполняется только если задана также команда запуска, в виде `sh -c "<pre> && exec <start>"` при старте каждого контейнера: каждой реплики, каждого перезапуска. Сделайте миграции безопасными для многократного и одновременного запуска и совместимыми как со старой, так и с новой версией приложения:
+## Запускайте миграции при каждом деплое [#run-migrations-on-each-deploy]
 
 ```bash
-lizard service set api --set preDeployCommand="npm run migrate" --set startCommand="npm start"
-lizard redeploy --service api
+lizard service set web \
+  --set preDeployCommand="npm run migrate" \
+  --set startCommand="npm start"
+lizard redeploy --service web
 ```
 
-Для приложения Django используется команда `python manage.py migrate`; см. [руководство по Django](/framework-guides/django) и [Хостинг Python-приложений](https://lizard.build/ru/blog/python-app-hosting#django-postgres-and-celery-need-separate-checks). Руководства по [Umami](/guides/umami) и [Flowise](/guides/flowise) показывают готовые приложения на Managed Postgres.
+Первая команда выполняется перед запуском приложения, каждый раз, когда запускается контейнер. Если реплик несколько, она может выполняться дважды одновременно, поэтому возьмите инструмент миграций, который ставит блокировку. Без команды запуска она не работает. Команда запуска без `dockerfilePath` ещё и меняет то, [как Lizard собирает приложение](/concepts/build-pipeline#build-start-and-pre-deploy-commands).
 
-<span id="browse-and-query-data" />
+## Выберите версию [#choose-the-version]
 
-## Просмотр данных и выполнение запросов
+CLI создаёт PostgreSQL 18. Для 15, 16 или 17 используйте REST API. `PROJECT_ID` — это `projectId`, который выводит `lizard status --json` в [привязанной папке](/cli/projects#lizard-link).
 
-Откройте **редактор Postgres** в панели управления (`lizard open`), чтобы выполнять SQL-запросы и просматривать таблицы напрямую. Для разовых локальных задач выполните команду, используя значения подключения дополнения:
+```bash tab=rest
+curl -X POST https://lizard.build/api/projects/$PROJECT_ID/addons \
+  -H "Authorization: Bearer $LIZARD_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{"type": "postgres", "config": {"version": "16"}}'
+```
+
+Дашборд создаёт PostgreSQL 15. Изменить версию потом нельзя: создайте новую базу и [скопируйте данные](/platform/storage-and-recovery#back-up-postgres).
+
+## Увеличьте диск [#grow-the-disk]
 
 ```bash
-lizard run --service postgres -- sh -c 'exec psql "$DATABASE_URL"'
+lizard scale --service postgres --storage 4096
 ```
 
-<span id="grow-storage" />
+У новой базы 1 GB. На платном тарифе диск можно увеличить до 2048, 4096, 8192 или 16384 MB. Уменьшить его нельзя. Пока Lizard копирует данные, база недоступна. Следите за диском через `lizard metrics --service postgres`.
 
-## Увеличение объёма хранилища
-
-Объём хранилища данных можно только увеличивать:
+## Добавьте ещё одну базу данных [#add-another-database]
 
 ```bash
-lizard scale --service postgres --storage 8192
+lizard add postgres -n analytics
+lizard secrets set ANALYTICS_URL='${{analytics.DATABASE_PRIVATE_URL}}' \
+  --service web
 ```
 
-Допустимые размеры: 512, 1024, 2048, 4096, 8192 или 16384 MB. При увеличении Lizard останавливает базу, копирует её данные на том побольше и снова запускает, поэтому база ненадолго станет недоступна. Базу на паузе сначала возобновите командой [`lizard resume`](/cli/pause).
+Если в проекте две базы, задайте каждому сервису собственную ссылку в `DATABASE_URL`. Иначе он получит строку любой из них.
 
-<span id="multiple-databases" />
+## Сделайте бэкап [#back-up]
 
-## Несколько баз данных
-
-При добавлении второго экземпляра Postgres для него генерируется имя, например `postgres-autumn-bear`. Укажите ссылку на него явно:
+> В Lizard нет бэкапов, которые вы можете восстановить сами, и нет восстановления на момент времени (PITR). Экспортируйте базу по расписанию и обязательно перед рискованной миграцией.
 
 ```bash
-lizard add postgres
-lizard secrets set ANALYTICS_URL='${{postgres-autumn-bear.DATABASE_PRIVATE_URL}}' --service api
+lizard run --service postgres -- \
+  sh -c 'pg_dump "$DATABASE_URL" > backup.sql'
 ```
 
-<span id="backups-and-restore" />
+Версия `pg_dump` должна быть такой же, как у базы, или новее. Как восстановить файл, см. [Бэкапы и восстановление](/platform/storage-and-recovery).
 
-## Резервные копии и восстановление
+## Если что-то пошло не так [#if-something-goes-wrong]
 
-Не рассчитывайте на резервное копирование по расписанию или восстановление на момент времени. Перед рискованной миграцией сами выгрузите базу и проверьте восстановление в отдельной базе. Например, если локально установлен `pg_dump` 18 или новее:
+| Что вы видите | Что сделать |
+|---|---|
+| `could not translate host name "postgres.lizard.internal"` | Приватный адрес работает только из сервисов в том же проекте и регионе. Используйте `DATABASE_URL`. |
+| `ECONNREFUSED` или `connection refused` | База данных на паузе или перезапускается. Проверьте `lizard ps`, затем выполните `lizard resume postgres`. |
+| `pg_dump: error: aborting because of server version mismatch` | Установите более новый `pg_dump`. |
+| `No space left on device` в логе базы | [Увеличьте диск](#grow-the-disk). |
+| Приложение получает не ту базу | Задайте `DATABASE_URL` для сервиса через ссылку. |
 
-```bash
-lizard run --service postgres -- sh -c 'pg_dump "$DATABASE_URL" > backup.sql'
-```
+## Смотрите также [#related]
 
-План восстановления см. в разделе [хранилище и восстановление](/platform/storage-and-recovery).
-
-<span id="see-also" />
-
-## См. также
-
-- [Управляемые дополнения](/addons) — имена, ссылки и инструменты просмотра в панели управления.
-- [Межсервисные ссылки](/variables/references) — синтаксис ссылок и порядок их вычисления.
+- [Бэкапы и восстановление](/platform/storage-and-recovery): восстановите дамп или удалённую базу.
+- [Переменные](/variables): как работают ссылки.
+- [Django](/framework-guides/django), [Rails](/framework-guides/rails) и [Umami](/guides/umami): приложения с Managed Postgres.
+- [`lizard add`](/cli/apps#lizard-add): все параметры.

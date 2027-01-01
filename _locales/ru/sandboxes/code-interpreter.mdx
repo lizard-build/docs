@@ -1,165 +1,230 @@
 ---
-title: "API интерпретатора кода в Lizard Sandboxes"
-description: "Запускайте код LLM через Lizard Sandboxes и Lizard SDK. Используйте Python с сохранением состояния, получайте графики и ошибки, задавайте таймауты и создавайте инструменты для агентов."
+title: "Интерпретатор кода: запуск кода модели в sandbox"
+description: "Запускайте Python, который написала модель, в sandbox Lizard. Переменные хранятся между вызовами, а вызов возвращает агенту текст, значения, графики и ошибки."
 ---
 
-<span id="code-interpreter-api-for-llm-generated-code" />
-<span id="code-interpreter-api-with-lizard-sandboxes" />
+# Интерпретатор кода
 
-# API интерпретатора кода в Lizard Sandboxes
+Запускайте Python, который написала модель, отдельно от своего приложения и компьютера. Переменные хранятся между вызовами, как в notebook, и каждый вызов возвращает напечатанный текст, последнее значение, графики и ошибку, если она есть. Интерпретатор кода входит в Lizard SDK для TypeScript и Python. Установите его и задайте ключ, как описано в разделе [Быстрый старт](/sandboxes/quickstart).
 
-<span id="интерпретатор-кода" />
-<span id="запуск-кода" />
-<span id="выбор-языка" />
-<span id="потоковый-вывод" />
-<span id="изолированные-контексты" />
-<span id="контрольная-точка-сессии" />
-<span id="см-также" />
-<span id="code-interpreter" />
-<span id="run-code" />
-<span id="choose-a-language" />
-<span id="streaming-output" />
-<span id="isolated-contexts" />
-<span id="checkpointing-a-session" />
-<span id="see-also" />
+## 1. Создайте sandbox и запустите код [#run-code]
 
-Lizard Sandboxes запускают код LLM в microVM Firecracker, каждая со своим ядром. Это руководство описывает API `CodeSandbox` в Lizard SDK: `@lizard-build/sdk` для TypeScript и JavaScript и `lizard-sdk` для Python. Примеры ниже создают sandbox в Lizard и возвращают его вывод вашему агенту.
-
-`CodeSandbox` изолирует код от вашего приложения и компьютера. Он запускает шаблон `interpreter` с Python и основными библиотеками для работы с данными. Python работает в ядре Jupyter, которое сохраняет переменные между вызовами, а каждый результат содержит напечатанный вывод, значение последнего выражения, графики в формате `image/png` и ошибку с трассировкой, если она возникла.
-
-<span id="run-code-with-state" />
-
-## Запуск кода с сохранением состояния
+`CodeSandbox` запускает sandbox из шаблона `interpreter`, в котором есть pandas, NumPy, SciPy и Matplotlib.
 
 ```ts
 import { CodeSandbox } from '@lizard-build/sdk';
 
-const sandbox = await CodeSandbox.create({ projectId: 'proj_123', timeoutMs: 300_000 });
-try {
-  await sandbox.runCode('import pandas as pd\ndf = pd.DataFrame({"x": [1, 2, 3]})');
-  const run = await sandbox.runCode('df.x.sum()');
-  console.log(run.results[0]?.data); // "np.int64(6)"
-  const bad = await sandbox.runCode('1/0');
-  console.log(bad.error?.name); // "ZeroDivisionError"
-} finally {
-  await sandbox.kill();
-}
+const sandbox = await CodeSandbox.create({
+  project: 'my-project',
+  timeoutMs: 600_000,
+});
+
+await sandbox.runCode('import pandas as pd');
+await sandbox.runCode('df = pd.DataFrame({"x": [1, 2, 3]})');
+const run = await sandbox.runCode('df.x.sum()');
+const [value] = run.results;
+if (value.type === 'result') console.log(value.data);
 ```
 
 ```python
 from lizard import CodeSandbox
 
-with CodeSandbox.create(project_id="proj_123", timeout_ms=300_000) as sandbox:
-    sandbox.run_code('import pandas as pd\ndf = pd.DataFrame({"x": [1, 2, 3]})')
-    run = sandbox.run_code("df.x.sum()")
-    print(run.results[0].data)  # "np.int64(6)"
-    print(sandbox.run_code("1/0").error.name)  # "ZeroDivisionError"
+sandbox = CodeSandbox.create(project="my-project", timeout_ms=600_000)
+
+sandbox.run_code("import pandas as pd")
+sandbox.run_code('df = pd.DataFrame({"x": [1, 2, 3]})')
+run = sandbox.run_code("df.x.sum()")
+print(run.results[0].data)
 ```
 
-Ошибка в коде возвращается в результате, а не вызывает исключение в SDK. Сбои запроса, например неверный API-ключ, выбрасывают исключение.
+```output
+np.int64(6)
+```
 
-<span id="what-does-runcode-return" />
+Здесь sandbox живёт десять минут. Для более долгого диалога задайте больший [срок жизни](/sandboxes#lifetime).
 
-## Что возвращает runCode?
+## 2. Прочитайте результат [#2-read-the-result]
 
-`runCode` (в Python: `run_code`) возвращает `Execution`:
-
-| Поле | Содержимое |
+| Поле | Что в нём |
 |---|---|
 | `stdout`, `stderr` | Всё, что напечатал код |
-| `results` | Расширенный вывод: значение последнего выражения, графики matplotlib и изображения, каждый с `mime` и `data` |
-| `error` | `name`, `message` и `traceback`, если код выбросил исключение |
-| `executionCount` | Счётчик ячеек ядра (в Python: `execution_count`) |
+| `results` | Последнее значение, графики и изображения, у каждого есть `mime` и `data` |
+| `error` | `name`, `message` и `traceback`, если код завершился с ошибкой, иначе пусто |
+| `executionCount` (Python: `execution_count`) | Номер вызова или `0`, если Python не уложился в лимит времени |
 
-Каждый результат содержит один тип MIME — самый полный из тех, что есть у вывода, в таком порядке: `image/png`, `image/jpeg`, `image/svg+xml`, `text/html`, `text/markdown`, `application/json`, `text/latex`, `text/plain`. Изображения приходят в base64. Число возвращается как `text/plain`, а DataFrame из pandas — только как `text/html`.
-
-Передайте `onStdout`, `onStderr`, `onResult` или `onError` (в Python: `on_stdout` и т. д.), чтобы получать вывод, пока код выполняется.
-
-<span id="use-it-as-an-llm-tool" />
-
-## Использование как инструмента LLM
-
-Дайте модели один инструмент, например `run_python` с единственным строковым аргументом `code`. Когда модель вызывает его, выполните код в sandbox и отправьте текст обратно как результат инструмента. Пример сохраняет каждый текстовый результат, включая HTML, поэтому модель получает и DataFrame. Держите один sandbox на весь диалог, чтобы переменные модели сохранялись между вызовами.
+Ошибка в коде входит в результат и не вызывает исключение. Неверный API-ключ или удалённый sandbox вызывает исключение.
 
 ```ts
-import { CodeSandbox } from '@lizard-build/sdk';
-
-const sandbox = await CodeSandbox.create({ projectId: 'proj_123', timeoutMs: 600_000 });
-
-// Call this when the model asks to run Python. Return the text to send back to it.
-async function runPython(code: string): Promise<string> {
-  const run = await sandbox.runCode(code, { timeoutMs: 30_000 });
-  if (run.error) return `${run.error.name}: ${run.error.message}\n${run.error.traceback}`;
-  const values = run.results.flatMap((r) =>
-    r.type === 'result' && r.mime.startsWith('text/') ? [r.data] : [],
-  );
-  return [run.stdout, ...values].filter(Boolean).join('\n');
-}
-
-// When the conversation ends:
-await sandbox.kill();
+const bad = await sandbox.runCode('1/0');
+console.log(bad.error?.name);
 ```
 
 ```python
-from lizard import CodeSandbox
-
-sandbox = CodeSandbox.create(project_id="proj_123", timeout_ms=600_000)
-
-def run_python(code: str) -> str:
-    """Call this when the model asks to run Python. Return the text to send back to it."""
-    run = sandbox.run_code(code, timeout_ms=30_000)
-    if run.error:
-        return f"{run.error.name}: {run.error.message}\n{run.error.traceback}"
-    values = [r.data for r in run.results if r.mime.startswith("text/")]
-    return "\n".join(filter(None, [run.stdout, *values]))
-
-# When the conversation ends:
-sandbox.kill()
+bad = sandbox.run_code("1/0")
+print(bad.error.name)
 ```
 
-В этом примере sandbox работает десять минут. Для более длинных диалогов увеличьте срок через `setTimeout` (в Python: `set_timeout`) или задайте `timeoutMs: 0` и останавливайте sandbox сами.
+```output
+ZeroDivisionError
+```
 
-<span id="charts" />
+Каждый результат приходит в одном формате, самом полном из доступных: график — это `image/png` в base64, DataFrame — `text/html`, а число — `text/plain`.
 
-## Графики
+## 3. Сохраните график [#3-save-a-chart]
 
-Когда код рисует график matplotlib, в `results` появляется элемент с `mime`, равным `image/png`, и изображением в base64 в `data`:
+График Matplotlib лежит в `results` в формате PNG:
+
+```ts
+import { writeFile } from 'node:fs/promises';
+
+const chart = await sandbox.runCode(`
+import matplotlib.pyplot as plt
+plt.plot([1, 4, 9])
+plt.show()
+`);
+for (const r of chart.results) {
+  if (r.type === 'result' && r.mime === 'image/png') {
+    await writeFile('chart.png', Buffer.from(r.data, 'base64'));
+  }
+}
+```
 
 ```python
 import base64
 from pathlib import Path
 
-run = sandbox.run_code("import matplotlib.pyplot as plt\nplt.plot([1, 4, 9])\nplt.show()")
-png = next(r.data for r in run.results if r.mime == "image/png")
-Path("chart.png").write_bytes(base64.b64decode(png))
+chart = sandbox.run_code("""
+import matplotlib.pyplot as plt
+plt.plot([1, 4, 9])
+plt.show()
+""")
+png = next(r for r in chart.results if r.mime == "image/png")
+Path("chart.png").write_bytes(base64.b64decode(png.data))
 ```
 
-<span id="contexts-timeouts-and-languages" />
+## 4. Дайте интерпретатор модели как инструмент [#4-give-it-to-your-model-as-a-tool]
 
-## Контексты, таймауты и языки
+Опишите модели один инструмент, например `run_python` с одним аргументом типа string, `code`. Когда модель вызовет его, запустите эту функцию и отправьте текст обратно. Держите один sandbox на весь диалог, чтобы модель могла использовать свои прежние переменные.
 
-- **Контексты.** `createContext()` (в Python: `create_context()`) запускает отдельное ядро со своими переменными и рабочей папкой; передайте его как `context` в `runCode`. `listContexts()`, `restartContext(ctx)` и `deleteContext(ctx)` управляют контекстами. Без контекста каждый язык использует свой контекст по умолчанию.
-- **Таймауты.** `timeoutMs` (в Python: `timeout_ms`) ограничивает один вызов, по умолчанию 60 секунд. Ядро Python, которое работает дольше, прерывается и сохраняет состояние; `error.name` в результате равно `TimeoutError`.
-- **Предел вывода.** Один вызов возвращает не больше 512 КиБ: напечатанный текст, результаты и графики в base64 считаются вместе. Запуск, который превысил предел, выбрасывает `LizardError`, а вывод сверх предела теряется. Сообщение называет предел; в SDK 1.0.45 и более ранних версиях вместо этого может стоять `Code runner failed (python3 is required in the sandbox)`. Код при этом выполнялся, поэтому перед повторным запуском проверьте, что он изменил. Сохраняйте большой вывод в файл в sandbox и читайте его через `fs.read` или `fs.readBytes` (в Python: `read_bytes`).
-- **Другие языки.** JavaScript и bash выполняются как новый процесс при каждом вызове, поэтому состояние не сохраняется, а `results` остаётся пустым. JavaScript работает на Node 22 из шаблона, в котором нет npm.
-- **Пауза, снимки и fork.** Ядра живут в памяти sandbox. `fork()`, `pause()` и `snapshot()` сохраняют только файлы, поэтому переменные ядер не переходят в копии fork, теряются при паузе и не попадают в снимок; заранее сохраните нужное в файлы или заново выполните код настройки в каждой копии.
+```ts
+async function runPython(code: string): Promise<string> {
+  const run = await sandbox.runCode(code, { timeoutMs: 30_000 });
+  if (run.error) {
+    const { name, message, traceback } = run.error;
+    return `${name}: ${message}\n${traceback}`;
+  }
+  const values = run.results.flatMap((r) =>
+    r.type === 'result' && r.mime.startsWith('text/') ? [r.data] : [],
+  );
+  return [run.stdout, ...values].filter(Boolean).join('\n');
+}
+```
 
-<span id="run-commands" />
+```python
+def run_python(code: str) -> str:
+    run = sandbox.run_code(code, timeout_ms=30_000)
+    if run.error:
+        error = run.error
+        return f"{error.name}: {error.message}\n{error.traceback}"
+    values = [r.data for r in run.results if r.mime.startswith("text/")]
+    return "\n".join(filter(None, [run.stdout, *values]))
+```
 
-## Запуск команд
+> Не передавайте ключ Lizard, `lizardToken` и другие секреты в sandbox, где работает код, который написали не вы. Код в sandbox может их прочитать.
 
-`process.exec` создаёт отдельный процесс для каждой команды, поэтому переменные Python между вызовами не сохраняются. Используйте его для команд оболочки, например `pip install`, а результаты, которые понадобятся позже, сохраняйте в файлы. См. [запуск команды](/sandboxes/quickstart#run-a-command) и [справочник SDK](/sandboxes/sdk-reference#run-commands).
+## 5. Удалите sandbox [#5-delete-the-sandbox]
 
-<span id="untrusted-code" />
+Удалите его, когда диалог закончится. Примерам ниже нужен работающий sandbox, поэтому сначала попробуйте их.
 
-## Недоверенный код
+```ts
+await sandbox.kill();
+```
 
-Считайте недоверенным всё, что пишет модель. Не передавайте `lizardToken`, если коду не нужен Lizard CLI. Если передадите, sandbox получит новый ключ, который ограничен его проектом и удаляется вместе с sandbox, поэтому код в нём сможет менять этот проект. Не кладите другие секреты в `envs`.
+```python
+sandbox.kill()
+```
 
-<span id="storage-and-billing" />
+## Установите пакет [#install-a-package]
 
-## Хранение и оплата
+Запустите `pip` как команду, затем импортируйте пакет в следующем вызове:
 
-Переменные и файлы доступны, только пока работает sandbox. Правила оплаты и хранения смотрите в разделе [хранение и оплата](/sandboxes#storage-and-billing); размеры и цены смотрите в [лимитах](/platform/limits#sandbox-sizes).
+```ts
+await sandbox.process.exec('pip install polars');
+await sandbox.runCode('import polars as pl');
+```
 
-[Обзор Sandboxes](/sandboxes) · [Быстрый старт](/sandboxes/quickstart) · [Справочник SDK](/sandboxes/sdk-reference) · [Persistent Volumes](/sandboxes/volumes) · [Страница продукта Sandboxes](https://lizard.build/ru/)
+```python
+sandbox.process.exec_("pip install polars")
+sandbox.run_code("import polars as pl")
+```
+
+## Задайте лимит времени и читайте вывод по ходу работы [#set-a-time-limit-and-stream-the-output]
+
+Один вызов может работать 60 секунд, если вы не зададите другой лимит. Когда время выходит, Lizard прерывает код, `error.name` равно `TimeoutError`, а прежние переменные остаются. Код, который перехватывает прерывание, может работать дальше.
+
+```ts
+await sandbox.runCode('print(42)', {
+  timeoutMs: 120_000,
+  onStdout: (text) => process.stdout.write(text),
+});
+```
+
+```python
+sandbox.run_code(
+    "print(42)",
+    timeout_ms=120_000,
+    on_stdout=lambda text: print(text, end=""),
+)
+```
+
+`onStderr`, `onResult` и `onError` (Python: `on_stderr`, `on_result`, `on_error`) работают так же.
+
+## Разделите два сеанса [#keep-two-sessions-apart]
+
+Контекст — это сеанс Python со своими переменными и папкой. Создайте отдельный контекст для каждого пользователя или задачи в общем sandbox.
+
+```ts
+const context = await sandbox.createContext({ cwd: '/workspace' });
+await sandbox.runCode('x = 1', { context });
+await sandbox.restartContext(context); // forgets x
+await sandbox.deleteContext(context);
+```
+
+```python
+context = sandbox.create_context(cwd="/workspace")
+sandbox.run_code("x = 1", context=context)
+sandbox.restart_context(context)  # forgets x
+sandbox.delete_context(context)
+```
+
+У контекстов общий диск и общий пользователь sandbox. Чтобы данные двух людей не пересекались, дайте каждому свой sandbox.
+
+## Запустите JavaScript или bash [#run-javascript-or-bash]
+
+Укажите в `language` значение `javascript` или `bash`. Каждый вызов — это новый процесс: переменные не сохраняются, а `results` пуст, поэтому печатайте то, что вам нужно. JavaScript работает на Node.js 22, без npm.
+
+```ts
+const js = await sandbox.runCode('console.log(2 ** 10)', {
+  language: 'javascript',
+});
+```
+
+```python
+js = sandbox.run_code("console.log(2 ** 10)", language="javascript")
+```
+
+## Если что-то пошло не так [#if-something-goes-wrong]
+
+| Что вы видите | Что сделать |
+|---|---|
+| `error.name` равно `TimeoutError` | Увеличьте `timeoutMs` или разбейте работу на более короткие вызовы. |
+| `error.name` равно `ExitError` | Код JavaScript или bash завершился с ошибкой. Прочитайте `stderr`. |
+| `LizardError` о лимите вывода | Один вызов возвращает не больше 512 KiB, включая графики. Код при этом выполнился. Сохраните большой вывод в файл и [прочитайте файл](/sandboxes/commands-and-files#read-and-write-files). |
+| `NameError` после паузы, форка или восстановления | Переменные хранятся в памяти, а эти действия сохраняют только файлы. Сохраняйте данные в файлы или запустите код подготовки снова. |
+
+## Смотрите также [#related]
+
+- [Команды и файлы](/sandboxes/commands-and-files): команды shell, загрузка и скачивание.
+- [Доступ к сети](/sandboxes/network): запуск недоверенного кода без интернета.
+- [Пауза, снимок, форк](/sandboxes/pause-snapshot-fork): запуск копий, в которых уже установлены ваши пакеты.
+- [Справочник SDK](/sandboxes/sdk-reference): все параметры и поля.

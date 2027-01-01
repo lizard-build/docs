@@ -1,0 +1,156 @@
+---
+title: "Despliega una app de PHP o Laravel"
+description: "Aloja PHP 8.4 en Apache con un comando, o Laravel con un Dockerfile listo: assets de Vite, Managed Postgres, migraciones, enlaces HTTPS y workers de cola."
+---
+
+# PHP
+
+Aloja una app en PHP sin framework o una app de Laravel. Para PHP sin framework, Lizard detecta `composer.json` o un archivo `.php` en la carpeta raíz, instala los paquetes de Composer y sirve la carpeta con Apache y PHP 8.4. Laravel necesita un [Dockerfile](#laravel).
+
+## Despliega [#deploy]
+
+Necesitas [Lizard CLI](/install) y una cuenta de Lizard con Pro o con la prueba de 7 días. Ejecuta esto en la carpeta que tiene `index.php`:
+
+```bash
+lizard up --service web --port 80
+```
+
+Lizard sube la carpeta, la compila e imprime la dirección de la app. Apache escucha en el puerto 80, así que pasa `--port 80` cuando `lizard up` crea el servicio.
+
+Si prefieres desplegar en cada push a `main`, [conecta GitHub](/deploy/github) y agrega el repositorio. En ese caso, Lizard encuentra el puerto por su cuenta:
+
+```bash
+lizard git connect
+lizard add -r your-org/your-app -n web
+```
+
+## Qué necesita el proyecto [#what-the-project-needs]
+
+Un solo archivo es una app completa:
+
+```php filename="index.php"
+<?php
+echo "Hello from Lizard\n";
+```
+
+- **Versión de PHP:** 8.4, también cuando `composer.json` pide otra.
+- **Extensiones:** las de la imagen oficial de PHP, como `curl`, `mbstring`, `openssl` y `pdo_sqlite`. Para `pdo_pgsql`, `pdo_mysql`, `intl`, `gd` o `zip`, agrega un Dockerfile.
+- **URL limpias:** los archivos `.htaccess` funcionan, y `mod_rewrite` está activado.
+- **Sin `package.json` en la raíz:** si hay uno, Lizard compila una app de Node.js.
+
+> Apache sirve todos los archivos de la carpeta. No dejes en ella volcados de bases de datos ni archivos privados, y define los secretos como [variables](/variables).
+
+## Conecta PHP sin framework a Postgres [#connect-plain-php-to-postgres]
+
+Agrega el driver con un Dockerfile. Lizard lo usa en lugar de su propia compilación y toma el puerto de `EXPOSE`:
+
+```dockerfile filename="Dockerfile"
+FROM php:8.4-apache
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends libpq-dev \
+ && docker-php-ext-install pdo_pgsql \
+ && a2enmod rewrite \
+ && rm -rf /var/lib/apt/lists/*
+COPY . /var/www/html/
+EXPOSE 80
+```
+
+Agrega Managed Postgres al proyecto. Cuando `lizard ps` lo muestre como `running`, dale su dirección al servicio:
+
+```bash
+lizard add postgres
+lizard secrets set DATABASE_URL='${{postgres.DATABASE_PRIVATE_URL}}' --service web
+```
+
+Conserva las comillas simples: la [referencia](/variables#references) la completa Lizard, no tu shell. Si `lizard add` imprimió un nombre distinto de `postgres`, usa ese nombre. PDO necesita las partes de la dirección:
+
+```php filename="db.php"
+<?php
+$url = parse_url(getenv('DATABASE_URL'));
+$db = new PDO(
+    "pgsql:host={$url['host']};port={$url['port']};dbname=" . ltrim($url['path'], '/'),
+    $url['user'],
+    $url['pass'],
+);
+```
+
+Vuelve a ejecutar `lizard up --service web` para desplegar los dos archivos.
+
+## Laravel [#laravel]
+
+Este Dockerfile compila los assets de Vite, instala los paquetes y el driver de Postgres, y sirve `public/`. Migra la base de datos cada vez que se inicia la app.
+
+```dockerfile filename="Dockerfile"
+FROM node:22-slim AS assets
+WORKDIR /app
+COPY package.json package-lock.json ./
+RUN npm ci
+COPY . .
+RUN npm run build
+
+FROM php:8.4-apache
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends libpq-dev unzip \
+ && docker-php-ext-install pdo_pgsql \
+ && a2enmod rewrite \
+ && rm -rf /var/lib/apt/lists/*
+RUN sed -i 's!/var/www/html!/var/www/html/public!g' \
+  /etc/apache2/sites-available/000-default.conf
+COPY --from=composer:2 /usr/bin/composer /usr/bin/composer
+WORKDIR /var/www/html
+COPY . .
+COPY --from=assets /app/public/build public/build
+RUN composer install --no-dev --optimize-autoloader --no-interaction \
+ && chown -R www-data:www-data storage bootstrap/cache
+EXPOSE 80
+CMD ["sh", "-c", "php artisan migrate --force && exec apache2-foreground"]
+```
+
+```text filename=".dockerignore"
+.git
+.env
+node_modules
+vendor
+public/build
+```
+
+El Dockerfile necesita `package-lock.json`. Si falta, ejecuta `npm install` y haz commit de él.
+
+HTTPS termina en Lizard, así que indícale a Laravel que confíe en la dirección que Lizard le pasa. Si no, los enlaces a tu CSS empiezan con `http://` y los navegadores los bloquean:
+
+```php filename="bootstrap/app.php"
+->withMiddleware(function (Middleware $middleware): void {
+    $middleware->trustProxies(at: '*');
+})
+```
+
+Crea el servicio y la base de datos, define las variables y despliega. `.env` se queda en tu máquina:
+
+```bash
+lizard add --service web
+lizard add postgres
+lizard secrets set APP_KEY="base64:$(openssl rand -base64 32)" \
+  DB_CONNECTION=pgsql DB_URL='${{postgres.DATABASE_PRIVATE_URL}}' \
+  LOG_CHANNEL=stderr --service web
+lizard up --service web
+```
+
+Las sesiones, la caché y la cola usan la misma base de datos. Conserva `APP_KEY`: con una nueva, Laravel no puede leer lo que cifró antes. Para ejecutar las tareas de la cola, agrega un [worker](/deploy/workers) con `dockerfilePath=Dockerfile`, `startCommand="php artisan queue:work"` y las mismas variables.
+
+## Si algo sale mal [#if-something-goes-wrong]
+
+| Qué ves | Qué hacer |
+|---|---|
+| La app nunca llega a estar operativa | Define el puerto: `lizard port 80 --service web` y luego `lizard redeploy web` |
+| `Welcome to nginx!` en lugar de Laravel | Lizard compiló el `package.json`. Agrega el Dockerfile de arriba |
+| `could not find driver` | La imagen no tiene driver para tu base de datos. Usa un Dockerfile con `docker-php-ext-install` |
+| `No application encryption key has been specified` | Define `APP_KEY` |
+| Páginas de Laravel sin estilos | Agrega `trustProxies` como arriba |
+| Los archivos subidos desaparecen tras un despliegue | Guárdalos en [Managed Object Storage](/addons/storage), que es compatible con S3 |
+
+## Consulta también [#related]
+
+- [Desplegar desde un Dockerfile](/deploy/dockerfile)
+- [Managed Postgres](/addons/postgres): cadenas de conexión y copias de seguridad
+- [Dominios y redes](/networking): pon la app en tu propio dominio
+- [Versiones probadas](/framework-guides/validation)

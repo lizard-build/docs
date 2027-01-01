@@ -1,0 +1,184 @@
+---
+title: "Caché de GitHub Actions: capas de Docker y dependencias"
+description: "Conserva capas de Docker, dependencias, herramientas e historial de git entre jobs de GitHub Actions en Lizard. Qué se guarda, qué jobs escriben, límites y precio."
+---
+
+# Caché
+
+Lizard conserva las capas de Docker y las herramientas de un repositorio privado en las máquinas que ejecutan sus jobs, para que los jobs siguientes puedan reutilizarlas. [Algunos repositorios](#which-repositories-get-a-cache-disk) no reciben caché. Los workflows que usan la caché de GitHub siguen funcionando como están.
+
+## ¿Qué se guarda en caché y dónde? [#what-is-cached-and-where]
+
+| Qué | Dónde se guarda | Qué haces tú |
+| --- | --- | --- |
+| Imágenes y capas de Docker de `docker build` | Disco de caché de Lizard | Nada |
+| Capas de Docker de las acciones de Docker | Disco de caché de Lizard | [Cambia dos acciones](#docker-layers) |
+| Herramientas que descargan las acciones `setup-*` | Disco de caché de Lizard | Nada |
+| `actions/cache`, y `cache:` en las acciones `setup-*` | Caché de GitHub | Nada, o [cambia `actions/cache`](#dependencies) para guardar los archivos en Lizard |
+| Historial de git | Disco de caché de Lizard | [Cambia `actions/checkout`](#checkout) |
+
+Lizard tiene su propia versión de cuatro acciones. Aceptan los mismos inputs y también funcionan en cualquier otro runner, así que puedes volver al `runs-on` anterior sin tocarlas:
+
+| Original | En Lizard |
+| --- | --- |
+| `actions/checkout` | `lizard-build/checkout@v1` |
+| `actions/cache` | `lizard-build/cache@v1` |
+| `docker/setup-buildx-action` | `lizard-build/setup-docker-builder@v1` |
+| `docker/build-push-action` | `lizard-build/build-push-action@v1` |
+
+El [asistente de migración](/ci/quickstart) las cambia por ti, y también `lizard gha migrate --cache --docker`.
+
+## Guarda dependencias en caché [#dependencies]
+
+`lizard-build/cache` restaura los archivos desde el disco del propio runner en lugar de descargarlos de GitHub:
+
+```yaml filename=".github/workflows/ci.yml"
+name: CI
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  test:
+    runs-on: lizard-medium-ubuntu-2404
+    steps:
+      - uses: lizard-build/checkout@v1
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 22
+      - uses: lizard-build/cache@v1
+        with:
+          path: ~/.npm
+          key: npm-${{ hashFiles('package-lock.json') }}
+          restore-keys: npm-
+      - run: npm ci
+      - run: npm test
+```
+
+La acción guarda archivos solo cuando el job termina bien. Un job en la rama predeterminada guarda en el disco de Lizard. Un job en otra rama o en un pull request guarda en la caché de GitHub, y también busca ahí cuando el disco no tiene la clave exacta. Cuando nada coincide, `cache-hit` es `'false'`, mientras que `actions/cache` lo deja vacío.
+
+`actions/cache/restore` y `actions/cache/save` no tienen versión de Lizard. Déjalas como están y usarán la caché de GitHub.
+
+## Guarda capas de Docker en caché [#docker-layers]
+
+Un `docker build` normal en un runner de Lizard reutiliza las capas guardadas sin ningún cambio. Si el workflow usa las acciones de Docker, cambia las dos:
+
+```yaml filename=".github/workflows/ci.yml"
+name: Image
+on:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+  packages: write
+
+jobs:
+  image:
+    runs-on: lizard-large-ubuntu-2404
+    steps:
+      - uses: lizard-build/checkout@v1
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - uses: lizard-build/setup-docker-builder@v1
+      - uses: lizard-build/build-push-action@v1
+        with:
+          context: .
+          push: true
+          tags: ghcr.io/your-org/your-app:latest
+```
+
+Estas dos compilan con el Docker del propio runner, donde están las capas. Puedes quitar `driver`, `cache-from` y `cache-to`: las acciones de Lizard los ignoran en un runner de Lizard.
+
+Si la imagen es para varias plataformas, como `linux/amd64,linux/arm64`, conserva las acciones de Docker, igual que hacen el asistente y la CLI. El Docker del runner compila para una sola plataforma a la vez.
+
+## Guarda el checkout en caché [#checkout]
+
+`lizard-build/checkout` guarda una copia del repositorio en el disco de caché y descarga de GitHub solo los commits nuevos. Ayuda sobre todo con un historial largo o con `fetch-depth: 0`. Con el input `ssh-key` hace un checkout normal.
+
+## ¿Qué jobs leen y escriben la caché? [#who-writes]
+
+Todos los jobs del propio repositorio la leen. Solo los jobs en la rama predeterminada escriben en ella, así que un pull request no puede cambiar lo que usa `main` para compilar.
+
+| Job | Lee | Se guardan sus cambios |
+| --- | --- | --- |
+| Rama predeterminada: `push`, `schedule`, `workflow_dispatch`, `repository_dispatch` | Sí | Sí |
+| Otra rama, un tag o un pull request | Sí | No |
+| Un pull request desde un fork | No | No |
+
+Cada máquina guarda su propia copia, que comparten todos los workflows del repositorio. Los jobs de una máquina empiezan sin caché hasta que un job en la rama predeterminada haya guardado una copia ahí.
+
+## ¿Qué repositorios reciben un disco de caché? [#which-repositories-get-a-cache-disk]
+
+Los repositorios privados de una organización con un plan de pago de GitHub, y los repositorios privados de [tu propia cuenta](/ci/personal-repositories). En los casos de abajo, cada job recibe un disco vacío que se elimina con el runner:
+
+- Repositorios públicos.
+- Organizaciones con GitHub Free. No pueden tener un grupo de runners para cada repositorio, que es lo que Lizard usa para mantener los discos separados.
+- Un repositorio que alguna vez ejecutó un job desde un fork.
+
+Las acciones de Lizard también funcionan ahí y usan la caché de GitHub o un fetch normal.
+
+## Límites y precio [#limits-and-price]
+
+| Límite | Valor |
+| --- | --- |
+| Disco de caché | 24 GB, o 64 GB en Big |
+| Espacio que se conserva para el siguiente job | 20 GB. Un job que encuentra más empieza con una caché vacía |
+| Entradas de `lizard-build/cache` | 10 GB por disco de caché. Lizard quita primero las entradas que llevan más tiempo sin usarse |
+| Tiempo que se conserva una caché | 8 días desde que un job la guardó por última vez, menos si la máquina necesita el espacio |
+
+El espacio en uso cuesta unos $0.14 por GB al mes, y se cobra en bloques de 10 minutos. Un repositorio puede tener una copia en más de una máquina, y cada copia cuenta.
+
+Después de cada job, Lizard quita los contenedores, los volúmenes de Docker y las redes. Las imágenes y las capas se conservan.
+
+Los Persistent Volumes y los Shared Volumes se conectan a apps y sandboxes, no a runners. No hay ningún disco que un workflow pueda montar por su nombre.
+
+## Consulta y borra la caché [#clear]
+
+Ejecuta `lizard gha --json` en el repositorio: imprime el ID del proyecto como `billedTo.projectId`. El comando necesita tu propio inicio de sesión, así que ejecútalo antes de definir `LIZARD_API_KEY`. Luego lista las cachés del proyecto con una [clave de API](/api-keys):
+
+```bash
+curl https://lizard.build/api/projects/proj_123/build-cache \
+  -H "Authorization: Bearer $LIZARD_API_KEY"
+```
+
+Cada entrada de `caches` tiene una `key`, un `name`, un `type` (`gha` para los runners), su tamaño en `bytes` y su `monthlyCost`. Borra una por su clave:
+
+```bash
+curl -X POST https://lizard.build/api/projects/proj_123/build-cache/clear \
+  -H "Authorization: Bearer $LIZARD_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{"keys": ["gha-123456789-i98765432"]}'
+```
+
+Sin `keys`, la llamada borra todas las cachés de compilación del proyecto, incluidas las de tus apps.
+
+Para conservar menos tiempo las cachés de compilación del proyecto, pon `retentionHours` en `6`, `24`, `72` o `168`. `0` elimina una caché en un plazo de unos diez minutos tras el job, y `null` vuelve al valor predeterminado:
+
+```bash
+curl -X PUT https://lizard.build/api/projects/proj_123/build-cache/settings \
+  -H "Authorization: Bearer $LIZARD_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{"retentionHours": 24}'
+```
+
+## Si algo sale mal [#if-something-goes-wrong]
+
+| Qué ves | Qué hacer |
+| --- | --- |
+| Todos los jobs empiezan sin caché | Comprueba que el repositorio puede tener un disco de caché y que el workflow se ejecutó en la rama predeterminada |
+| Docker vuelve a compilar todas las capas | Usa `docker build` o las dos acciones de Docker de Lizard. La acción `setup-buildx-action` de Docker crea un builder nuevo sin capas |
+| Las capas se compilan de nuevo a partir de un paso | Cambió un archivo copiado antes de ese paso. Copia los archivos de bloqueo e instala las dependencias antes que el resto del código |
+| La caché estaba y ya no está | Superó los 20 GB, ningún job la guardó durante 8 días o el job se ejecutó en otra máquina. Quita las imágenes antiguas en un job en la rama predeterminada |
+| `No space left on device` | Consulta [Disco lleno](/ci/troubleshooting#disk-full) |
+
+## Consulta también [#related]
+
+- [Mueve tu primer workflow](/ci/quickstart): el asistente cambia las acciones en un solo pull request.
+- [Tamaños y precios de los runners](/ci/runners): discos y memoria de cada tamaño.
+- [`lizard gha migrate`](/cli/gha#lizard-gha-migrate): cambia las acciones desde una terminal.
+- [Planes y facturación](/platform/billing): uso incluido y límite de gasto.

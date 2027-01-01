@@ -1,107 +1,102 @@
 ---
-title: "サービスのスケール: レプリカ、CPU、メモリ"
-description: "サービスのレプリカ追加や CPU・メモリ増強、アドオンストレージの拡張、アイドル時のスリープや一時停止を行います。許可範囲と変更の確認方法を説明します。"
+title: "スケーリング: レプリカ、CPU、メモリ、スリープ、リージョン"
+description: "Lizard のアプリのレプリカ追加、CPU とメモリの変更、アイドル時のスリープ、一時停止、リージョンの選び方と上限を解説。"
 ---
 
-<span id="scaling" />
+# スケーリングとリージョン
 
-# スケーリング
-
-`lizard scale` を使って、サービスのレプリカを追加したり、CPU やメモリを増やしたり、アドオンストレージを拡張したりできます。サービスをゼロまでスケールするには、[アイドル時にスリープ](#sleep-when-idle) させるか、[一時停止](#pause-a-service) します。
-
-<span id="scale-a-service" />
-
-## サービスをスケールする
+アプリは、レプリカ 1 つ、最大 4 vCPU、メモリ 4 GB で始まります。変更はコマンド 1 つでできます。
 
 ```bash
-lizard scale --service api --replicas 3
-lizard scale --service api --cpu 2 --memory 2048
+lizard scale --service web --replicas 3
+lizard scale --service web --cpu 2 --memory 2048
 ```
 
-| フラグ | 適用対象 | 許可値 |
-|------|-----------|----------------|
-| `--replicas <n>` | apps | `1` からプランの[上限](/platform/limits#applications)まで。トライアル中は `1`、すべての有料プランと Enterprise では `5` |
-| `--cpu <cores>` | apps と addons | whole cores: `1`, `2`, `3`, `4` |
-| `--memory <mb>` | apps と addons | `128`〜`8192` MB (1 MB 刻み) |
-| `--storage <mb>` | **addons only**, grow-only | `512`, `1024`, `2048`, `4096`, `8192`, `16384` |
+料金は、上限に対してではなく、アプリが使った CPU とメモリに対してかかります。[プランと請求](/platform/billing)を参照してください。
 
-フラグは 1 つのコマンドで組み合わせて指定できます。レプリカの変更はリビルドなしでロールアウトされます。CPU とメモリの変更では、新しい上限でサービスが再起動されます。
+## 設定できる上限 [#limits-you-can-set]
 
-<span id="horizontal-scaling" />
+| フラグ | 値 | 動作 |
+|---|---|---|
+| `--replicas` | 1〜5。トライアル中は 1 | 新しいレプリカが起動する。再ビルドなし |
+| `--cpu` | 1、2、3、4 vCPU | アプリが再起動する |
+| `--memory` | 128〜8192 MB | アプリが再起動する |
+| `--storage` | 512、1024、2048、4096、8192、16384 MB | データベースのみ。増やせるが、減らせない |
 
-## 水平スケーリング
+トライアル中、アプリは最大 2 vCPU と 4 GB を使えます。プランごとの数値は[上限](/platform/limits)にあります。ダッシュボードでは、**設定 → リソースとレプリカ**で変更します。
 
-ロードバランサーの背後で、アプリの複数レプリカを実行します:
+## 複数のレプリカを動かす [#run-several-replicas]
+
+Lizard は、リクエストをすべてのレプリカに分散します。次のリクエストはどのレプリカに届くかわからないので、セッションとファイルはアプリの外に保存します。保存先は [Managed Postgres](/addons/postgres)、[Managed Redis](/addons/redis)、[Managed Object Storage](/addons/storage) です。データベースは 1 つだけで動き、`--replicas` はありません。
+
+レプリカ数の変更はデプロイではないので、デプロイの一覧には出ません。現在動いているレプリカは、`lizard events --service web` で確認できます。
+
+## アイドル時にスリープする [#sleep-when-idle]
+
+スリープ中のアプリは、次のリクエストまで CPU もメモリも使いません。
 
 ```bash
-lizard scale --service api --replicas 5
+lizard sleep --on --idle 30 --service web
+lizard sleep --off --service web
 ```
 
-各レプリカはそれぞれ独立した pod です。レプリカを相互に置き換え可能にするため、アプリはステートレスにしてください（状態は [Managed Postgres](/addons/postgres)、[Managed Redis](/addons/redis)、または [Managed Object Storage](/addons/storage) に保存します）。
+`--idle` は、トラフィックがない時間を分で指定します。範囲は 5 から 1440、デフォルトは 10 です。次のリクエストが来ると、アプリは約 1 秒で復帰し、メモリの内容は元のままです。スリープを有効にするとき、アプリが一度再起動することがあります。
 
-<span id="vertical-scaling" />
+- アプリにはポートが必要で、レプリカはちょうど 1 つでなければなりません。
+- WebSocket などの開いている接続があると、スリープしません。
+- スリープ中は、アプリ内のタイマーや cron ジョブは動きません。
+- Managed Redis と、バージョン 14 以降の Managed Postgres もスリープできます。
 
-## 垂直スケーリング
+ダッシュボードでは、**設定 → Serverless** にあります。
 
-単一レプリカにより多くのリソースを割り当てます:
+## アプリを一時停止する [#pause-an-app]
+
+一時停止すると、もう一度起動するまでアプリやデータベースは止まります。URL、設定、パスワードは残り、データベースや[ボリューム](/deploy/volumes)のデータもすべて残ります。アプリが書き込んだほかのファイルは消えます。
 
 ```bash
-lizard scale --service api --cpu 4 --memory 8192
+lizard pause web
+lizard resume web
 ```
 
-<span id="growing-addon-storage" />
+一時停止中のアプリは HTTP 503 を返し、一時停止中のデータベースは接続を拒否します。GitHub にプッシュしても、一時停止中のアプリはデプロイされません。CPU とメモリの料金はかかりませんが、保存データの料金はかかります。
 
-## アドオンストレージの拡張
+`lizard project pause` は、プロジェクトのアプリ、データベース、sandbox をすべて一時停止します。ワークスペースのオーナーは、`lizard workspace pause <name-or-id>` ですべてのプロジェクトを一時停止できます。どちらのコマンドも、ストレージバケットやデプロイ中のサービスなど、対象外にしたものを表示します。
 
-アドオンのデータボリュームは **拡張のみ可能** です。ストレージは増やせますが、縮小はできません:
+## リージョンを選ぶ [#regions]
 
 ```bash
-lizard scale --service postgres --storage 8192
+lizard regions
 ```
 
-<span id="sleep-when-idle" />
+| コード | 場所 |
+|---|---|
+| `us-east-1` | US East（デフォルト） |
+| `eu-west-lim-a` | EU West |
 
-## アイドル時にスリープする
-
-`lizard sleep --on` を使うと、Web サービスはトラフィックがないときにスリープし、次のリクエストで約 1 秒で起動します。デフォルトでは、トラフィックのない状態が 10 分続くとスリープします。`--idle` で 5〜1440 分に設定できます。オンにすると、サービスが 1 回再起動します。使えるのは、ポートがありレプリカが 1 つのサービスだけです。そのためワーカーには使えません。Managed Postgres と Managed Redis もスリープできます。
+サービスやデータベースを作成するときに、コードを渡します。
 
 ```bash
-lizard sleep --on --idle 30 --service api
-lizard sleep --off --service api    # always on
+lizard up --service web --region eu-west-lim-a
+lizard add postgres --region eu-west-lim-a
 ```
 
-[`lizard sleep`](/cli/sleep) を参照してください。
+アプリとデータベースは同じリージョンに置きます。クエリが速くなり、[プライベートネットワーク](/networking#private-network)は 1 つのリージョンの中でしか使えないためです。
 
-<span id="pause-a-service" />
+サービスを別のリージョンに移すことはできません。新しいリージョンで作り直し、データをコピーし、`--force` を付けて独自ドメインを接続し、[DNS レコードを更新](/networking#add-your-own-domain)します。`onlizard.com` のアドレスは移りません。
 
-## サービスを一時停止する
+## うまくいかないとき [#if-something-goes-wrong]
 
-`lizard pause` は、サービスやデータベースを削除せずに停止します。ゼロまでスケールし、URL、パスワード、設定、データは残ります。`lizard resume` で再び起動します。一時停止した GitHub サービスは、再開するまで push を無視します。
+| 表示される内容 | 対処 |
+|---|---|
+| `Your plan allows up to …` | レプリカを減らすか、[プランを変更](/platform/billing)する。 |
+| `Sleep is only available for single-replica apps` | 先に `lizard scale --service web --replicas 1` を実行する。 |
+| `Sleep needs an app with a port` | [ワーカー](/deploy/workers)はスリープできない。代わりに一時停止する。 |
+| `The app is paused: resume it first` | `lizard resume web` を実行し、もう一度試す。 |
+| `Unknown region` | `lizard regions` に表示されるコードを使う。 |
+| メモリが足りなくなるとアプリが止まる | `--memory` を増やすか、[メトリクス](/observability#metrics)でメモリリークを探す。 |
 
-```bash
-lizard pause api
-lizard resume api
-```
+## 関連ページ [#related]
 
-プロジェクトやワークスペースのすべてのサービスを一時停止するには、`lizard project pause` または `lizard workspace pause` を使います。[`lizard pause`](/cli/pause) を参照してください。
-
-<span id="verifying" />
-
-## 確認
-
-```bash
-lizard ps                 # replica status + URL
-lizard events             # deploy history + current replicas
-lizard metrics            # live CPU / memory / network / disk
-lizard metrics --cost     # cost instead of metrics
-```
-
-レプリカの変更ではデプロイが作られないため、`lizard events` には表示されません。代わりに Replicas テーブルを確認してください。
-
-<span id="see-also" />
-
-## 関連項目
-
-- [オブザーバビリティ → Metrics](/observability/metrics)：リソースとコストの監視。
-- [`lizard scale`](/cli/scale)：完全なコマンドリファレンス。
-- [CaaS のコストを見積もる方法](https://lizard.build/ja/blog/container-as-a-service#how-to-estimate-caas-cost)：請求額を見積もる前に比較すべき計測項目。
+- [`lizard scale`](/cli/apps#lizard-scale)、[`lizard sleep`](/cli/apps#lizard-sleep)、[`lizard pause`](/cli/apps#lizard-pause): すべてのオプション。
+- [ログとメトリクス](/observability): 変更の前に、アプリの使用量を確認する。
+- [上限](/platform/limits): 各プランで使える量。

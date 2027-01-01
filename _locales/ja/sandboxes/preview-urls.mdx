@@ -1,114 +1,141 @@
 ---
-title: "プレビュー URL: sandbox のポートを公開する"
-description: "exposePort または lizard sandbox expose で、Lizard の sandbox 内のポートにプライベートな HTTPS プレビュー URL を付与: URL の形式、アクセストークン、cookie、WebSocket、エラー。"
+title: "プレビュー URL: sandbox のポートをブラウザで開く"
+description: "Lizard の sandbox のポートに非公開の HTTPS アドレスを割り当て、ブラウザやコードから開きます。401、403、502 の対処も説明します。"
 ---
 
-<span id="preview-urls-open-a-port-from-a-sandbox" />
+# プレビュー URL
 
-# プレビュー URL: sandbox のポートを公開する
+プレビュー URL は、sandbox の 1 つのポートに割り当てられる非公開の HTTPS アドレスです。sandbox で動く Web アプリを開く、その API を呼ぶ、Webhook を受け取る、といった用途に使います。実行中の sandbox が必要です。[クイックスタート](/sandboxes/quickstart)で作成できます。
 
-プレビュー URL は、Lizard (lizard.build) の sandbox 内のポートにプライベートな HTTPS アドレスを割り当てます。`0.0.0.0` で待ち受けるサーバーを起動し、`sandbox.exposePort(3000)`（Python では `expose_port`）を呼び出すか、`lizard sandbox expose <id> 3000` を実行します。`https://<sandbox-id>-3000.sandbox.<region>.onlizard.com/?lizard_token=…` が返されます。sandbox のアクセストークンのないリクエストには HTTP 401 が返されます。
+## 1. sandbox でサーバーを起動する [#1-start-a-server-in-the-sandbox]
 
-**テスト状況:** 2026-10-12 に、このページを Lizard SDK、Lizard CLI 4.0.42、sandbox ルーターのソースと照らし合わせて確認しました。502 の応答と、サーバーが受け取る `Host` ヘッダーは、2026-10-20 に実行中の sandbox で確かめたものです。
+サーバーが動いたまま呼び出しが戻るように、バックグラウンドで起動します。
 
-<span id="from-the-cli" />
+```ts
+await sandbox.process.exec(
+  'nohup python3 -m http.server 3000 --bind 0.0.0.0 ' +
+    '>/tmp/http.log 2>&1 </dev/null &',
+  { workdir: '/workspace' },
+);
+```
 
-## CLI から
+```python
+sandbox.process.exec_(
+    "nohup python3 -m http.server 3000 --bind 0.0.0.0 "
+    ">/tmp/http.log 2>&1 </dev/null &",
+    workdir="/workspace",
+)
+```
 
 ```bash
-lizard sandbox exec $SB -- sh -c "nohup python3 -m http.server 3000 --bind 0.0.0.0 >/tmp/http.log 2>&1 &"
+lizard sandbox exec $SB -- sh -c \
+  'cd /workspace; nohup python3 -m http.server 3000 --bind 0.0.0.0 \
+    >/tmp/http.log 2>&1 </dev/null &'
+```
+
+```bash tab=rest
+curl -X POST https://lizard.build/api/sandboxes/$SB/exec \
+  -H "Authorization: Bearer $LIZARD_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{"workdir": "/workspace",
+       "cmd":
+  "nohup python3 -m http.server 3000 -b 0.0.0.0 >/tmp/log 2>&1 </dev/null &"}'
+```
+
+## 2. ポートを開く [#2-open-the-port]
+
+```ts
+const preview = await sandbox.exposePort(3000);
+console.log(preview.url);
+```
+
+```python
+preview = sandbox.expose_port(3000)
+print(preview.url)
+```
+
+```bash
 lizard sandbox expose $SB 3000
 ```
 
-`expose` はトークン付きの URL を表示するので、ブラウザーで開いてください。スクリプト用に `hostname`、`url`、`port`、`accessToken` を取得するには `--json` を付けます。URL を削除するには `lizard sandbox unexpose $SB 3000` を実行します。
+```bash tab=rest
+curl -X POST https://lizard.build/api/sandboxes/$SB/expose/3000 \
+  -H "Authorization: Bearer $LIZARD_API_KEY"
+```
 
-<span id="from-lizard-sdk" />
+次の形式の URL が返ります。ブラウザで開いてください。
 
-## Lizard SDK から
+```text
+https://brave-otter-k3f9-3000.sandbox.us-east-1.onlizard.com/?lizard_token=…
+```
 
-`exposePort` は、ブラウザー用の `url`、ホスト名だけの `hostname`、`accessToken` を返します:
+レスポンスには `hostname`、`port`、`accessToken`（Python: `access_token`）も含まれます。Lizard CLI で同じフィールドを取得するには `--json` を付けます。
+
+> トークンを知っている人は、この sandbox の公開ポートをすべて開けます。URL はパスワードと同じように扱ってください。
+
+## 3. コードから呼び出す [#3-call-it-from-code]
+
+トークンを `X-Lizard-Access-Token` ヘッダーで送ります。
 
 ```ts
-import { Sandbox } from '@lizard-build/sdk';
-
-const sandbox = await Sandbox.create('base', { projectId: 'proj_123', timeoutMs: 600_000 });
-await sandbox.process.exec(
-  "nohup python3 -m http.server 3000 --bind 0.0.0.0 --directory /tmp >/tmp/http.log 2>&1 </dev/null &",
-);
-const { url, hostname, accessToken } = await sandbox.exposePort(3000);
-console.log(url); // open in a browser
-
-const res = await fetch(`https://${hostname}/`, {
-  headers: { 'X-Lizard-Access-Token': accessToken },
+const res = await fetch(`https://${preview.hostname}/`, {
+  headers: { 'X-Lizard-Access-Token': preview.accessToken },
 });
-console.log(res.status);
 ```
 
 ```python
 import httpx
-from lizard import Sandbox
 
-sandbox = Sandbox.create("base", project_id="proj_123", timeout_ms=600_000)
-sandbox.process.exec_(
-    "nohup python3 -m http.server 3000 --bind 0.0.0.0 --directory /tmp >/tmp/http.log 2>&1 </dev/null &"
+res = httpx.get(
+    f"https://{preview.hostname}/",
+    headers={"X-Lizard-Access-Token": preview.access_token},
 )
-exposed = sandbox.expose_port(3000)
-print(exposed.url)  # open in a browser
-
-res = httpx.get(f"https://{exposed.hostname}/", headers={"X-Lizard-Access-Token": exposed.access_token})
-print(res.status_code)
 ```
-
-`getHost(port)`（Python では `get_host`）もポートを公開しますが、返すのはホスト名だけで、トークンは `sandbox.accessToken`（Python では `sandbox.access_token`）に保存されます。`unexpose(port)` は URL を削除します。トラフィックを送る前にサーバーを起動してください。サーバーが待ち受けを始めるまで、URL は 502 を返します。
-
-<span id="how-access-works" />
-
-## アクセスの仕組み
-
-- **トークンは sandbox ごとに 1 つ。** トークンはポートではなく sandbox に属します。その sandbox で公開したすべてのポートに使え、sandbox が存在する間は変わりません。アクセスを断つには、ポートの公開を解除するか、sandbox を削除してください。
-- **送り方は 3 通り。** クエリパラメーター `lizard_token`、`X-Lizard-Access-Token` ヘッダー、`lizard_access` cookie のいずれかです。
-- **ブラウザーには cookie が渡される。** ブラウザーが `?lizard_token=` 付きの URL を開くと、Lizard はそのホスト名に `lizard_access` cookie（HttpOnly、Secure、SameSite=None、Partitioned、30 日間）を設定し、トークンを外した同じアドレスにリダイレクトします。その後はページのスクリプト、API 呼び出し、WebSocket が cookie を送るため、トークンは履歴や Referer ヘッダーに残りません。ほかのサイトがページを iframe で埋め込んだ場合も cookie は機能します。
-- **ポートごとにホスト名が 1 つ。** 各ポートには専用のホスト名と専用の cookie があるため、ポートごとに完全な URL を一度開いてください。
-- **サーバーにトークンは届かない。** Lizard はリクエストを転送する前に、クエリ、ヘッダー、cookie からトークンを取り除きます。
-- **サーバーには内部の `Host` が届く。** 転送されたリクエストには、プレビュー URL のホスト名ではなく内部のホスト名が入ります。絶対 URL は `Host` からではなく、プレビュー URL から組み立ててください。
-- **WebSocket が使える。** アップグレードリクエストはそのまま通るため、ホットリロード付きの 開発サーバーやターミナル UI も動きます。
-
-プレビュー URL はパスワードと同じように扱ってください。URL を知っている人は誰でも、その sandbox で公開されたすべてのポートを使えます。
-
-<span id="url-format-and-lifetime" />
-
-## URL の形式と有効期間
-
-```text
-https://<sandbox-id>-<port>.sandbox.<region>.onlizard.com
-```
-
-URL は sandbox の実行中だけ機能し、sandbox が停止すると使えなくなります。ポート `49983` はプラットフォームが予約しているため公開できません。SDK または CLI から作成した sandbox の既定の有効期間は 5 分です。開いたままにしたいプレビューには、より長い `timeoutMs` または `--timeout` を渡してください。[有効期間の制限](/platform/limits#sandbox-lifetime) を参照してください。
-
-<span id="errors" />
-
-## エラー
-
-| ステータス | メッセージ | 対処 |
-|---|---|---|
-| 401 | `This sandbox port is private (missing or wrong access token)` | `expose` が表示した完全な URL を開くか、`X-Lizard-Access-Token` を送ります。 |
-| 403 | `Port 3000 is not published for sandbox "…". Published: …` | そのポートに対して `lizard sandbox expose` または `exposePort` を実行します。 |
-| 404 | `No running sandbox "…"` | sandbox が実行されていません。`lizard sandbox list` で確認してください。 |
-| 502 | `"message": "The sandbox is running but port is not open"` を含む JSON | サーバーを起動し、`127.0.0.1` ではなく `0.0.0.0` にバインドします。 |
-
-<span id="dev-servers" />
-
-## dev サーバー
-
-ほとんどの 開発サーバーは、指定しない限り `127.0.0.1` で待ち受けます。ホストと固定のポートを渡してください:
 
 ```bash
-npm run dev -- --host 0.0.0.0 --port 5173
+HOST=brave-otter-k3f9-3000.sandbox.us-east-1.onlizard.com
+TOKEN=...   # accessToken from: lizard sandbox expose $SB 3000 --json
+curl "https://$HOST/" -H "X-Lizard-Access-Token: $TOKEN"
 ```
 
-Vite は `Host` ヘッダーも確認し、知らないホストには `Blocked request. This host (…) is not allowed.` を返します。サーバーには内部のホスト名が届くため、`.onlizard.com` の名前を並べても役に立ちません。`vite.config.js` ですべてのホストを許可してください:
+Webhook の場合は、`?lizard_token=…` が付いた完全な URL を相手のサービスに渡します。アドレスにトークンが入った POST は、そのままサーバーに届きます。
 
-```js
+## 4. ポートを閉じる [#4-close-the-port]
+
+```ts
+await sandbox.unexpose(3000);
+```
+
+```python
+sandbox.unexpose(3000)
+```
+
+```bash
+lizard sandbox unexpose $SB 3000
+```
+
+```bash tab=rest
+curl -X DELETE https://lizard.build/api/sandboxes/$SB/expose/3000 \
+  -H "Authorization: Bearer $LIZARD_API_KEY"
+```
+
+## アクセスの仕組み [#how-does-access-work]
+
+- **トークンは sandbox ごとに 1 つです。** すべての公開ポートを開くことができ、sandbox が存在する間は変わりません。アクセスを終わらせるには、ポートを閉じるか sandbox を削除します。
+- **ブラウザには Cookie が渡されます。** ブラウザがトークン付きの URL を開くと、Lizard はトークンを Cookie に 30 日間保存し、トークンのない同じアドレスに転送します。その後は、ページ上のスクリプト、API 呼び出し、WebSocket が動きます。
+- **`iframe` でも使えます。** Chrome と Edge 114、Firefox 141、Safari 26.2 以降では、サイトにプレビューを表示できます。古い Safari では 401 が表示されるので、URL をタブで開いてください。
+- **アドレスと Cookie はポートごとに別です。** 各ポートの完全な URL を一度ずつ開いてください。
+- **サーバーにトークンは見えません。** Lizard は、リクエストを渡す前にトークンを取り除きます。`Host` ヘッダーには、プレビュー URL のホスト名が入ります。
+
+## プレビュー URL を使える期間 [#how-long-does-a-preview-url-work]
+
+sandbox が動いている間使えます。一時停止するとサーバーは止まります。再開後もポートは同じアドレスで開いているので、サーバーをもう一度起動してください。sandbox がなくなると、アドレスも使えなくなります。SDK や CLI で作成した sandbox の[有効期間](/sandboxes#lifetime)は、長くしない限り 5 分です。
+
+## 開発サーバーを開く [#open-a-dev-server]
+
+`dev` スクリプトのある Vite アプリと、`claude` など npm が入ったテンプレートを使います。`interpreter` テンプレートに npm はありません。Vite は知らないホスト名を拒否します。設定でホスト名を許可してください。許可したあとも、ポートはアクセストークンで保護されます。
+
+```js filename="vite.config.js"
 import { defineConfig } from 'vite';
 
 export default defineConfig({
@@ -116,14 +143,27 @@ export default defineConfig({
 });
 ```
 
-ポートは引き続きプレビュー URL のアクセストークンで守られます。そのうえで `5173` を公開します。
+次に、ポートを固定して Vite を起動します。すでに動いている場合は、設定を読み込むために再起動します。
 
-<span id="related" />
+```bash
+npm run dev -- --host 0.0.0.0 --port 5173 --strictPort
+```
 
-## 関連項目
+## うまくいかないとき [#if-something-goes-wrong]
 
-- [sandbox で Claude Code を実行する](/sandboxes/guides/claude-code)
-- [sandbox で OpenCode を実行する](/sandboxes/guides/opencode)（Web UI を含む）
-- [Sandboxes クイックスタート](/sandboxes/quickstart)
-- [SDK リファレンス](/sandboxes/sdk-reference)
-- [`lizard sandbox`](/cli/sandbox)
+| 表示される内容 | 対処 |
+|---|---|
+| 401 `This sandbox port is private` | `?lizard_token=…` が付いた完全な URL を開くか、ヘッダーを送る |
+| 403 `Port 3000 is not published for sandbox` | 手順 2 のとおりにポートを開く。開いているポートはメッセージに出ている |
+| 403 `NO_INTERNET_SANDBOX` | [インターネットなし](/sandboxes/network)の sandbox ではプレビュー URL を使えない |
+| 404 `No running sandbox` | sandbox が一時停止しているか、削除されている |
+| 502 `The sandbox is running but port is not open` | サーバーが起動していないか、別のポートで待ち受けている。サーバーのログファイルを読む |
+| `curl` の応答が空 | `curl` がブラウザ向けのリダイレクトを受け取っている。トークンをヘッダーで送る |
+| `Blocked request. This host (…) is not allowed.` | 上の説明のとおり、Vite で `allowedHosts` を設定する |
+| ポート `49983` で 400 になる | このポートは Lizard 自身が使っている。別のポートを使う |
+
+## 関連ページ [#related]
+
+- [コマンドとファイル](/sandboxes/commands-and-files): プロセスの開始、一覧表示、停止
+- [デスクトップ](/sandboxes/desktop): 1 つのポートではなく画面全体を共有する
+- [SDK リファレンス](/sandboxes/sdk-reference)と [CLI リファレンス](/cli/sandbox)

@@ -1,148 +1,110 @@
 ---
-description: "Пусть Claude Code, Codex или Cursor развертывают приложения на Lizard: установите Lizard Skill, читайте схемы команд через --json или подключите MCP-клиент к Lizard MCP."
+title: "Настройка Claude Code, Codex и Cursor для деплоя на Lizard"
+description: "Установите Lizard Skill, чтобы Claude Code, Codex, Cursor или другой агент для кода запускал sandbox и разворачивал приложение. С первым промптом и API-ключом."
 ---
 
-<span id="coding-agents" />
+# Настройка агента для кода
 
-# Агенты для кодирования
+Дайте своему агенту для кода Lizard Skill, и он сможет запускать sandbox, разворачивать приложение и добавлять базу данных, когда вы попросите об этом обычными словами. Нужен агент, который умеет выполнять команды shell, и Node.js для команды установки.
 
-Claude Code, Codex, Cursor и другие AI-агенты для разработки создают песочницы, развертывают приложения и управляют ими в Lizard (lizard.build) через Lizard CLI. Один раз установите Lizard Skill командой `npx skills add lizard-build/skill -g`; после этого агент загружает встроенное в CLI руководство командой `lizard skills get core --json` и читает флаги любой команды через `--help --json`, чтобы узнать доступные параметры. Клиенты с поддержкой MCP, например ChatGPT и Claude, могут вместо этого использовать [Lizard MCP](#lizard-mcp). Полный пример развертывания с агентом смотрите в руководстве [Развёртывание из Claude Code, Codex или Cursor](/guides/deploy-from-coding-agent).
-
-<span id="the-embedded-skill" />
-
-## Встроенный навык
-
-Авторитетное руководство по использованию находится внутри CLI и версионируется вместе с ним, поэтому оно всегда соответствует установленной версии. Агент читает его с помощью:
-
-```bash
-lizard skills get core --json
-```
-
-Это возвращает `{ name, frontmatter, content, references, … }` — `content` содержит основное руководство (песочницы, деплои, базы данных, секреты, обнаружение, коды выхода), а `references` перечисляет подробные руководства по деплоям, песочницам и Lizard SDK. Связанные подкоманды:
-
-```bash
-lizard skills list                     # available embedded skills
-lizard skills get core                 # the core guide
-lizard skills get core --ref deploys   # one reference: deploys, sandboxes or sdk
-lizard skills get core --full          # the guide plus every reference
-lizard skills path                     # where skills are stored
-```
-
-Так как руководство поставляется в составе бинарника, `lizard upgrade` обновляет и инструкции агента.
-
-<span id="self-describing-commands" />
-
-## Самоописывающиеся команды
-
-Агенты обнаруживают точную форму флагов во время выполнения вместо того, чтобы полагаться на запомненный синтаксис:
-
-```bash
-lizard --help --json                # full command tree + exit codes
-lizard <cmd> --help --json          # a specific command's schema
-```
-
-См. [JSON и автоматизация](/cli/json).
-
-<span id="bootstrapping-in-an-agent" />
-
-## Бутстраппинг в агенте
-
-Типичный поток работы агента:
-
-1. **Загрузите руководство:** `lizard skills get core --json` → прочитайте `content`, затем справочник, нужный для задачи (`--ref sandboxes`, `deploys` или `sdk`).
-2. **Проверьте авторизацию оптимистически:** выполните задачу пользователя. При коде выхода `2` (`NOT_AUTHENTICATED`) в поле ошибки `body.login` есть ссылки для входа: спросите пользователя, как он входит, через GitHub или Google, передайте ему эту ссылку из `authUrls` и повторите попытку, когда браузер покажет «CLI authorized». [`lizard login --json`](/cli/login#output-for-agents) выводит те же ссылки, а после входа сообщает тариф в `account.state`.
-3. **Запустите пробный период, если попросят:** у нового аккаунта нет тарифа, поэтому первое создание завершится ошибкой HTTP 402 (`code: "PAYMENT_REQUIRED"`, код выхода `1`). Сначала спросите пользователя. Если он согласен, выполните `lizard billing start --json`, передайте пользователю `url` страницы Checkout, затем повторите попытку после того, как он добавит карту.
-4. **Определите контекст перед мутацией:** `lizard status` (связка cwd) и `lizard ps --json` (сервисы). В папке без связки `up`, `add`, `sandbox create` и другие команды проекта используют проект аккаунта по умолчанию.
-5. **Действуйте** с помощью руководства — `sandbox create`, `add`, `up`, `secrets`, `domain` и т.д., всегда с `--json`.
-
-Если бинарник `lizard` отсутствует, сначала установите его. На macOS или Linux используйте скрипт установки:
-
-```bash
-curl -fsSL https://lizard.build/install.sh | bash
-```
-
-Ему не нужны ни Node.js, ни `sudo`. Скрипт создает ссылку на `lizard` в папке, которая уже есть в `PATH`, поэтому агент может вызвать его в той же сессии. Если скрипт пишет, что `lizard` может быть не найден, вызывайте `~/.lizard/bin/lizard`. Без терминала скрипт в конце выводит результат `lizard login --json`: ссылки для входа и `instruction`. Передайте ссылку пользователю. На Windows выполните в PowerShell:
-
-```powershell
-irm https://lizard.build/api/cli/install.ps1 | iex
-```
-
-Или установите из npm в любой системе (нужен Node.js 20 или новее):
-
-```bash
-npm install -g @lizard-build/cli
-```
-
-<span id="conventions-agents-should-follow" />
-
-## Соглашения, которым должны следовать агенты
-
-- **Всегда передавайте `--json`** при неинтерактивных вызовах.
-- **Подтверждайте деструктивные действия** (удаление сервиса, удаление аддона, перезапись секрета на уровне проекта, перезагрузка продакшена) с пользователем — встроенные подсказки CLI срабатывают только при наличии TTY.
-- **Ограничивайте область действия секретов потребляющим сервисом** по умолчанию; резервируйте `--global` для явно публичных значений. См. [Переменные и секреты](/variables#scoping).
-- **Не пишите Dockerfile без запроса** — lizardpack автоматически определяет большинство стеков. Сначала попробуйте задеплоить. См. [Конвейер сборки](/concepts/build-pipeline).
-- **Не используйте `lizard up` для переключения git-базированного сервиса на загрузку** — используйте `service set` + `redeploy`.
-
-<span id="editor-integrations" />
-
-## Интеграции с редакторами
-
-Lizard Skill распространяется как публичный бутстрап, чтобы агенты в редакторах и ассистентах могли устанавливать и загружать его по требованию, а затем управлять тем же CLI, который описан во всей этой документации. Установите его один раз для всех своих агентов:
+## 1. Установите Lizard Skill [#1-install-lizard-skill]
 
 ```bash
 npx skills add lizard-build/skill -g
 ```
 
-Он работает с Claude Code, Cursor, Codex, Copilot, Gemini CLI и другими агентами, которые читают формат Agent Skills. Для клиентов, которые работают через MCP, а не выполняют shell-команды, используйте [Lizard MCP](#lizard-mcp).
+С флагом `-g` он устанавливается для всех ваших проектов. Он работает с Claude Code, Codex, Cursor, Copilot, Gemini CLI и другими агентами, которые читают формат [Agent Skills](https://agentskills.io).
 
-Это относится и к AI IDE: они пишут и тестируют приложение, но не хостят его. См. [развертывание приложения, созданного в Google Antigravity](https://lizard.build/ru/blog/google-antigravity-how-to-deploy-your-app-to-production#deploy-from-the-antigravity-chat), где весь деплой выполняется одним промптом.
+Lizard Skill объясняет агенту, как установить Lizard CLI, если его нет, как его обновить и где прочитать руководство для своей версии. Заранее ставить CLI не нужно.
 
-Чтобы Claude Code или ChatGPT могли редактировать страницу, открытую в Chrome, используйте [Lizard Studio](/studio/getting-started).
+ChatGPT, Claude в вебе и другие клиенты без shell вместо этого используют [Lizard MCP](/mcp).
 
-<span id="lizard-mcp" />
+## 2. Вставьте первый промпт [#2-paste-a-first-prompt]
 
-## Lizard MCP
-
-Lizard MCP позволяет ChatGPT, Claude и другим MCP-клиентам управлять вашими проектами Lizard: создавать песочницы, выполнять в них команды, читать и записывать файлы; создавать сервисы и аддоны, выполнять повторный деплой, [приостанавливать и возобновлять](/cli/pause) сервис, проект или рабочее пространство, [усыплять сервис без трафика](/cli/sleep), читать логи и метрики, задавать секреты, масштабировать реплики и подключать домены. Это размещенный сервер, который работает по Streamable HTTP по адресу:
+Откройте в агенте папку приложения и вставьте один из этих промптов. Чтобы развернуть приложение:
 
 ```text
-https://lizard.build/mcp
+Deploy this app with Lizard. Check the linked project and service first,
+and run the app's own checks. Then show me the build result and open the
+URL to see that it works. Ask me before you change an existing production
+service or delete data.
 ```
 
-Клиент с поддержкой OAuth авторизует вас при первом использовании. Другие клиенты передают API-ключ `liz_` в заголовке `Authorization: Bearer`; создайте его командой `lizard keys create <name>`.
+Чтобы выполнить что-то в sandbox:
 
-Добавьте его в Claude Code:
+```text
+Start a Lizard sandbox, clone https://github.com/your-org/your-app into it
+and run the tests there. Show me the output, then delete the sandbox.
+```
+
+В Claude Code можно вызвать Lizard Skill и по имени: `/lizard deploy this app`.
+
+## 3. Войдите, когда агент попросит [#sign-in]
+
+Если вы не вошли в аккаунт, агент получит две ссылки, одну для GitHub и одну для Google, и покажет их вам. Откройте ту, через которую входите в Lizard, и нажмите **Авторизовать**. Когда в браузере появится «CLI авторизован», скажите агенту продолжать. Ссылка действует пять минут.
+
+Чтобы развернуть приложение или запустить sandbox, нужен ещё и тариф. Агент должен спросить вас, а потом дать ссылку на Stripe Checkout для пробного периода на 7 дней. Что в него входит, написано на странице [Тарифы и оплата](/platform/billing#trial).
+
+## Дайте агенту API-ключ [#key]
+
+На сервере или в CI некому открыть ссылку за агента. Создайте ключ с доступом к одному проекту:
 
 ```bash
-claude mcp add --transport http lizard https://lizard.build/mcp
+lizard keys create my-agent --project my-project
 ```
 
-Для Cursor и других клиентов, настраиваемых через JSON:
+Задайте его перед запуском агента:
 
-```json
-{
-  "mcpServers": {
-    "lizard": {
-      "url": "https://lizard.build/mcp",
-      "headers": { "Authorization": "Bearer liz_your_key" }
-    }
-  }
-}
+```bash
+export LIZARD_TOKEN="liz_..."
+claude
 ```
 
-Запуск пробного периода, оплата, смена тарифа и отмена выполняются на странице Billing. Если аккаунту нужно оплатить тариф, прежде чем он сможет что-то создать, ошибка инструмента содержит `PAYMENT_REQUIRED` и ссылку, которую нужно открыть.
+С таким ключом нельзя увидеть другие ваши проекты, сменить тариф или создать новые ключи. Но удалить приложения, базы данных и sandbox своего проекта с ним можно. Что доступно каждому виду ключей, написано на странице [API-ключи](/api-keys#scopes).
 
-<span id="hosting-your-own-mcp-server" />
+## Дайте агенту правила [#rules-worth-giving-your-agent]
 
-## Хостинг собственного MCP-сервера
+Большую часть этих правил Lizard Skill уже содержит. Если агент часто работает с Lizard, добавьте их в `CLAUDE.md` или `AGENTS.md`.
 
-Работа агента через Lizard CLI и запуск приложения с MCP требуют разных действий. Команды CLI, описанные выше, не предоставляют MCP-транспорт. Чтобы развернуть собственный сервер с Streamable HTTP, следуйте [руководству по удаленному MCP](/guides/deploy-mcp-server).
+| Правило | Зачем |
+|---|---|
+| Добавляй `--json` к каждой команде | Агент получает данные и коды ошибок, а не текст |
+| Спрашивай перед удалением и перед перезапуском продакшена | Агент может пропустить вопрос самого CLI с помощью `-y`, а некоторые команды, например `lizard sandbox rm`, не спрашивают никогда |
+| Сначала выполняй `lizard status --json` | В папке, которая [не привязана](/cli/projects#lizard-link) к проекту, команды работают с вашим проектом по умолчанию |
+| Задавай секреты одному сервису. Используй `--global` только для публичных значений | Глобальное значение может прочитать каждый сервис проекта |
+| Попробуй деплой, прежде чем писать Dockerfile | Lizard [сам определяет большинство стеков](/concepts/build-pipeline) |
+| Для сервиса, который собирается из GitHub, используй `lizard redeploy` | `lizard up` переключает сервис на загруженные файлы |
+| Открывай URL после деплоя | Успешная сборка не доказывает, что приложение работает |
 
-<span id="see-also" />
+Чтобы агенты не создавали за вас [тикеты в поддержку](/platform/support#agents) через Lizard CLI, задайте `AGENT_SUPPORT=0`.
 
-## См. также
+## Как агент узнаёт команды [#how-an-agent-learns-the-commands]
 
-- [`lizard skills`](/cli/skills) — полная справочная информация по командам.
-- [JSON и автоматизация](/cli/json) — вывод `--json` и обнаружение схем.
-- [Переменные и секреты](/variables#scoping) — соглашения об области действия секретов, которым должны следовать агенты.
-- [Разверните ваше приложение из Claude Code](https://lizard.build/ru/blog/deploy-from-claude-code#a-prompt-that-defines-the-deployment-task) — тот же бутстрап, представленный как пошаговое руководство, с промптом, который его запускает.
+Руководство лежит внутри Lizard CLI, поэтому всегда соответствует установленной версии. Агент без Lizard Skill тоже может его прочитать:
+
+```bash
+lizard skills get core --json
+lizard skills get core --ref sandboxes --json
+lizard up --help --json
+```
+
+`core` — основное руководство. `--ref` открывает более подробное: `deploys`, `sandboxes` или `sdk`. `--help --json` выводит параметры любой команды.
+
+## Если что-то пошло не так [#if-something-goes-wrong]
+
+| Что вы видите | Что сделать |
+|---|---|
+| Агент не знает, что такое Lizard | Начните новую сессию или скажите ему выполнить `lizard skills get core` |
+| `NOT_AUTHENTICATED`, код выхода 2 | Откройте ссылку для входа, которую показывает агент. В CI задайте `LIZARD_TOKEN` |
+| `PAYMENT_REQUIRED`, HTTP 402 | Причина указана в сообщении: нет тарифа, использование пробного периода исчерпано, есть неоплаченный счёт или достигнут лимит расходов. Чтобы подключить тариф, выполните `lizard billing start`, в остальных случаях — `lizard billing open` |
+| `lizard: command not found` | Скажите агенту использовать `~/.lizard/bin/lizard` или откройте новый терминал |
+| Агент использует старые команды | Выполните `lizard upgrade`. Руководство тоже обновится |
+| Приложение попало не в тот проект | Выполните в папке `lizard link` и выберите проект |
+
+## Смотрите также [#related]
+
+- [Claude Code в sandbox](/sandboxes/guides/claude-code): запустите самого агента на Lizard
+- [Lizard MCP](/mcp): для ChatGPT, Claude и других MCP-клиентов
+- [Вывод JSON](/cli/json): ошибки, коды выхода и как дождаться деплоя
+- [Lizard Studio](/studio/getting-started): меняйте открытую в Chrome страницу с помощью Claude Code или ChatGPT
+- [Деплой из Claude Code](https://lizard.build/blog/deploy-from-claude-code): полный пример в блоге

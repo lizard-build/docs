@@ -1,116 +1,176 @@
 ---
-description: "Hosten Sie einen Remote-MCP-Server auf Lizard mit Streamable HTTP, Bearer-Token-Prüfungen, einem Health-Endpunkt und einem Client, der einen Tool-Aufruf verifiziert."
+title: "Remote-MCP-Server hosten: Deployment mit Token-Prüfung"
+description: "MCP-Server mit Streamable HTTP und Bearer-Token online stellen: vollständiger Node.js-Code, Deployment-Befehle, Test-Client und der Befehl für Claude Code."
 ---
 
-<span id="host-a-remote-mcp-server" />
+# Remote-MCP-Server
 
-# Einen Remote-MCP-Server hosten
+Stellen Sie einen MCP-Server bereit, den Agenten über eine HTTPS-Adresse erreichen, und lassen Sie nur Clients mit Token zu. Sie brauchen eine angemeldete [Lizard CLI](/install) und Node.js 22.
 
-Stellen Sie einen MCP-Server als HTTP-Anwendung bereit, wenn Clients eine Remote-URL benötigen. Dieses Beispiel stellt ein arithmetisches Tool bereit, prüft ein Bearer-Token und bietet einen Health-Endpunkt an. Es verwendet Streamable HTTP; ein lokaler `stdio`-Server kann Remote-Clients nicht allein bedienen.
+Das Beispiel hat ein Tool, das zwei Zahlen addiert. Wenn Sie schon einen Server mit Streamable HTTP haben, lesen Sie [Was Ihr eigener Server braucht](#your-own-server) und gehen Sie zu Schritt 4. Ein Server, der nur `stdio` verwendet, hat keine Adresse. Remote-Clients können ihn nicht erreichen.
 
-<span id="before-you-start" />
-
-## Bevor Sie beginnen
-
-Sie benötigen Node.js 22, Lizard CLI, ein Projekt, das Sie bereitstellen können, und einen MCP-Client, der ein konfiguriertes Bearer-Token akzeptiert. Das Beispiel verwendet `@modelcontextprotocol/sdk` 1.30.0 im zustandslosen Modus. Es bietet weder OAuth-Login noch Browserzugriff oder einen Identitätsanbieter.
-
-Die ausführbaren Dateien befinden sich in [remote-mcp-node](https://github.com/lizard-build/docs/tree/23635ba7e162bafce75d3f6206553b3ef2c0c48e/_examples/remote-mcp-node). Verwenden Sie die eingecheckte Lockfile. Der lokale Smoke-Test prüft Initialisierung, Tool-Erkennung, einen Tool-Aufruf und die Ablehnung ohne gültiges Token. Eine Deployment-Prüfung muss außerdem den öffentlichen Proxy und den TLS-Pfad bestätigen.
-
-<span id="run-locally" />
-
-## Lokal ausführen
-
-Aus dem Beispielverzeichnis:
+## 1. Beispiel holen [#1-get-the-example]
 
 ```bash
+git clone --depth 1 https://github.com/lizard-build/docs
+cd docs/_examples/remote-mcp-node
 npm ci
 npm test
-node issue-token.mjs
-export MCP_PUBLIC_KEY="$(cat .mcp-public-key.pem)"
-export MCP_ALLOWED_HOSTS=127.0.0.1,localhost
-npm start
 ```
 
-Das erzeugte Token läuft nach einer Stunde ab. Der private Signaturschlüssel wird nicht gespeichert. Verwenden Sie für ein dauerhaftes Deployment Ihren eigenen Token-Issuer und Rotationsprozess; bewahren Sie dessen privaten Schlüssel außerhalb des Servers auf.
+Der Test startet den Server auf Ihrem Computer, ruft das Tool auf und prüft, dass der Server ein falsches Token ablehnt.
 
-In einem anderen Terminal:
+## 2. Servercode lesen [#2-read-the-server]
+
+Der Server verwendet das offizielle TypeScript SDK, `@modelcontextprotocol/sdk`, und speichert keine Sessions. Um eigene Tools hinzuzufügen, rufen Sie unter `add` noch einmal `registerTool` auf.
+
+```js filename="server.mjs"
+import express from 'express';
+import { importSPKI, jwtVerify } from 'jose';
+import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
+import {
+  StreamableHTTPServerTransport,
+} from '@modelcontextprotocol/sdk/server/streamableHttp.js';
+import { z } from 'zod';
+
+export async function createApp({ publicKey, allowedHosts }) {
+  const key = await importSPKI(publicKey, 'RS256');
+  const hosts = new Set(allowedHosts);
+  const app = express();
+  app.use((req, res, next) => {
+    if (!hosts.has(req.hostname)) return res.status(403).send('Host not allowed');
+    // This example accepts server clients; it does not enable browser origins.
+    if (req.headers.origin) {
+      return res.status(403).send('Browser origin not allowed');
+    }
+    next();
+  });
+  app.get('/health', (_req, res) => res.type('text').send('ok'));
+  app.use('/mcp', async (req, res, next) => {
+    const match = /^Bearer (.+)$/.exec(req.headers.authorization ?? '');
+    if (!match) return res.status(401).send('Bearer token required');
+    try {
+      await jwtVerify(match[1], key, {
+        issuer: 'mcp-example', audience: 'mcp-example',
+        algorithms: ['RS256'], requiredClaims: ['exp', 'iss', 'aud'],
+      });
+      next();
+    } catch {
+      res.status(401).send('Invalid bearer token');
+    }
+  });
+  app.use(express.json({ limit: '64kb' }));
+  app.post('/mcp', async (req, res) => {
+    const server = new McpServer({ name: 'arithmetic', version: '1.0.0' });
+    server.registerTool('add', {
+      description: 'Add two integers',
+      inputSchema: { a: z.number().int(), b: z.number().int() },
+    }, async ({ a, b }) => ({ content: [{ type: 'text', text: String(a + b) }] }));
+    const transport = new StreamableHTTPServerTransport({
+      sessionIdGenerator: undefined,
+    });
+    res.on('close', () => { void transport.close(); void server.close(); });
+    try {
+      await server.connect(transport);
+      await transport.handleRequest(req, res, req.body);
+    } catch {
+      if (!res.headersSent) res.status(500).json({ error: 'MCP request failed' });
+    }
+  });
+  app.all('/mcp', (_req, res) => res.status(405).set('Allow', 'POST').send('Use POST'));
+  return app;
+}
+
+if (process.argv[1] === new URL(import.meta.url).pathname) {
+  const publicKey = process.env.MCP_PUBLIC_KEY;
+  const allowedHosts = process.env.MCP_ALLOWED_HOSTS
+    ?.split(',').map(s => s.trim()).filter(Boolean);
+  if (!publicKey || !allowedHosts?.length) {
+    throw new Error('Set MCP_PUBLIC_KEY and MCP_ALLOWED_HOSTS');
+  }
+  const app = await createApp({ publicKey, allowedHosts });
+  const port = Number(process.env.PORT || 8000);
+  const server = app.listen(port, '0.0.0.0', () => console.log('MCP server ready'));
+  process.on('SIGTERM', () => server.close());
+}
+```
+
+## 3. Token erstellen [#3-make-a-token]
 
 ```bash
-export MCP_URL=http://127.0.0.1:8000/mcp
+node issue-token.mjs
+```
+
+Sie bekommen zwei Dateien: `.mcp-public-key.pem` für den Server und `.mcp-token` für den Client. Das Token gilt eine Stunde. Das Skript speichert den privaten Schlüssel nicht, später erstellen Sie also ein neues Paar. Für echte Benutzer signieren Sie Token mit Ihrem eigenen Schlüssel und halten ihn vom Server fern.
+
+## 4. Bereitstellen [#4-deploy]
+
+```bash
+lizard init --name my-project
+lizard add --service mcp
+lizard domain --service mcp    # prints the address
+```
+
+Geben Sie dem Server seinen Schlüssel und seinen Hostnamen und laden Sie ihn dann hoch:
+
+```bash
+lizard secrets set \
+  MCP_PUBLIC_KEY="$(cat .mcp-public-key.pem)" \
+  MCP_ALLOWED_HOSTS='${{LIZARD_PUBLIC_DOMAIN}}' \
+  --service mcp
+lizard up --service mcp
+```
+
+Behalten Sie die einfachen Anführungszeichen bei: Lizard setzt dort die Domain des Dienstes ein. Das Dockerfile legt den Port fest, 8000. `.gitignore` hält Token und Schlüssel aus dem Upload heraus.
+
+## 5. Testen [#5-test-it]
+
+Verwenden Sie die Adresse aus Schritt 4:
+
+```bash
+export MCP_URL=https://mcp-k3x9.onlizard.com/mcp
 export MCP_TOKEN="$(cat .mcp-token)"
 node client.mjs
 ```
 
-Der Client prüft Initialisierung, Tool-Erkennung und das Ergebnis `5` und gibt dann `MCP initialize, tools/list and tools/call passed: 5` aus. `/health` gibt `ok` zurück; eine Anfrage an `/mcp` ohne gültiges Token gibt `401` zurück.
-
-<span id="deploy-the-application" />
-
-## Die Anwendung bereitstellen
-
-Behalten Sie die Dockerfile und die Lockfile des Beispiels bei. Aus dem Verzeichnis, das sie enthält:
-
-```bash
-lizard init --name mcp-example
-lizard add --service mcp
-lizard domain --service mcp --json
+```output
+HTTPS/HTTP health, missing/invalid token, method and origin checks passed
+MCP initialize, tools/list and tools/call passed: 5
 ```
 
-Melden Sie sich mit `lizard login` an, wenn ein Befehl meldet, dass eine Authentifizierung erforderlich ist. `init` verknüpft das Projekt; `add` erstellt den benannten Service. Der Domain-Befehl weist seinen Hostnamen vor dem Deployment zu. Verwenden Sie unten die zurückgegebene `hostname`, ohne `https://` oder einen Pfad:
+## 6. Agenten verbinden [#6-connect-an-agent]
+
+In Claude Code:
 
 ```bash
-lizard secrets set MCP_PUBLIC_KEY="$(cat .mcp-public-key.pem)" --service mcp
-lizard secrets set MCP_ALLOWED_HOSTS=YOUR_SERVICE_HOSTNAME --service mcp
+claude mcp add --transport http arithmetic "$MCP_URL" \
+  --header "Authorization: Bearer $MCP_TOKEN"
+claude mcp list
 ```
 
-Setzen Sie beide Werte vor dem ersten Deployment. Führen Sie dann Folgendes aus:
+Jeder Client für Streamable HTTP, der einen festen `Authorization`-Header senden kann, funktioniert genauso, außer er läuft in einer Webseite: Das Beispiel lehnt Anfragen mit einem `Origin`-Header ab. Ein Client, der sich über einen Browser anmelden will, braucht einen OAuth-Anbieter. Den hat dieses Beispiel nicht.
 
-```bash
-lizard up --service mcp --port 8000
-lizard logs --build --service mcp --json
-lizard logs --service mcp --json
-lizard ps --json
-```
+## Was Ihr eigener Server braucht [#your-own-server]
 
-Prüfen Sie das letzte Deployment-Ereignis und den öffentlichen Endpunkt, nicht nur den Exit-Code. `server.mjs` lauscht auf `0.0.0.0` und liest `PORT`, mit 8000 als Standardwert. Der Bereitstellen-Befehl setzt den Service-Port auf 8000. Konfigurieren Sie den öffentlichen Schlüssel als mehrzeiligen Umgebungswert; laden Sie weder den privaten Signaturschlüssel noch die Token-Datei hoch.
+- **Transport:** Streamable HTTP, auf `0.0.0.0` und dem Port aus `PORT`.
+- **Eine Token-Prüfung** bei jeder Anfrage an `/mcp`. Die Adresse ist öffentlich.
+- **Keine Sessions im Arbeitsspeicher**, wenn Sie mehrere Replikate betreiben: Jedes davon kann die nächste Anfrage bekommen. Speichern Sie den Zustand in [Managed Postgres](/addons/postgres) oder [Managed Redis](/addons/redis).
+- **Schlafmodus, wenn Aufrufe selten sind:** `lizard sleep --on --service mcp` stoppt den Server nach 10 ruhigen Minuten, der nächste Aufruf weckt ihn. Siehe [Schlafen im Leerlauf](/deploy/scaling#sleep-when-idle).
 
-<span id="verify-the-public-endpoint" />
+## Wenn etwas nicht klappt [#if-something-goes-wrong]
 
-## Den öffentlichen Endpunkt verifizieren
-
-Setzen Sie `MCP_URL` auf `https://YOUR_SERVICE_HOSTNAME/mcp`, halten Sie ein gültiges Token in der Client-Umgebung vor und führen Sie `node client.mjs` aus. Verifizieren Sie alle drei Ergebnisse:
-
-1. `/health` gibt `200` über HTTPS zurück.
-2. `/mcp` weist einen Client ohne gültiges Token zurück.
-3. Der authentifizierte Client listet Tools auf und ruft `add` auf und gibt dabei `5` zurück.
-
-Ein gesunder Prozess allein beweist nicht, dass der MCP-Handshake oder die gestreamte Antwort über den öffentlichen Proxy funktioniert.
-
-<span id="troubleshooting" />
-
-## Fehlerbehebung
-
-| Ergebnis | Prüfen |
+| Was Sie sehen | Was Sie tun |
 |---|---|
-| Prozess beendet sich beim Start | `MCP_PUBLIC_KEY` muss den öffentlichen PEM-Schlüssel enthalten; `MCP_ALLOWED_HOSTS` muss den Hostnamen des Service enthalten. |
-| `401` | Das Token muss RS256 verwenden, mit Issuer und Audience `mcp-example` übereinstimmen und darf nicht abgelaufen sein. |
-| `403` | Der Hostname der Anfrage muss mit `MCP_ALLOWED_HOSTS` übereinstimmen. Browser-Origin-Anfragen sind in diesem Beispiel nicht aktiviert. |
-| `405` mit einem gültigen Token | Dieser zustandslose MCP-Endpunkt akzeptiert Protokollanfragen per POST. Verwenden Sie einen MCP-Client. Ein Browser-GET ohne Token gibt zuerst `401` zurück. |
-| Lokaler Test erfolgreich, aber Remote-Aufruf schlägt fehl | Prüfen Sie Port, HTTPS, Response-Streaming und Proxy-Timeouts. |
+| `Set MCP_PUBLIC_KEY and MCP_ALLOWED_HOSTS` im Log | Einer der beiden Werte ist leer. Führen Sie `lizard domain --service mcp` aus, setzen Sie beide neu und führen Sie dann `lizard redeploy --service mcp` aus. |
+| HTTP 401 | Der Client sendet keinen Header `Authorization: Bearer`, oder das Token ist älter als eine Stunde oder gehört zu einem anderen Schlüssel. Für ein neues Token löschen Sie `.mcp-token` und `.mcp-public-key.pem`, wiederholen Schritt 3, setzen `MCP_PUBLIC_KEY` neu und geben dem Client das neue Token. |
+| HTTP 403, `Host not allowed` | Sie haben nach dem Deployment eine Domain hinzugefügt. Führen Sie `lizard redeploy --service mcp` aus. |
+| HTTP 403, `Browser origin not allowed` | Die Anfrage kam von einer Webseite, oder der Client sendet einen `Origin`-Header. Das Beispiel lehnt beides ab. |
+| HTTP 405 | Der Endpunkt nimmt nur `POST` an. Verwenden Sie einen MCP-Client, keinen Browser. |
 
-<span id="limits-and-cost" />
+## Siehe auch [#related]
 
-## Grenzen und Kosten
-
-Dieses Beispiel hält weder Benutzersitzungen noch dauerhafte Dateien im Serverspeicher vor. Fügen Sie für dauerhaften Anwendungszustand eine Datenbank hinzu und prüfen Sie den Zugriff pro Benutzer, bevor Sie private Tools bereitstellen. Für Clients, die OAuth-Discovery oder interaktiven Login benötigen, fügen Sie einen unterstützten OAuth-Anbieter hinzu, statt dieses Test-Token zu verteilen.
-
-Der Server läuft zwischen Aufrufen weiter, und Lizard berechnet seine gemessene CPU- und Speichernutzung, solange er läuft. Um die Kosten eines ungenutzten Servers zu senken, schalten Sie [Schlafen im Leerlauf](/cli/sleep) ein: `lizard sleep --on --service mcp`. Beim Einschalten startet der Service einmal neu. Nach einer festgelegten Zeit ohne Anfragen (standardmäßig 10 Minuten) schläft der Service; die nächste Anfrage weckt ihn, daher dauert dieser erste Aufruf länger. Prüfen Sie [pricing](https://lizard.build/de/pricing) und [limits](/platform/limits).
-
-<span id="next-steps" />
-
-## Nächste Schritte
-
-- [Umgebungsreferenzen](/variables/references)
-- [Deployment-Wiederherstellung](/concepts/deployments)
-- [MCP TypeScript SDK-Serverleitfaden](https://ts.sdk.modelcontextprotocol.io/server)
-
-Unter [Szenariotestergebnisse](/guides/validation) finden Sie geprüfte Versionen, Cloud-Ergebnisse und verbleibende Einschränkungen.
+- [Variablen](/variables): Secrets und Referenzen.
+- [Domains und Netzwerk](/networking): eigene Domain für den Server einrichten.
+- [Lizard MCP](/mcp): der MCP-Server, der Lizard selbst steuert.
+- [Fehlgeschlagenes Deployment beheben](/deploy/troubleshooting): wenn der Server nicht startet.
+- [MCP TypeScript SDK](https://ts.sdk.modelcontextprotocol.io/server): mehr über Tools und Transporte.

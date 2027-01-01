@@ -1,0 +1,138 @@
+---
+title: "Google ADK सैंडबॉक्स: एजेंट का कोड क्लाउड में चलाएँ"
+description: "lizard-adk प्लगइन से Google ADK एजेंट को Lizard सैंडबॉक्स दें: शेल, Python और फ़ाइलों के लिए चार टूल, हर मैसेज पर नया सैंडबॉक्स, विकल्प और एरर।"
+---
+
+# Google ADK
+
+`lizard-adk` Python में Google के Agent Development Kit का प्लगइन है। यह एजेंट को चार टूल देता है जो Lizard सैंडबॉक्स में कमांड और Python चलाते हैं और फ़ाइलों का काम करते हैं। ADK और Gemini कॉल आपके प्रोसेस में रहते हैं, और सिर्फ़ टूल सैंडबॉक्स में चलते हैं।
+
+आपको Pro या 7 दिन के ट्रायल वाला Lizard अकाउंट, [API की](/api-keys), Python 3.11 या नया वर्शन, और Gemini API की चाहिए।
+
+## 1. पैकेज इंस्टॉल करें [#1-install-the-package]
+
+```bash
+pip install lizard-adk
+```
+
+यह `google-adk` का 2.12 या उससे नया वर्शन लेता है, पर 3 से पहले का। इसे Lizard SDK भी 0.2 से पुराना चाहिए, इसलिए अगर आपके दूसरे कोड को SDK 1.0 चाहिए, तो अलग वर्चुअल एनवायरनमेंट इस्तेमाल करें।
+
+## 2. अपनी कीज़ सेट करें [#2-set-your-keys]
+
+```bash
+export LIZARD_API_KEY="liz_..."
+export LIZARD_PROJECT_ID="proj_123"
+export GOOGLE_API_KEY="..."
+```
+
+`LIZARD_PROJECT_ID` में प्रोजेक्ट की ID आती है, उसका नाम नहीं। [Lizard CLI](/install) इसे `lizard project list --json` से दिखाता है। ये कीज़ आपके प्रोसेस में रहती हैं। सैंडबॉक्स को सिर्फ़ वही मिलता है जो प्रोजेक्ट का डिफ़ॉल्ट [एनवायरनमेंट](/sandboxes/environments) उसे देता है: वेरिएबल, निर्देश और GitHub का एक्सेस।
+
+## 3. एजेंट चलाएँ [#3-run-an-agent]
+
+प्लगइन को दो जगह रजिस्टर करें: `get_tools()` एजेंट को टूल देता है, और `plugins=[plugin]` उसे रन के बाद सैंडबॉक्स डिलीट करने देता है।
+
+```python filename="agent.py"
+import asyncio
+
+from google.adk.agents import Agent
+from google.adk.apps import App
+from google.adk.runners import InMemoryRunner
+from google.genai import types
+from lizard_adk import LizardPlugin
+
+
+def report_error(tool, args, tool_context, error):
+    return {"error": f"{type(error).__name__}: {error}"}
+
+
+plugin = LizardPlugin()
+root_agent = Agent(
+    name="sandbox_agent",
+    model="gemini-flash-latest",
+    instruction="Use the sandbox tools to run code and check your answer.",
+    tools=plugin.get_tools(),
+    on_tool_error_callback=report_error,
+)
+app = App(name="sandbox_agent", root_agent=root_agent, plugins=[plugin])
+
+
+async def main():
+    runner = InMemoryRunner(app=app, plugin_close_timeout=120)
+    try:
+        session = await runner.session_service.create_session(
+            app_name="sandbox_agent", user_id="user"
+        )
+        text = "Use Python to add the numbers from 1 to 100."
+        async for event in runner.run_async(
+            user_id="user",
+            session_id=session.id,
+            new_message=types.UserContent(text),
+        ):
+            if event.is_final_response() and event.content:
+                print(event.content.parts[0].text)
+    finally:
+        await runner.close()
+
+
+if __name__ == "__main__":
+    asyncio.run(main())
+```
+
+- **`report_error`** टूल का एरर मॉडल को भेजता है, जो फिर कुछ और आज़मा सकता है। इसके बिना टूल फ़ेल होने पर ADK रन खत्म कर देता है, जैसे जब मॉडल ऐसी फ़ाइल पढ़े जो है ही नहीं।
+- **`runner.close()`** फ़ेल हुए रन के छोड़े सैंडबॉक्स डिलीट करता है। `plugin_close_timeout` उसे ADK के 5 सेकंड से ज़्यादा समय देता है।
+
+ऐप का नाम `app` है, इसलिए यही फ़ाइल `adk run` और `adk web` के साथ भी चलती है। इसे `sandbox_agent` नाम के फ़ोल्डर में रखें।
+
+## टूल [#the-tools]
+
+| टूल | मॉडल को क्या मिलता है |
+|---|---|
+| `lizard_execute_command` | शेल कमांड का `stdout`, `stderr` और `exit_code`। यह `/home/user` में शुरू होती है |
+| `lizard_execute_code` | Python कोड का प्रिंट किया टेक्स्ट, चार्ट जैसे नतीजे, और एरर |
+| `lizard_read_file` | UTF-8 फ़ाइल का टेक्स्ट, 1 MiB तक |
+| `lizard_write_file` | पुष्टि। यह 1 MiB तक टेक्स्ट लिखता है और जो फ़ोल्डर नहीं हैं, उन्हें बनाता है |
+
+## विकल्प [#options]
+
+ये `LizardPlugin` को दें:
+
+| विकल्प | डिफ़ॉल्ट | क्या सेट करता है |
+|---|---|---|
+| `size` | `"small"` | `"small"`, `"medium"` या `"large"`। ट्रायल में Large नहीं है |
+| `lifetime_ms` | `900_000` | एक सैंडबॉक्स ज़्यादा से ज़्यादा कितने समय तक चलता है, डिफ़ॉल्ट रूप से 15 मिनट |
+| `command_timeout_ms` | `60_000` | एक कमांड या Python कोड कितनी देर चल सकता है, `120_000` तक |
+| `project_id` | `LIZARD_PROJECT_ID` | आपके प्रोजेक्ट की ID |
+| `api_key` | `LIZARD_API_KEY` | आपकी API की |
+
+सैंडबॉक्स हमेशा [`interpreter` टेम्प्लेट](/sandboxes/templates) से शुरू होता है, जिसमें pandas और NumPy के साथ Python है।
+
+## सैंडबॉक्स कितने समय तक चलता है? [#how-long-does-the-sandbox-live]
+
+यूज़र के एक मैसेज तक। पहली टूल कॉल सैंडबॉक्स बनाती है, और एजेंट के जवाब देने के बाद प्लगइन उसे डिलीट कर देता है। Python के वेरिएबल और फ़ाइलें उस मैसेज की टूल कॉल के बीच बनी रहती हैं, पर अगला मैसेज खाली सैंडबॉक्स में शुरू होता है। अगर आपका प्रोसेस बंद हो जाए, तो `lifetime_ms` खत्म होने पर सैंडबॉक्स डिलीट हो जाता है।
+
+कई मैसेज तक फ़ाइलें रखने के लिए [Lizard SDK](/sandboxes/sdk-reference) पर अपने टूल लिखें और सैंडबॉक्स ID को सेशन स्टेट में रखें।
+
+## सीमाएँ [#limits]
+
+- मॉडल कमांड की समय सीमा नहीं बढ़ा सकता। लंबा काम `nohup` और `&` से बैकग्राउंड में शुरू करें।
+- एक कमांड ज़्यादा से ज़्यादा 512 KiB लौटाती है, stdout और stderr मिलाकर। बाकी बिना किसी निशान के कट जाता है, इसलिए बड़ा आउटपुट फ़ाइल में लिखें।
+- चार्ट मॉडल को base64 टेक्स्ट के रूप में मिलते हैं, जिसमें बहुत टोकन लगते हैं। इसकी जगह उससे चार्ट फ़ाइल में सेव करवाएँ।
+- यूज़र के जिस मैसेज को टूल चाहिए, वह एजेंट के जवाब देने तक एक सैंडबॉक्स लेता है। [एक साथ कितने चल सकते हैं](/platform/limits), यह आपका प्लान तय करता है।
+
+## अगर कुछ गड़बड़ हो [#if-something-goes-wrong]
+
+| क्या दिखता है | क्या करें |
+|---|---|
+| `Set LIZARD_PROJECT_ID or pass project_id.` | प्लगइन बनाने से पहले वेरिएबल सेट करें |
+| `NotFoundError: Project … not found.` | `LIZARD_PROJECT_ID` में ID होनी चाहिए, नाम नहीं |
+| `NotFoundError: path '…' does not exist` | मॉडल ने ऐसी फ़ाइल पढ़ी जो नहीं है। ऊपर की तरह `on_tool_error_callback` सेट करें |
+| `ReadTimeout: The read operation timed out` | कोई कमांड `command_timeout_ms` से ज़्यादा चली। इसे बढ़ाएँ |
+| `NotFoundError`, जो कहता है कि सैंडबॉक्स नहीं मिला | एक रन `lifetime_ms` से ज़्यादा चला। इसे बढ़ाएँ |
+| `Sandbox cleanup failed; close() can be retried` | `await plugin.close()` फिर से कॉल करें |
+
+## ये भी देखें [#related]
+
+- [कोड इंटरप्रेटर](/sandboxes/code-interpreter): Lizard SDK का वह हिस्सा जिस पर `lizard_execute_code` चलता है
+- [LangChain](/sandboxes/langchain) और [OpenAI Agents SDK](/sandboxes/openai-agents-sdk): यही काम दूसरे फ़्रेमवर्क के साथ
+- GitHub पर [lizard-adk का सोर्स](https://github.com/lizard-build/integrations/tree/main/packages/lizard-adk)
+- [PyPI पर lizard-adk](https://pypi.org/project/lizard-adk/)

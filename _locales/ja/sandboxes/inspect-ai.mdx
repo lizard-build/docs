@@ -1,0 +1,135 @@
+---
+title: "Inspect AI の sandbox: クラウドで評価を実行"
+description: "Inspect AI の評価をサンプルごとの Lizard sandbox で並列実行。inspect-lizard を入れ、sandbox に lizard を指定。Docker は不要。"
+---
+
+# Inspect AI
+
+`inspect-lizard` は、英国の AI Security Institute が作った評価フレームワーク Inspect AI に、`lizard` という名前の sandbox プロバイダーを追加します。評価のサンプルごとに専用の Lizard sandbox が用意され、`bash` や `python` などのツールはそこで動きます。Inspect、スコアラー、モデルの呼び出しは手元のマシンで動き、そのマシンに Docker は不要です。
+
+必要なものは、Lizard のアカウント（Pro または 7 日間のトライアル）、[API キー](/api-keys)、Python 3.11 以降、テストするモデルのキーです。
+
+## 1. パッケージをインストールする [#1-install-the-package]
+
+```bash
+pip install inspect-lizard anthropic
+```
+
+対応する `inspect-ai` は 0.3.280 以上 0.4 未満です。Lizard SDK も 0.2 未満が必要なので、ほかのコードで SDK 1.0 を使う場合は仮想環境を分けてください。`anthropic` はこの例のモデルに使います。
+
+## 2. キーを設定する [#2-set-your-keys]
+
+```bash
+export LIZARD_API_KEY="liz_..."
+export LIZARD_PROJECT_ID="proj_123"
+export ANTHROPIC_API_KEY="sk-ant-..."
+```
+
+`LIZARD_PROJECT_ID` には、プロジェクトの名前ではなく ID を設定します。ID は [Lizard CLI](/install) の `lizard project list --json` で確認できます。これらのキーは自分のプロセスに残ります。sandbox に渡されるのは、プロジェクトのデフォルトの[環境](/sandboxes/environments)にある変数、指示、GitHub のアクセス権だけです。
+
+## 3. 評価を実行する [#3-run-an-eval]
+
+```python filename="count_errors.py"
+from inspect_ai import Task, task
+from inspect_ai.dataset import Sample
+from inspect_ai.scorer import includes
+from inspect_ai.solver import generate, use_tools
+from inspect_ai.tool import bash
+from inspect_lizard import LizardSandboxConfig
+
+
+@task
+def count_errors():
+    return Task(
+        dataset=[
+            Sample(
+                input="How many lines of app.log contain ERROR?",
+                target="2",
+                files={"app.log": "ERROR a\nok\nERROR b\n"},
+            )
+        ],
+        solver=[use_tools(bash()), generate()],
+        scorer=includes(),
+        sandbox=("lizard", LizardSandboxConfig(lifetime_ms=600_000)),
+    )
+```
+
+テストするモデルを指定して実行します。
+
+```bash
+inspect eval count_errors.py --model anthropic/claude-sonnet-5-6
+```
+
+Inspect はサンプルの `files` を sandbox にコピーし、`setup` スクリプトをそこで実行してから、モデルを開始します。
+
+### 既存の評価で Lizard を使う [#use-lizard-with-an-eval-you-have]
+
+`--sandbox lizard` を付けます。タスクで指定した sandbox の代わりに使われます。`docker` を指定している場合も同じです。
+
+```bash
+inspect eval my_eval.py --model anthropic/claude-sonnet-5-6 --sandbox lizard
+```
+
+この方法が使えるのは、Python とシェルだけで動く評価です。独自の `Dockerfile` や `compose.yaml` がある評価にはそのイメージが必要ですが、このパッケージはイメージをビルドしません。Docker を前提とした評価については [Harbor](/sandboxes/harbor) を参照してください。
+
+## オプション [#options]
+
+次のオプションを `LizardSandboxConfig` に渡します。
+
+| オプション | デフォルト | 設定する内容 |
+|---|---|---|
+| `size` | `"small"` | `"small"`、`"medium"`、`"large"`。トライアルでは Large を使えない |
+| `lifetime_ms` | `1_800_000` | サンプルの sandbox の有効期間。デフォルトは 30 分 |
+| `project_id` | `LIZARD_PROJECT_ID` | プロジェクトの ID |
+| `template` | `"interpreter"` | 指定できる唯一の[テンプレート](/sandboxes/templates)。Debian に Python とデータ処理ライブラリが入っている |
+
+API キーは `LIZARD_API_KEY` からのみ読み込みます。
+
+## 同時に実行できるサンプルの数 [#parallel]
+
+`--max-sandboxes` で増やさない限り 2 つです。最大数はプランの vCPU の上限で決まります。
+
+| プラン | Small の場合 | Medium の場合 |
+|---|---|---|
+| トライアル | `--max-sandboxes 2` | `--max-sandboxes 1` |
+| Pro | `--max-sandboxes 30` | `--max-sandboxes 15` |
+
+上位のプランではさらに多く実行できます。[上限](/platform/limits)を参照してください。Small で 10 分かかるサンプルの料金は約 $0.003 です。
+
+## sandbox を削除するのは誰か [#who-deletes-the-sandboxes]
+
+Inspect は、サンプルが終わるとその sandbox を削除します。エラーで終わった場合も同じです。`lifetime_ms` が過ぎても残っている sandbox はその時点で削除されるので、最も遅いサンプルより長い値を設定してください。コマンドを実行しても有効期間は延びません。
+
+実行後に中を調べるには、`--no-sandbox-cleanup` を付けて sandbox を残し、`lizard sandbox list --project "$LIZARD_PROJECT_ID"` で ID を確認します。調べ終わったら、1 つずつ削除します。
+
+```bash
+inspect sandbox cleanup lizard brave-otter-k3f9
+```
+
+このコマンドには ID が必要です。削除できるのは、このパッケージが作成した sandbox だけです。
+
+## 上限 [#limits]
+
+- コマンドは root で動きます。`bash(user="nobody")` とすると別の Linux ユーザーで動きますが、そのユーザーが sandbox に存在する必要があります。
+- Inspect が保持するのは、コマンドの stdout と stderr それぞれの最後の 10 MiB です。読み取れるファイルは 100 MiB までです。
+- タイムアウトになったコマンドは止められ、再試行されません。
+- 各サンプルは、`/tmp` の下にある専用の空フォルダで始まります。`files` の相対パスはそこが基準です。
+- コマンドはインターネットにアクセスできます。このパッケージに、それを無効にするオプションはありません。
+
+## うまくいかないとき [#if-something-goes-wrong]
+
+| 表示される内容 | 対処 |
+|---|---|
+| `Set LIZARD_PROJECT_ID or config.project_id.` | 変数にプロジェクトの ID を設定する |
+| `NotFoundError: Project … not found.` | `LIZARD_PROJECT_ID` には、名前ではなく ID が必要 |
+| `Docker and Compose files are unsupported` | タスクが `Dockerfile` か Compose ファイルを指定している。`LizardSandboxConfig` を渡すか、Docker を使う |
+| `Unknown sandbox user: …` | サンプルの `setup` でユーザーを作成するか、`user` を省く |
+| `LimitExceededError` または `The trial runs … vCPU` | プランの上限に達しているか、短時間に多く起動しすぎている。`--max-sandboxes` を下げる、残しておいた sandbox を削除する、または待つ |
+| sandbox が見つからないという `NotFoundError` | サンプルの実行時間が `lifetime_ms` を超えた。値を大きくする |
+
+## 関連ページ [#related]
+
+- [Harbor の評価](/sandboxes/harbor): Terminal-Bench など、Docker が必要な評価
+- [エージェントの並列実行](/sandboxes/guides/parallel-agents): 自分のコードから多数の sandbox を動かす
+- GitHub の [inspect-lizard のソース](https://github.com/lizard-build/integrations/tree/main/packages/inspect-lizard)
+- [PyPI の inspect-lizard](https://pypi.org/project/inspect-lizard/)

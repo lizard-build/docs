@@ -1,0 +1,184 @@
+---
+title: "ブラウザのプロファイル: Cookie とログインを保存"
+description: "クラウドブラウザの Cookie、ログイン、ローカルストレージをプロファイルに保存。手動ログインは一度だけで、実行中のファイルの出し入れもできます。"
+---
+
+# ブラウザのプロファイル
+
+プロファイルは、Cookie、ログイン、ローカルストレージをブラウザの間で引き継ぎます。一度ログインすれば、そのプロファイルを使う次のブラウザもログインしたままです。例では、[概要](/browsers)のクライアントを使います。
+
+## 1. プロファイルを作成する [#1-create-a-profile]
+
+```ts
+await lizard.browsers.profiles.create({ name: 'shop', country: 'us' });
+```
+
+```python
+lizard.browsers.profiles.create(name="shop", country="us")
+```
+
+```bash
+lizard browser profile create shop --country us
+```
+
+```bash tab=rest
+curl -X POST https://lizard.build/api/browser-profiles \
+  -H "Authorization: Bearer $LIZARD_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{"projectId": "proj_123", "name": "shop", "country": "us"}'
+```
+
+`country` を指定すると、このプロファイルのブラウザはその国からアクセスします。サイトからは、毎回同じ国からのログインに見えます。`country` は省略できます。特定のブラウザだけ[別の経路でアクセスする](/browsers/proxies#with-a-profile)こともできます。
+
+## 2. 手動でログインする [#2-sign-in-by-hand]
+
+プロファイルを指定してブラウザを起動し、ライブビューを開きます。
+
+```ts
+const browser = await lizard.browsers.create({ profile: 'shop' });
+console.log(browser.liveUrl);
+```
+
+```python
+browser = lizard.browsers.create(profile="shop")
+print(browser.live_url)
+```
+
+```bash
+lizard browser launch --profile shop
+lizard browser open <id>
+```
+
+```bash tab=rest
+curl -X POST https://lizard.build/api/browsers \
+  -H "Authorization: Bearer $LIZARD_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{"projectId": "proj_123", "profile": "shop"}'
+```
+
+ライブビューでのクリックと入力は、クラウドのブラウザに反映されます。そこでサイトにログインしてください。
+
+## 3. ブラウザを停止してプロファイルを保存する [#3-stop-the-browser-to-save-the-profile]
+
+```ts
+await browser.stop();
+```
+
+```python
+browser.stop()
+```
+
+```bash
+lizard browser stop <id>
+```
+
+```bash tab=rest
+curl -X DELETE https://lizard.build/api/browsers/$BROWSER_ID \
+  -H "Authorization: Bearer $LIZARD_API_KEY"
+```
+
+次に `profile: 'shop'` で起動するブラウザは、ログイン済みになります。制限時間に達したブラウザも、プロファイルを保存します。
+
+## プロファイルの仕組み [#how-profiles-work]
+
+- プロファイルの名前を使うには、先に作成しておく必要があります。`profile: 'new'` は、`calm-otter` のようなランダムな名前のプロファイルを作り、その起動時の `country` を保存します。
+- 1 つのプロファイルを同時に使えるブラウザは 1 つです。
+- 名前はプロジェクト内で一意です。大文字と小文字は区別しません。
+- コードでは、ログインは最初のコンテキスト `chrome.contexts()[0]` にあります。
+- プロファイルは、プロジェクト内の 1 GB の [Persistent Volume](/sandboxes/volumes) です。作成した日から削除するまで、月 $0.14 かかります。
+
+## プロファイルを管理する [#manage-profiles]
+
+```ts
+const found = await lizard.browsers.profiles.list({ query: 'shop' });
+await lizard.browsers.profiles.update('shop', { country: 'de' });
+await lizard.browsers.profiles.rename('shop', 'shop-de');
+await lizard.browsers.profiles.delete('shop-de');
+```
+
+```python
+found = lizard.browsers.profiles.list(query="shop")
+lizard.browsers.profiles.update("shop", country="de")
+lizard.browsers.profiles.rename("shop", "shop-de")
+lizard.browsers.profiles.delete("shop-de")
+```
+
+```bash
+lizard browser profile list --query shop
+lizard browser profile update shop --country de
+lizard browser profile rename shop shop-de
+lizard browser profile delete shop-de
+```
+
+`country: null`（Python: `country=None`）で、プロファイルの国を解除します。プロファイルを削除すると、Cookie とログインは完全に消えます。
+
+## ファイルをダウンロードする [#download-files]
+
+`downloads()` は、ブラウザがダウンロードしたファイルを新しい順に一覧表示し、`download()` は 1 つ取得します。
+
+```ts
+import { writeFile } from 'node:fs/promises';
+
+for (const file of await browser.downloads()) {
+  await writeFile(file.name, await browser.download(file.name));
+}
+```
+
+```python
+from pathlib import Path
+
+for file in browser.downloads():
+    Path(file.name).write_bytes(browser.download(file.name))
+```
+
+```bash
+lizard browser downloads <id>
+lizard browser download <id> report.pdf
+```
+
+ファイルは、ブラウザを停止する前に取得してください。ファイルはブラウザのマシンにあるため、Playwright の `download.saveAs()` はここでは使えません。
+
+## ファイルをアップロードする [#upload-files]
+
+Playwright は手元のコンピューターからファイルを送ります。1 回の呼び出しで 50 MB 未満です。
+
+```ts
+await page.setInputFiles('input[type=file]', 'invoice.pdf');
+```
+
+```python
+page.set_input_files("input[type=file]", "invoice.pdf")
+```
+
+Puppeteer には、ブラウザのマシン上のパスが必要です。`upload()` は最大 25 MB のファイルを受け取り、そのパスを返します。
+
+```ts
+import { readFile } from 'node:fs/promises';
+
+const file = await browser.upload('invoice.pdf', await readFile('invoice.pdf'));
+const input = await page.$('input[type=file]');
+await input!.uploadFile(file.path);
+```
+
+```bash
+lizard browser upload <id> invoice.pdf   # prints the path
+```
+
+## うまくいかないとき [#if-something-goes-wrong]
+
+| コード | HTTP | 対処 |
+|---|---|---|
+| `PROFILE_IN_USE` | 409 | 実行中のブラウザがこのプロファイルを使っている。先にそのブラウザを停止する |
+| `PROFILE_NOT_FOUND` | 404 | 先にプロファイルを作成するか、プロジェクトを確認する |
+| `PROFILE_NAME_TAKEN` | 409 | 別の名前を使う |
+| `INVALID_NAME` | 400 | `new` と、`bprof_` で始まる名前は使えない |
+| `PROFILE_STORAGE_GONE` | 409 | プロファイルのボリュームが削除されている。プロファイルを削除して作り直す |
+| `DOWNLOAD_NOT_FOUND` | 404 | この名前の完了したダウンロードはない。`downloads()` を確認する |
+| `FILE_TOO_LARGE` | 413 | 25 MB 以下のファイルをアップロードする |
+| `BROWSER_NOT_RUNNING` | 409 | ファイルを移せるのは、ブラウザの実行中だけ |
+
+## 関連ページ [#related]
+
+- [Lizard Browsers](/browsers): ブラウザの起動、オプション、料金
+- [プロキシ](/browsers/proxies): プロファイルのアクセス元の国
+- [`lizard browser profile`](/cli/browser#lizard-browser-profile): すべてのコマンドとフラグ

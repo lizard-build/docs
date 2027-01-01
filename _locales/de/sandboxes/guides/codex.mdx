@@ -1,0 +1,183 @@
+---
+title: "Codex-Sandbox: Codex in der Cloud ausführen"
+description: "Codex in der Cloud auf einer eigenen Linux-VM: ChatGPT oder OpenAI-API-Schlüssel verbinden, Codex-Sandbox starten, Prompts senden, Änderungen als Patch holen."
+---
+
+# Codex
+
+Führen Sie Codex auf einer eigenen Linux-Maschine aus und schicken Sie ihm Aufgaben aus Ihrem Terminal. Codex bearbeitet Dateien und führt Befehle aus, ohne zu fragen, und hat keinen Zugriff auf Ihren Rechner.
+
+Sie brauchen [Lizard CLI](/install), ein Lizard-Konto mit Pro oder der 7-tägigen Testphase und ein ChatGPT-Abo oder einen API-Schlüssel von OpenAI.
+
+## 1. ChatGPT oder einen API-Schlüssel verbinden [#1-connect-chatgpt-or-an-api-key]
+
+Mit einem ChatGPT-Abo melden Sie sich einmal an:
+
+```bash
+lizard agents login chatgpt --open
+```
+
+Die CLI gibt einen Link und einen Code aus. Öffnen Sie den Link, melden Sie sich bei ChatGPT an und geben Sie den Code innerhalb von 15 Minuten ein.
+
+Mit einem API-Schlüssel führen Sie stattdessen diesen Befehl aus und fügen den Schlüssel ein:
+
+```bash
+lizard agents add openai
+```
+
+Lizard speichert die Zugangsdaten im aktuellen Projekt. Jede Sandbox in diesem Projekt kann sie nutzen, und jedes Mitglied des Projekts auch. `lizard agents status` zeigt, was verbunden ist.
+
+Wenn Sie beides verbinden, nutzt Codex, was Sie zuletzt verbunden haben. Zum Auswählen führen Sie `lizard agents use codex --credential chatgpt` oder `--credential openai` aus. Ein OpenRouter-Schlüssel geht auch: `lizard agents add openrouter`.
+
+## 2. Eine Sandbox starten [#2-start-a-sandbox]
+
+```bash
+lizard sandbox create -t codex --timeout 1h
+SB=brave-otter-k3f9   # the ID it prints
+```
+
+Die Vorlage `codex` enthält Codex, Node.js 22, Python 3, git, Docker und Lizard CLI. Die Maschine hat 4 vCPU und 8 GB Arbeitsspeicher (2 vCPU und 4 GB in der Testphase). Für [eine andere Größe](/sandboxes/templates) übergeben Sie `--size`.
+
+`--timeout 1h` behält die Sandbox eine Stunde lang. Ohne diese Option löscht Lizard die Sandbox nach fünf Minuten, auch mitten in einer Aufgabe.
+
+## 3. Ihren Code in die Sandbox bringen [#3-put-your-code-in-it]
+
+Ein öffentliches Repository:
+
+```bash
+lizard sandbox exec $SB -- git clone https://github.com/your-org/your-app /workspace/app
+```
+
+Für private Repositorys auf GitHub [speichern Sie einmal ein GitHub-Token](/sandboxes/environments#github) in der Umgebung des Projekts und haken die Repositorys an. Jede neue Sandbox hat sie dann in `/workspace`, und `git` und `gh` sind angemeldet.
+
+Ein Repository auf Ihrem Rechner, auch ein privates. Das Bundle enthält Ihre Commits mit ihrer Historie. Eine `.env`, die Sie nie committet haben, bleibt bei Ihnen, aber ein Secret, das Sie einmal committet haben, kommt mit:
+
+```bash
+git bundle create /tmp/app.bundle HEAD
+lizard sandbox files put $SB /tmp/app.bundle /workspace/app.bundle
+lizard sandbox exec $SB -- git clone -q /workspace/app.bundle /workspace/app
+```
+
+## 4. Einen Prompt senden [#4-send-a-prompt]
+
+```bash
+lizard sandbox prompt $SB --cwd /workspace/app \
+  "run the tests and fix any that fail"
+```
+
+Sie sehen jeden Befehl, den Codex ausführt, dann die Antwort und eine Konversations-ID. Übergeben Sie diese ID, um dieselbe Konversation fortzusetzen:
+
+```bash
+lizard sandbox prompt $SB -c conv_0123456789abcdef --cwd /workspace/app \
+  "now add a test for an empty list"
+```
+
+| Option | Wirkung |
+|---|---|
+| `-m <model>` | Wählt das Modell für diesen Prompt |
+| `--effort <level>` | Legt den Denkaufwand (Reasoning Effort) fest: `minimal`, `low`, `medium`, `high` oder `xhigh` |
+| `-v` | Gibt die Ausgabe jedes Befehls aus |
+| `--no-wait` | Kehrt sofort zurück, während Codex arbeitet |
+
+Um Standardmodell und Denkaufwand für dieses Projekt festzulegen, nutzen Sie `lizard agents use codex -m <model> --effort high`.
+
+Strg-C stoppt die Ausgabe, nicht Codex. Um Codex zu stoppen, führen Sie `lizard sandbox interrupt $SB` aus. Das stoppt jede Konversation in der Sandbox und verwirft die wartenden Prompts. Mit `-c conv_0123456789abcdef` stoppen Sie nur diese eine.
+
+Ein Prompt an eine Konversation, die noch arbeitet, wartet, bis er an der Reihe ist. Ein Prompt ohne `-c` beginnt eine neue Konversation und läuft gleichzeitig.
+
+Codex ist der Standard-Agent. Mit `--agent` führt derselbe Befehl Claude Code, Grok, OpenCode oder pi aus: siehe [`lizard sandbox`](/cli/sandbox).
+
+## 5. Die Änderungen zurückholen [#5-get-the-changes-back]
+
+Führen Sie das in Ihrem Repository aus, auf dem Commit, mit dem die Sandbox gestartet ist. Der Patch enthält alles, was sich seitdem geändert hat, auch was Codex committet hat, aber keine neuen Dateien, die in `.gitignore` stehen:
+
+```bash
+lizard sandbox exec $SB -- sh -c \
+  "cd /workspace/app && git add -A &&
+   git diff --cached --binary $(git rev-parse HEAD) > /tmp/codex.patch"
+lizard sandbox files get $SB /tmp/codex.patch codex.patch
+git apply codex.patch
+```
+
+Wenn Codex eine Web-App gebaut hat, öffnen Sie sie in Ihrem Browser: `lizard sandbox expose $SB 3000` gibt einen [privaten Link](/sandboxes/preview-urls) zu Port 3000 aus.
+
+## 6. Kosten stoppen [#6-stop-paying]
+
+```bash
+lizard sandbox pause $SB    # keeps the files, ends the processes
+lizard sandbox rm $SB       # deletes the sandbox and its files
+```
+
+Eine pausierte Sandbox kostet $0.14 pro GB-Monat für den Speicherplatz, den sie belegt. `lizard sandbox resume $SB` startet sie wieder, mit denselben Dateien und Konversationen. Siehe [Pause, Snapshot, Fork](/sandboxes/pause-snapshot-fork).
+
+## Arbeitet Codex weiter, wenn Ihr Laptop zu ist? [#does-codex-keep-working-when-your-laptop-is-closed]
+
+Ja. Codex läuft auf der Cloud-Maschine, und Ihr Terminal zeigt nur die Ausgabe. Klappen Sie den Laptop zu, und Codex arbeitet weiter, bis die Aufgabe erledigt ist oder die Lebensdauer der Sandbox endet. Für eine lange Aufgabe setzen Sie eine längere Lebensdauer und übergeben `--no-wait`:
+
+```bash
+lizard sandbox timeout $SB 6h   # needs Pro: a trial sandbox lives one hour at most
+lizard sandbox prompt $SB --cwd /workspace/app --no-wait \
+  "upgrade the project to React 19 and fix the tests"
+```
+
+Später sehen Sie die Konversation von jedem Rechner aus und setzen sie fort:
+
+```bash
+lizard sandbox conversations $SB
+lizard sandbox prompt $SB -c conv_0123456789abcdef "what is left to do?"
+```
+
+## Können Sie Aufgaben über eine API starten? [#can-you-start-tasks-through-an-api]
+
+Ja. Senden Sie den Prompt mit einer HTTP-Anfrage, und Codex beginnt sofort. So gibt ein Bot, ein Webhook oder Ihre eigene App ihm Arbeit:
+
+```bash tab=rest
+curl -X POST https://lizard.build/api/sandboxes/$SB/prompt \
+  -H "Authorization: Bearer $LIZARD_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{"provider": "codex", "cwd": "/workspace/app",
+       "prompt": "Run the tests and fix any that fail"}'
+```
+
+Die Antwort enthält eine `promptId` und eine `conversationId`. Lesen Sie die Nachrichten und Tool-Aufrufe über [`GET /events`](/rest-api/sandboxes#read-agent-events), und senden Sie das erhaltene `next` als `after`, um weiterzulesen. Die Aufgabe ist beendet, wenn ein Event mit Ihrer `promptId` den Typ `finished`, `failed` oder `interrupted` hat. Verwenden Sie einen API-Schlüssel [ohne Scopes](/api-keys#scopes), also mit vollem Zugriff. [Coding-Agent im Hintergrund](/sandboxes/guides/background-agent) zeigt den ganzen Ablauf, vom Issue zum Pull Request.
+
+Um einen Prompt jeden Tag oder jede Stunde auszuführen, nutzen Sie einen [Zeitplan](/sandboxes/schedules).
+
+## Worauf Codex zugreifen kann [#what-codex-can-reach]
+
+- **Dateien:** alles in der Sandbox, nichts auf Ihrem Rechner. `lizard sandbox prompt` führt Codex als root aus. Die eigene Sandbox und die Bestätigungsabfragen von Codex sind dabei ausgeschaltet (`--dangerously-bypass-approvals-and-sandbox`).
+- **Internet:** standardmäßig offen. Um es zu sperren oder nur einige Hosts zu erlauben, siehe [Netzwerkzugriff](/sandboxes/network).
+- **Ihre ChatGPT-Anmeldung:** Jeder Lauf bekommt ein kurzlebiges Zugriffstoken, und Lizard löscht es aus der Sandbox, wenn der Lauf endet. Bis dahin können die Befehle, die Codex ausführt, es lesen. Das Refresh-Token, mit dem sich neue Zugriffstokens erstellen lassen, gelangt nie in die Sandbox.
+- **Ihr OpenAI-Schlüssel:** Die Befehle, die Codex ausführt, können ihn lesen. Entfernen Sie ihn mit `lizard agents remove openai`, wenn Sie ihn nicht mehr brauchen.
+- **Ihr Lizard-Konto:** standardmäßig nichts. Wenn Sie die Sandbox mit `--with-token` erstellen, kann Codex Apps in diesem Projekt bereitstellen und diese Sandbox sowie die Sandboxes verwalten, die sie startet. Siehe [API-Schlüssel](/api-keys).
+
+## Codex von Hand nutzen [#use-codex-by-hand]
+
+`lizard sandbox ssh $SB` öffnet eine Shell in der Sandbox. Die ChatGPT-Anmeldung aus Schritt 1 gilt in dieser Shell nicht, melden Sie sich also dort an:
+
+```bash
+codex login --device-auth
+codex
+```
+
+Diese Anmeldung liegt in den Dateien der Sandbox. Auch ein Snapshot der Sandbox enthält sie.
+
+## Wenn etwas nicht klappt [#if-something-goes-wrong]
+
+| Was Sie sehen | Was Sie tun |
+|---|---|
+| `Codex has no credential` | Führen Sie `lizard agents login chatgpt` oder `lizard agents add openai` im selben Projekt aus |
+| `Your ChatGPT login expired` | Führen Sie `lizard agents login chatgpt` erneut aus |
+| `This sandbox cannot run Codex` | Die Vorlage enthält keinen Coding-Agenten. Erstellen Sie die Sandbox mit `-t codex` |
+| `Sandbox is paused; resume it first` | Führen Sie `lizard sandbox resume $SB` aus |
+| `ACCOUNT_SCOPE_REQUIRED` | Ihr API-Schlüssel ist auf ein Projekt oder einen Workspace beschränkt. Prompts brauchen einen [API-Schlüssel](/api-keys) ohne diese Beschränkung |
+| Die Sandbox verschwindet mitten in einer Aufgabe | Ihre Lebensdauer ist abgelaufen. Erstellen Sie die nächste mit einem längeren `--timeout` |
+| `TRIAL_SANDBOX_LIFETIME` | In der Testphase lebt eine Sandbox höchstens eine Stunde. Übergeben Sie `--timeout 1h` oder weniger |
+| `SANDBOX_LIMIT_REACHED` | Ihr [Plan](/platform/limits) hat zu wenig freie vCPU für eine Sandbox dieser Größe. Pausieren oder löschen Sie eine |
+
+## Siehe auch [#related]
+
+- [Claude Code](/sandboxes/guides/claude-code) und [OpenCode](/sandboxes/guides/opencode) in einer Sandbox
+- [t3os](/sandboxes/guides/t3os): ein Bildschirm und ein Browser für jede Codex-Sitzung
+- [Zeitpläne](/sandboxes/schedules): Codex jeden Tag denselben Prompt senden
+- [`lizard sandbox`](/cli/sandbox): alle Befehle und Flags

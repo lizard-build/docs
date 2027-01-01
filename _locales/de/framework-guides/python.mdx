@@ -1,0 +1,133 @@
+---
+title: "Python-Skript in der Cloud ausführen, auch nach Zeitplan"
+description: "Python-Skript rund um die Uhr in der Cloud ausführen, per Zeitplan wie cron starten oder HTTP ausliefern. Nötige Dateien, pip, uv, Poetry, Pipenv und Startregeln."
+---
+
+# Python-Skripte
+
+Führen Sie ein Python-Skript aus, das rund um die Uhr arbeitet: eine Schleife, einen Bot oder Jobs zu festen Zeiten. Lizard findet `requirements.txt`, installiert die Pakete unter Python 3.13 und hält das Skript am Laufen. Endet das Skript, startet Lizard es erneut.
+
+Für eine Web-App siehe [FastAPI](/framework-guides/fastapi), [Django](/framework-guides/django), [Flask](/framework-guides/flask) oder [Streamlit](/framework-guides/streamlit).
+
+## Bereitstellen [#deploy]
+
+Dieses Skript erledigt alle zehn Minuten einen Job und jede Nacht um 03:00 UTC einen anderen:
+
+```python filename="main.py"
+import signal
+import sys
+
+from apscheduler.schedulers.blocking import BlockingScheduler
+
+scheduler = BlockingScheduler(timezone="UTC")
+
+
+@scheduler.scheduled_job("interval", minutes=10)
+def check():
+    print("Checking")
+
+
+@scheduler.scheduled_job("cron", hour=3)
+def nightly():
+    print("Running the nightly job")
+
+
+# Lizard sends this signal before it starts a new version.
+signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
+print("Scheduler started")
+scheduler.start()
+```
+
+```text filename="requirements.txt"
+apscheduler<4
+```
+
+```text filename="Procfile"
+web: exec python main.py
+```
+
+Sie brauchen [Lizard CLI](/install) und ein Lizard-Konto mit Pro oder in der 7-tägigen Testphase. Führen Sie dies im Ordner mit den drei Dateien aus:
+
+```bash
+lizard up --service jobs --port 0
+```
+
+`--port 0` sagt Lizard, dass das Skript keine Webseite ausliefert. Lizard wartet dann nicht auf einen Port. Der Dienst bekommt trotzdem eine Adresse, aber dort antwortet nichts. `lizard logs --service jobs` zeigt die Ausgabe des Skripts. Soll stattdessen jeder Push auf `main` ein Deployment auslösen, [verbinden Sie GitHub](/deploy/github) und fügen Sie das Repository hinzu:
+
+```bash
+lizard git connect
+lizard add -r your-org/your-app -n jobs --no-deploy
+lizard port 0 --service jobs
+lizard redeploy jobs
+```
+
+## Welcher Weg passt? [#which-way-fits]
+
+| Sie möchten | Nutzen Sie |
+|---|---|
+| Eine Schleife, einen Bot oder viele kleine Jobs ausführen | Einen Worker, wie oben. Lassen Sie es bei einem Replikat, sonst läuft jeder Job doppelt |
+| Ab und zu einen Job ausführen und nur zahlen, solange er läuft | Eine Sandbox mit einem [Zeitplan](/sandboxes/schedules). Zeitpläne hat noch nicht jedes Konto |
+| Ein Skript einmal ausführen, mit eigenen Dateien und Paketen | Eine [Sandbox](/sandboxes/quickstart) |
+| Ein Skript auf Ihrem Computer mit einer Datenbank bei Lizard ausführen | `lizard run --service postgres -- python script.py` |
+
+Bei jedem Deployment stoppt Lizard das alte Skript, bevor es das neue startet. `exec` im `Procfile` gibt das Stoppsignal an Python weiter. Ohne diesen Zusatz dauert das Stoppen bis zu 30 Sekunden. Ein Job, der in einen Neustart fällt, läuft nicht. Wenn das wichtig ist, speichern Sie die Zeit des letzten Laufs in [Managed Postgres](/addons/postgres) und prüfen Sie sie beim Start.
+
+## HTTP aus einem Skript ausliefern [#serve-http-from-a-script]
+
+Ein Skript mit eigenem Server muss auf `0.0.0.0` lauschen und auf dem Port aus `PORT`, das Lizard setzt:
+
+```python filename="server.py"
+import os
+from http.server import BaseHTTPRequestHandler, HTTPServer
+
+
+class Handler(BaseHTTPRequestHandler):
+    def do_GET(self):
+        self.send_response(200)
+        self.end_headers()
+        self.wfile.write(b"Hello from Lizard\n")
+
+
+HTTPServer(("0.0.0.0", int(os.environ["PORT"])), Handler).serve_forever()
+```
+
+Legen Sie es mit einer leeren `requirements.txt` in einen eigenen Ordner und stellen Sie es als neuen Dienst ohne `--port 0` bereit: `lizard up --service web`.
+
+## Paketmanager [#package-managers]
+
+Lizard nimmt den ersten Treffer. Das Projekt braucht eine dieser Dateien, auch wenn das Skript nur die Standardbibliothek verwendet. Eine leere `requirements.txt` genügt.
+
+| Ihr Projekt hat | Was Lizard macht |
+|---|---|
+| `uv.lock` oder `[tool.uv]` | `uv sync --no-dev`. Setzen Sie `package = false` unter `[tool.uv]` |
+| `Pipfile` | `pipenv install --deploy --system`. Committen Sie eine aktuelle `Pipfile.lock` |
+| `poetry.lock` oder `[tool.poetry]` | `poetry install --only=main`. Setzen Sie `package-mode = false` unter `[tool.poetry]` |
+| `requirements.txt` | `pip install -r requirements.txt` |
+| Nur eine `pyproject.toml` oder `setup.py` | Der Build bricht ab. Fügen Sie eine `requirements.txt` hinzu |
+
+Mit uv oder Poetry beginnen Sie den Befehl im `Procfile` mit `uv run --no-sync` oder `poetry run`. Zum Beispiel: `web: uv run --no-sync python main.py`.
+
+## Startbefehl und Python-Version [#start-command-and-python-version]
+
+Lizard nimmt zuerst die Zeile `web:` aus einem `Procfile`, auch bei Workern. Andere Namen wie `worker:` ignoriert es. Verwenden Sie in der Zeile einfache Anführungszeichen, denn doppelte machen sie ungültig.
+
+Ohne eine Zeile `web:` startet Lizard Django, wenn es eine `manage.py` gibt, sonst die erste vorhandene Datei von `app.py`, `main.py`, `server.py`, `wsgi.py`, `asgi.py` und `run.py`. Eine Datei, in der FastAPI vorkommt, startet mit Uvicorn, eine mit Flask startet mit Gunicorn, beide auf Port 8000. Wenn `main.py`, `server.py` oder `run.py` unter `if __name__` einen eigenen Server startet, führt Lizard die Datei direkt aus.
+
+Die Python-Version kommt aus `.python-version`, `.tool-versions` oder `requires-python`, zum Beispiel `3.12`. Liegt eine `package.json` oder eine `go.mod` im selben Ordner, baut Lizard stattdessen diese Sprache.
+
+## Wenn etwas nicht klappt [#if-something-goes-wrong]
+
+| Was Sie sehen | Was Sie tun |
+|---|---|
+| Das Skript startet immer wieder neu | Es endet, wenn seine Arbeit erledigt ist. Packen Sie die Arbeit in eine Schleife oder einen Scheduler, oder verwenden Sie eine Sandbox |
+| `pip install --no-cache-dir -e .` bricht den Build ab | Fügen Sie eine `requirements.txt` hinzu |
+| `ModuleNotFoundError` | Fügen Sie das Paket zu `requirements.txt` hinzu. Mit uv oder Poetry starten Sie mit `uv run --no-sync` oder `poetry run` |
+| Der Dienst wartet auf einen Port und wird nie betriebsbereit | Führen Sie `lizard port 0 --service jobs` und dann `lizard redeploy jobs` aus |
+| `Syntax error: "(" unexpected` | Verwenden Sie im `Procfile` einfache Anführungszeichen |
+
+## Siehe auch [#related]
+
+- [Worker](/deploy/workers): Warteschlangen, Replikate und Neustarts
+- [Variablen](/variables): API-Schlüssel und Datenbankadressen
+- [Logs, Metriken, Ereignisse](/observability)
+- [Telegram-Bot](/guides/telegram-bot): ein vollständiger Python-Worker

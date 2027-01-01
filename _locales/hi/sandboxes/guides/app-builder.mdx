@@ -1,0 +1,164 @@
+---
+title: "लाइव प्रीव्यू वाले सैंडबॉक्स से ऐप बिल्डर बनाएँ"
+description: "Lovable या Bolt जैसा ऐप बिल्डर बनाएँ: हर प्रोजेक्ट का अपना सैंडबॉक्स, iframe में hot reload वाला Vite dev सर्वर, बाहर जाने पर पॉज़ और तैयार स्नैपशॉट।"
+---
+
+# ऐप बिल्डर
+
+Lovable या Bolt जैसा ऐप बिल्डर बनाने के लिए हर यूज़र के हर प्रोजेक्ट को अपना सैंडबॉक्स दें: उसे अपने स्टार्टर ऐप वाले स्नैपशॉट से शुरू करें, उसमें dev सर्वर चलाएँ और उसका प्रीव्यू URL `iframe` में दिखाएँ। मॉडल जो फ़ाइलें लौटाता है, उन्हें आपका सर्वर सैंडबॉक्स में लिखता है, और hot reload बदलाव दिखा देता है। जब यूज़र चला जाए, तो सैंडबॉक्स को पॉज़ करें। उसकी फ़ाइलें बनी रहती हैं और वह उसी एड्रेस पर वापस आता है।
+
+आपको Pro वाला अकाउंट, `@lizard-build/sdk` पैकेज और `LIZARD_API_KEY` में एक [API की](/api-keys) चाहिए। कोड अपने सर्वर पर चलाएँ, ब्राउज़र में नहीं, ताकि API की किसी को न दिखे। Python में भी [यही मेथड](/sandboxes/sdk-reference) हैं।
+
+## 1. स्टार्टर स्नैपशॉट तैयार करें [#1-prepare-a-starter-snapshot]
+
+स्टार्टर को एक बार इंस्टॉल करें और मशीन को सेव कर लें। इसके बाद नए प्रोजेक्ट पैकेज के साथ ही शुरू होते हैं। `claude` टेम्प्लेट में Node.js 22 और npm हैं।
+
+```ts filename="prepare.ts"
+import { Lizard } from '@lizard-build/sdk';
+
+const lizard = new Lizard({ project: 'my-project' });
+const machine = await lizard.create('claude', { size: 'small' });
+const setup = await machine.process.exec(
+  'npm create vite@latest app -- --template react-ts --no-interactive' +
+    ' && cd app && npm install',
+  { workdir: '/workspace' },
+);
+if (setup.exitCode !== 0) throw new Error(setup.stderr);
+
+await machine.fs.write(
+  '/workspace/app/vite.config.ts',
+  `import { defineConfig } from 'vite';
+import react from '@vitejs/plugin-react';
+
+export default defineConfig({
+  plugins: [react()],
+  server: { host: '0.0.0.0', port: 5173, allowedHosts: true },
+});`,
+);
+const snapshot = await machine.snapshot('vite-starter');
+console.log(snapshot.id);
+await machine.kill();
+```
+
+Vite सिर्फ़ उन्हीं होस्टनेम पर जवाब देता है जिन्हें वह जानता है। `allowedHosts: true` से वह प्रीव्यू URL पर भी जवाब देता है, और Lizard तब भी एक्सेस टोकन माँगता है।
+
+## 2. प्रोजेक्ट के लिए सैंडबॉक्स शुरू करें [#2-start-a-sandbox-for-a-project]
+
+```ts filename="projects.ts"
+import { Lizard, type Sandbox } from '@lizard-build/sdk';
+
+const lizard = new Lizard({ project: 'my-project' });
+const STARTER = process.env.STARTER_SNAPSHOT!; // the ID from step 1
+const APP = '/workspace/app';
+const IDLE = 30 * 60 * 1000;
+
+export async function createProject() {
+  const sandbox = await lizard.create('claude', {
+    snapshotId: STARTER,
+    size: 'small',
+    timeoutMs: IDLE,
+    onTimeout: 'pause',
+  });
+  return { sandboxId: sandbox.sandboxId, url: await startPreview(sandbox) };
+}
+
+async function startPreview(sandbox: Sandbox) {
+  await sandbox.process.exec(
+    'nohup npm run dev >/tmp/dev.log 2>&1 </dev/null &',
+    { workdir: APP },
+  );
+  const ready = await sandbox.process.exec(
+    'for i in $(seq 60); do curl -sf localhost:5173 >/dev/null && exit 0;' +
+      ' sleep 0.5; done; cat /tmp/dev.log; exit 1',
+  );
+  if (ready.exitCode !== 0) throw new Error(ready.stdout);
+  return (await sandbox.exposePort(5173)).url;
+}
+```
+
+`sandboxId` को अपने डेटाबेस में प्रोजेक्ट के साथ सेव करें। सैंडबॉक्स 30 मिनट बाद पॉज़ हो जाता है और फ़ाइलें रखता है। इसलिए अगर यूज़र लैपटॉप बंद कर दे, तो आपका खर्च ज़्यादा से ज़्यादा आधे घंटे का होगा। जब तक प्रोजेक्ट ब्राउज़र में खुला है, हर कुछ मिनट में `sandbox.setTimeout(IDLE)` कॉल करें, ताकि 30 मिनट की गिनती फिर से शुरू हो।
+
+## 3. प्रीव्यू को iframe में दिखाएँ [#3-show-the-preview-in-an-iframe]
+
+```tsx
+<iframe src={url} sandbox="allow-scripts allow-same-origin allow-forms" />
+```
+
+पेज, उसकी स्क्रिप्ट और hot reload का WebSocket, सब फ़्रेम में काम करते हैं। यह इन बातों से मुमकिन होता है:
+
+- **एक्सेस।** URL में टोकन होता है। पहली रिक्वेस्ट उसे एक कुकी में बदल देती है, जो सिर्फ़ आपकी साइट के अंदर इसी प्रीव्यू के लिए काम करती है।
+- **`allow-same-origin`।** अगर आप `sandbox` एट्रिब्यूट सेट करते हैं, तो यह वैल्यू रखें। इसके बिना ब्राउज़र प्रीव्यू की स्क्रिप्ट ब्लॉक कर देता है और फ़्रेम खाली रहता है।
+- **ब्राउज़र।** फ़्रेम Chrome और Edge 114, Firefox 141, Safari 26.2 और इनसे नए वर्शन में काम करता है। पुराने Safari में वहाँ 401 दिखता है, इसलिए एक लिंक जोड़ें जो यही URL टैब में खोले।
+- **फ़्रेम के नियम।** Lizard कोई `X-Frame-Options` नहीं जोड़ता। अगर आपकी अपनी साइट `Content-Security-Policy` भेजती है, तो उसमें `frame-src https://*.onlizard.com` की अनुमति दें।
+
+जिसके पास यह URL है, वह इस सैंडबॉक्स का हर खुला पोर्ट खोल सकता है। इसे सिर्फ़ प्रोजेक्ट के ओनर को भेजें।
+
+## 4. मॉडल की लौटाई फ़ाइलें लिखें [#4-write-the-files-the-model-returns]
+
+अपने मॉडल से पूरी फ़ाइलें माँगें, `src/App.tsx` जैसे पाथ के साथ, और `projects.ts` में यह जोड़ें:
+
+```ts
+type Files = Record<string, string>;
+
+export async function applyFiles(sandboxId: string, files: Files) {
+  const sandbox = await lizard.connect(sandboxId);
+  await sandbox.setTimeout(IDLE); // 30 minutes from now
+  for (const [path, text] of Object.entries(files)) {
+    await sandbox.fs.write(`${APP}/${path}`, text);
+  }
+  const check = await sandbox.process.exec(
+    files['package.json'] ? 'npm install && npx tsc -b' : 'npx tsc -b',
+    { workdir: APP, timeoutMs: 300_000 },
+  );
+  return check.exitCode === 0 ? null : check.stdout + check.stderr;
+}
+```
+
+फ़ाइल लिखी जाते ही Vite प्रीव्यू अपडेट कर देता है। फ़ंक्शन `null` लौटाता है, या फिर फ़ेल हुए इंस्टॉल या टाइप चेक का आउटपुट। वह आउटपुट मॉडल को वापस भेजें और उसे ठीक करने को कहें।
+
+## 5. यूज़र के जाने पर पॉज़ करें, लौटने पर फिर से शुरू करें [#5-pause-when-the-user-leaves-resume-when-they-return]
+
+जब यूज़र प्रोजेक्ट बंद करे, तो `sandbox.pause()` कॉल करें। जब वह उसे फिर खोले, तो यह कॉल करें:
+
+```ts
+export async function openProject(sandboxId: string) {
+  const sandbox = await lizard.connect(sandboxId);
+  const { status } = await sandbox.getInfo();
+  if (status === 'running') return (await sandbox.exposePort(5173)).url;
+  if (status === 'pausing') await sandbox.waitForStatus('paused');
+  await sandbox.resume();
+  await sandbox.waitForStatus('running');
+  await sandbox.setTimeout(IDLE);
+  return startPreview(sandbox);
+}
+```
+
+पॉज़ से dev सर्वर बंद हो जाता है, इसलिए `openProject` उसे फिर से शुरू करता है। URL वही रहता है। अगर यूज़र प्रोजेक्ट डिलीट करे, तो `sandbox.kill()` कॉल करें।
+
+## इसका खर्च कितना है? [#what-does-it-cost]
+
+Small सैंडबॉक्स चलते समय $0.0162 प्रति घंटा लेता है। पॉज़ किए प्रोजेक्ट और स्नैपशॉट जितनी डिस्क लेते हैं, उसका खर्च $0.14 प्रति GB-महीना है। [कीमतें](/sandboxes/pricing) देखें।
+
+## Next.js इस्तेमाल करें [#use-nextjs]
+
+स्टेप 1 में ऐप `npx -y create-next-app@latest app --yes` से बनाएँ। उसे `npm run dev -- -H 0.0.0.0 -p 3000` से शुरू करें और पोर्ट 3000 खोलें। Next.js अनजान होस्टनेम से hot reload ब्लॉक कर देता है, इसलिए `next.config.ts` में `allowedDevOrigins: ['*.sandbox.us-east-1.onlizard.com']` जोड़ें। रीजन वही लिखें जो आपके प्रीव्यू URL में है।
+
+## अगर कुछ गड़बड़ हो [#if-something-goes-wrong]
+
+| क्या दिखता है | क्या करें |
+|---|---|
+| फ़्रेम में 401 | `exposePort` से मिला पूरा URL लोड करें, टोकन के साथ। पुराने Safari में उसे टैब में खोलें। |
+| खाली फ़्रेम | `sandbox` एट्रिब्यूट में `allow-same-origin` जोड़ें। |
+| `Blocked request. This host (…) is not allowed.` | Vite के config में `allowedHosts: true` सेट करें। |
+| Next.js का पेज खुलता है, लेकिन बदलता नहीं | `allowedDevOrigins` सेट करें और dev सर्वर फिर से शुरू करें। |
+| फ़्रेम में `No running sandbox` | सैंडबॉक्स पॉज़ है। `openProject` कॉल करें और फ़्रेम फिर से लोड करें। |
+| `port is not open` | dev सर्वर रुक गया है। `/tmp/dev.log` पढ़ें। |
+| 403 `TRIAL_ON_TIMEOUT_PAUSE` | ट्रायल में लाइफ़टाइम पूरा होने पर पॉज़ नहीं हो सकता। `onTimeout` न दें। |
+| 429 `SANDBOX_LIMIT_REACHED` | आपके [प्लान](/platform/limits) के हिसाब से बहुत ज़्यादा प्रोजेक्ट खुले हैं। कुछ को पॉज़ करें। |
+
+## ये भी देखें [#related]
+
+- [प्रीव्यू URL](/sandboxes/preview-urls): टोकन, हेडर और वेबहुक।
+- [पॉज़, स्नैपशॉट, फ़ोर्क](/sandboxes/pause-snapshot-fork): हर एक में क्या बचता है।
+- [Vercel AI SDK](/sandboxes/vercel-ai-sdk): मॉडल को टूल से फ़ाइलें लिखने दें।
+- [फ़ोल्डर से डिप्लॉय](/deploy/upload): तैयार ऐप को ऑनलाइन करें।

@@ -1,218 +1,188 @@
 ---
-title: "REST API の概要"
-description: "Lizard REST API を直接呼び出す: ベース URL、API キーとスコープ付きキー、リクエストとレスポンスの規約、エラーの形式、ステータスコード、ページネーション、ストリーミング、リージョン。"
+title: "Lizard REST API: キー、エラー、上限"
+description: "API キーで Lizard REST API を呼ぶ方法: ベース URL、ヘッダー、最初のリクエスト、エラー形式とコード、再試行、レート制限、ページネーション、ストリーミング。"
 ---
 
-<span id="rest-api-overview" />
+# キーとエラー
 
-# REST API の概要
+Lizard CLI と Lizard SDK でできることは、すべて HTTP でもできます。このページでは、全エンドポイントに共通の内容を説明します。各エンドポイントは次のページにあります。
 
-Lizard CLI、Lizard SDK、ダッシュボードはすべて 1 つの HTTP API を使っています。これらでできることは、すべて `curl` や `fetch` でもできます。このページでは、すべての呼び出しに共通することを説明します。エンドポイントの一覧は [アプリとプラットフォーム](/rest-api/platform) と [Sandboxes](/rest-api/sandboxes) にあります。
+- [Sandboxes](/rest-api/sandboxes): sandbox、ファイル、スナップショット、ボリューム、スケジュール、エージェント
+- [プラットフォーム](/rest-api/platform): プロジェクト、アプリ、データベース、ドメイン、ログ、請求
+- [ブラウザ](/browsers#rest-api): クラウド上の Chrome。まだ一部のアカウントでは使えません: [ウェイトリストに登録](https://lizard.build/browsers)
 
-<span id="base-url" />
+## 最初のリクエストを送る [#make-a-first-request]
 
-## ベース URL
+**設定 → API キー**でキーを作成し、使えることを確認します。
 
+```bash
+export LIZARD_API_KEY="liz_..."
+curl https://lizard.build/api/auth/me \
+  -H "Authorization: Bearer $LIZARD_API_KEY"
 ```
+
+自分のアカウントの `id`、`username`、`email`、`plan` などが返ります。[スコープ付きのキー](#what-a-scoped-key-can-reach)の場合は、スコープだけが返ります。次に sandbox を起動します。sandbox は必ず 1 つのプロジェクトに属するので、次の 1 つ目の呼び出しでプロジェクトの `id` を取得します。
+
+```bash
+curl https://lizard.build/api/projects \
+  -H "Authorization: Bearer $LIZARD_API_KEY"
+
+curl -X POST https://lizard.build/api/sandboxes \
+  -H "Authorization: Bearer $LIZARD_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{"projectId": "proj_123", "timeoutMs": 300000}'
+```
+
+## ベース URL [#base-url]
+
+```text
 https://lizard.build
 ```
 
-すべてのパスは `/api` で始まります。1 つのホストがすべてのリージョンを担当します: `us-east-1` のサービスも `eu-west-lim-a` のサービスも、どちらも `https://lizard.build` から管理します。リソースが動くリージョンはそのリソースのフィールドであり、URL の一部ではありません。別のベース URL を使わせたい場合、CLI と SDK は `LIZARD_API_URL` を読み取ります。
+すべてのパスは `/api` で始まります。この 1 つのアドレスで全リージョンに対応します。リージョンを選ぶには、何かを作成するときに `region` を送ります。省略すると、[アプリとデータベース](/rest-api/platform#list-regions)は `us-east-1` に入ります。[sandbox](/rest-api/sandboxes#list-sandbox-regions) は、スナップショットまたはボリュームのリージョンに入り、どちらもなければ、利用できる最初のリージョンに入ります。
 
-<span id="authentication" />
+## キーを送る [#send-the-key]
 
-## 認証
+| ヘッダー | 値 |
+|---|---|
+| `Authorization` | `Bearer liz_...` |
+| `X-API-Key` | `liz_...` |
 
-<span id="create-an-api-key" />
+どちらか 1 つを使います。1 つのリクエストに異なる 2 つの認証情報があると、`CONFLICTING_CREDENTIALS` の 400 が返ります。
 
-### API キーを作成する
+キーは `liz_` と 32 文字で構成されます。削除したキーは、60 秒以内にすべてのリージョンで使えなくなります。
 
-- ダッシュボード: **Settings → API keys**。
-- CLI: `lizard keys create <name>`。スコープ付きキーにするには `--project <id>` または `--workspace <id>`（どちらも複数回指定可）を付けます。
-- API: [`POST /api/account/api-keys`](/rest-api/platform#create-an-api-key)。セッションか、スコープのないキーが必要です。
+## スコープ付きのキーでアクセスできる範囲 [#what-a-scoped-key-can-reach]
 
-キーは `liz_` に 32 文字が続く形です。キー全体が返されるのは作成時の 1 回だけです。Lizard はハッシュだけを保存し、キーの一覧には `liz_3f9a1c2b…` のようなプレビューが表示されます。
+スコープ制限のないキーは、自分のアカウントとして動作します。スコープ付きのキーは、[作成時](/rest-api/platform#create-an-api-key)に指定したワークスペースとプロジェクトだけで使えます。できないことの一覧は [API キー](/api-keys#scopes)にあります。
 
-<span id="send-the-key" />
+| スコープ付きのキーで要求するもの | レスポンス |
+|---|---|
+| スコープ外のもの | 404、場合によっては 403 |
+| API キー、メンバー、アカウントの請求、新しいワークスペース | 403 `ACCOUNT_SCOPE_REQUIRED` |
+| 対象外のワークスペースでの新しいプロジェクト | 403 `PROJECT_OUT_OF_SCOPE` |
+| `GET /api/auth/me` | `{"scoped": true, "scopes": [...]}` だけ |
 
-### キーを送る
+スコープ付きのキーへのレスポンスには、人の情報が含まれません。メンバーの一覧は空になるか拒否され、デプロイを開始した人の名前は入りません。
 
-キーは次のどちらかのヘッダーで送ります:
+## リクエストとレスポンス [#requests-and-answers]
 
-```bash
-curl https://lizard.build/api/auth/me -H "X-API-Key: $LIZARD_API_KEY"
-curl https://lizard.build/api/auth/me -H "Authorization: Bearer $LIZARD_API_KEY"
-```
+- JSON は `Content-Type: application/json` を付けて送ります。アップロードするアーカイブやオブジェクトは、生のバイト列です。
+- リクエスト本文は 150 MB までです。sandbox に[ファイルを書き込む](/rest-api/sandboxes#write-a-file)場合は 200 MB までです。
+- レスポンスは JSON です。ただし、ストリーム、ダウンロードしたファイル、空の 204 レスポンスを除きます。
+- ID の文字列に意味はありません。解析しないでください。
+- 時刻は、Unix ミリ秒または ISO 8601 の文字列です。メトリクスの系列は Unix 秒です。
+- `config:apply` と `variables:refs` の 2 つのパスにはコロンが入ります。そのまま送ってください。
 
-1 つのリクエストで送る認証情報は 1 つにしてください。異なる認証情報を 2 つ含むリクエスト（キー 2 つ、またはキーとセッション cookie やセッショントークン）は、`400` と `{"error": "CONFLICTING_CREDENTIALS", ...}` で拒否されます。
+## エラーを読む [#read-an-error]
 
-削除したキーは、削除を処理したリージョンではすぐに使えなくなります。他のリージョンにもすぐに通知され、その通知が失われた場合でも、キャッシュされたキーは 60 秒以内に期限切れになります。
+エラーには、HTTP ステータスと、次のいずれかの形の JSON 本文があります。
 
-<span id="scoped-keys" />
+| 本文 | コードの場所 |
+|---|---|
+| `{"error": "App not found"}` | コードはない。ステータスを使う |
+| `{"error": "Sandbox limit ...", "code": "SANDBOX_LIMIT_REACHED"}` | `code` |
+| `{"error": "ACCOUNT_SCOPE_REQUIRED", "message": "..."}` | `error`（大文字） |
+| `{"statusCode": 404, "error": "Not Found", "message": "..."}` | コードはない。パスが存在しないか、本文を読み取れなかった |
 
-### スコープ付きキー
+つまり、まず `code` を読み、次に大文字で書かれた `error` を読みます。ユーザーには、`message` があればそれを、なければ `error` を表示します。フィールドに誤りがあると、`details` に各 `path` と `message` が並ぶか、`error` に文、または `fieldErrors` を含む JSON 文字列が入ります。
 
-スコープのないキーは、アカウント全体として動作します。スコープ付きキーは、アクセスできるワークスペースとプロジェクトを列挙します:
+## エラーコード [#error-codes]
 
-```json
-{ "name": "ci", "scopes": [{ "type": "project", "id": "Vq3kT9xP2mLw8RbN4cYzA" }] }
-```
+| ステータス | コード | 対処 |
+|---|---|---|
+| 400 | `INVALID_JSON` | 本文の JSON を直す |
+| 400 | `CONFLICTING_CREDENTIALS` | キーを 1 つだけ送る |
+| 401 | なし | キーがない、間違っている、または削除されている |
+| 402 | `PAYMENT_REQUIRED` | [支払いが必要な場合](#payment-required)を参照 |
+| 402 | `TRIAL_APP_LIMIT`、`TRIAL_ADDON_LIMIT` | トライアルで使えるアプリやデータベースの数またはサイズを使い切った。数値は `limits` にある |
+| 403 | `ACCOUNT_SCOPE_REQUIRED` | スコープ制限のないキーを使う |
+| 403 | `PROJECT_OUT_OF_SCOPE` | このプロジェクトを含むキーを使う |
+| 403 | `SESSION_REQUIRED` | OAuth アプリのトークンではできない。API キーを使う |
+| 403 | なし | メンバーまたはオーナーではないか、アカウントが停止されている |
+| 404 | 場合による | 存在しないか、このキーからは見えない |
+| 409 | 場合による | 名前が使われている、対象が一時停止中または処理中、またはプロジェクトがゴミ箱にある |
+| 410 | なし | エンドポイントは廃止された。新しいエンドポイントは本文にある |
+| 413 | `FILE_TOO_LARGE` | 小さいファイルを送るか、分割して送る `lizard sandbox files put` を使う |
+| 429 | `SANDBOX_LIMIT_REACHED` | 起動すると vCPU または sandbox の上限を超える。sandbox を一時停止または削除する |
+| 429 | `SANDBOX_RATE_LIMITED` | sandbox の起動が多すぎる。待ってから再試行する |
+| 429 | `EXEC_LIMIT_REACHED` | 同時に実行しているコマンドが多すぎる。1 つ終わるまで待つ |
+| 429 | `WORKSPACE_SANDBOX_LIMIT`、`WORKSPACE_USAGE_LIMIT` | オーナーが設定した上限にワークスペースが達した |
+| 500 | 場合による | Lizard で何かが失敗した。メッセージは `error` にある |
+| 502 | 場合による | 後の手順が失敗した。`config:apply` の変更は保存されている。レスポンスの `revision` を付けてもう一度送る |
+| 503 | `region_unavailable` | 別のリージョンを選ぶか、`region` を省略する |
+| 503 | `UPLOADS_BUSY` | `Retry-After` の秒数がたってから、ファイルをもう一度送る |
 
-キーをワークスペースに限定するには、そのワークスペースのメンバーである必要があります。プロジェクトに限定するには、そのプロジェクトのメンバーである必要があります。プロジェクトを作成したアカウントはメンバーです。
+1 つのエンドポイントだけで使うコードは、そのエンドポイントの説明にあります。
 
-スコープ付きキーは、そのスコープの中でだけ使えます。ワークスペースのスコープは、そのワークスペースのすべてのプロジェクトを含みます。スコープ外のリソースは存在しないかのように応答し、通常は `404`、場合によっては `403` になります。スコープ付きキーでは、さらに次のこともできません:
+### 支払いが必要な場合 [#payment-required]
 
-- API キーの一覧表示、作成、削除（`403`、`ACCOUNT_SCOPE_REQUIRED`）。スコープ付きキーはここでキーを作成できません(sandbox 作成時の `withSessionKey` は、sandbox のプロジェクトに限定されたキーをその sandbox に書き込みます。このキーは sandbox とともに削除されます)。
-- ワークスペースの作成、名前の変更、削除（`403`、`ACCOUNT_SCOPE_REQUIRED`）。
-- ワークスペースの再販価格の参照や変更、上限の変更（`403`、`ACCOUNT_SCOPE_REQUIRED`）。
-- ワークスペースやプロジェクトのメンバーの一覧表示、招待、削除（`403`）。
-- アカウントの請求情報の参照: 残高、取引、支払い方法、サブスクリプション、`/api/billing/account`（`403`、`ACCOUNT_SCOPE_REQUIRED`）。
-- スコープに含まれるワークスペースの外でのプロジェクト作成。プロジェクトのスコープしかないキーは、プロジェクトをまったく作成できません（`403`、`PROJECT_OUT_OF_SCOPE`）。
-
-スコープ付きキーから人の情報は見えません。`GET /api/auth/me` は `{"scoped": true, "scopes": [...]}` だけを返し、メンバーの一覧は空で返され、人を示すフィールド（デプロイを実行した人など）は省かれます。ワークスペースの所有者が再販価格を設定している場合、スコープ付きキーには、その倍率を掛けた価格とコストが表示されます。
-
-<span id="oauth-app-tokens" />
-
-### OAuth アプリのトークン
-
-OAuth アプリが Lizard のサインインを通じて取得したトークンでは、API キーの管理、請求情報の参照や変更、メンバーの招待はできません。これらの呼び出しは `403` と `{"error": "SESSION_REQUIRED", ...}` を返します。
-
-<span id="requests-and-responses" />
-
-## リクエストとレスポンス
-
-- リクエストボディは `Content-Type: application/json` の JSON で送ります。有効な JSON でないボディは、`400` と `"code": "INVALID_JSON"` で拒否されます。
-- tarball のアップロードは、`Content-Type: application/octet-stream` の生のバイト列です。
-- リクエストボディは最大 150 MB です。それより大きいと `413` になります。
-- レスポンスは JSON です。ただし、ストリーミングのエンドポイント（[ストリーミング](#streaming) を参照）と `204 No Content` の応答は除きます。
-- ID は不透明な文字列で、たとえば `Vq3kT9xP2mLw8RbN4cYzA` です。解析しないでください。
-- 時刻は、フィールドに別の記載がない限り Unix ミリ秒（`1766700000000`）です。メトリクスの時系列は Unix 秒を使います。
-- 2 つのパスには文字どおりのコロンが含まれます: `POST /api/projects/:id/config:apply` と `GET /api/projects/:id/variables:refs`。そのまま送ってください。
-
-<span id="errors" />
-
-### エラー
-
-ほとんどのエラーはフィールドが 1 つです:
-
-```json
-{ "error": "App not found" }
-```
-
-機械可読なコードを `error` に、テキストを `message` に持つものもあります:
-
-```json
-{
-  "error": "ACCOUNT_SCOPE_REQUIRED",
-  "message": "API keys: a scoped API key cannot create keys. Use a key with no scopes, or the dashboard."
-}
-```
-
-テキストを `error` に、コードを `code` に入れるものもあります:
-
-```json
-{ "error": "No project to use: this workspace has none. Create one with `lizard init`.", "code": "NO_DEFAULT_PROJECT" }
-```
-
-エラーを表示するときは、`error` が大文字のコードなら `message` を、そうでなければ `error` を使います。エラーで処理を分岐するときは、`code` を、または `error` が大文字のコードならそれを読みます。CLI も同じようにしています。
-
-検証に失敗したリクエストは `400` になります。`error` は 1 つのメッセージ（`"replicas must be an integer between 1 and 10"`）か、バリデーターの結果を JSON 文字列にしたもの（`"{\"formErrors\":[],\"fieldErrors\":{\"name\":[\"Required\"]}}"`）です。
-
-ルートの外で発生したエラー（不明なパス、大きすぎるボディや JSON でないボディ）は、サーバーフレームワークの形式になります:
-
-```json
-{ "statusCode": 404, "error": "Not Found", "message": "Route GET:/api/nope not found" }
-```
-
-<span id="payment-required" />
-
-### 支払いが必要な場合
-
-支払いができないワークスペースで何かを作成または開始すると、`402` が返ります:
+ワークスペースが、起動するものの料金を支払えない場合、402 が返ります。
 
 ```json
 {
   "error": "INSUFFICIENT_CREDITS",
   "code": "PAYMENT_REQUIRED",
-  "status": "subscription_required",
-  "balanceCents": 0,
-  "availableCents": 0,
-  "topupUrl": "https://lizard.build/…",
-  "subscribeUrl": "https://lizard.build/…",
-  "billingUrl": "https://lizard.build/…",
-  "message": "Start Pro ($19/month) to deploy."
+  "status": "trial_credits_used",
+  "message": "Your trial usage has run out. Start Pro now in Billing to keep deploying.",
+  "subscribeUrl": "https://lizard.build/...",
+  "billingUrl": "https://lizard.build/..."
 }
 ```
 
-`code: "PAYMENT_REQUIRED"` で判定し、`status` に合ったリンクを開いてください。スコープ付きキーでは、`balanceCents` と `availableCents` は `null` になります。サービス数やデータベース数の上限に達したトライアルアカウントには、`code` が `TRIAL_APP_LIMIT` または `TRIAL_ADDON_LIMIT` の `402` が、`limits` オブジェクト付きで返ります。
-
-<span id="status-codes" />
-
-### ステータスコード
-
-| コード | 意味 |
+| `status` | 対処 |
 |---|---|
-| `200` | 完了。ボディが結果です。 |
-| `201` | 作成されました。 |
-| `204` | 完了、ボディなし。 |
-| `400` | リクエストが無効です（不正なフィールド、不明なリージョン、再デプロイするものがない）。 |
-| `401` | 有効な認証情報がない（`"Unauthorized"`）、またはアカウントが削除されています。 |
-| `402` | ワークスペースがこの支払いをできません: [支払いが必要な場合](#payment-required) を参照。 |
-| `403` | 許可されていません: メンバーでない、所有者でない、キーのスコープ外、アカウントが停止されている（`"Account suspended"`）。 |
-| `404` | 見つからない、またはこの認証情報からは見えません。 |
-| `409` | 競合: 名前が使われている、設定のリビジョンが進んでいる、アプリが一時停止中、またはプロジェクトがゴミ箱にある（`"Project is being deleted"`）。 |
-| `410` | エンドポイントは削除されました。ボディに代わりのエンドポイントが示されます。 |
-| `413` | ボディが 150 MB を超えています。 |
-| `429` | ワークスペースの上限に達しました（`"code": "WORKSPACE_USAGE_LIMIT"`）。 |
-| `500` | サーバーエラー。`error` にメッセージが入ります。 |
-| `502` | 保存後の手順が失敗しました。`config:apply` の場合、変更は保存されています。呼び出しを再試行してください。 |
-| `503` | 依存先が現在利用できません（たとえば `"Logs not available"`）。 |
+| `trial_available` | `subscribeUrl` で 7 日間のトライアルを開始する |
+| `subscription_required` | `subscribeUrl` で Pro を開始する |
+| `trial_credits_used` | トライアルの利用分を使い切った。`billingUrl` ですぐに Pro を開始する |
+| `past_due` | 支払いに失敗した。`billingUrl` で未払いの請求書を支払う |
+| `spend_cap_reached` | 今月の請求が支出上限に達した。`billingUrl` で上限を引き上げる |
+| `paused` | 支払いに失敗したか、トライアルの利用分がなくなったため、すべてが一時停止されている。`billingUrl` で支払うか、Pro を開始する |
 
-<span id="rate-limits" />
+## レート制限 [#rate-limits]
 
-### レート制限
+Lizard は、同時に使う vCPU と、同時に実行するコマンドの数を制限します。トライアルでは、1 分、1 時間、1 日あたりの sandbox の起動回数にも上限があります。[上限](/platform/limits)を参照してください。ドメイン検索は、1 つの IP アドレスにつき 1 分あたり 30 リクエストまでです。
 
-リクエストは、起動して使うものによって制限されます。sandbox の起動回数(分・時間・日ごと)はプランによって決まります([制限](/platform/limits)を参照)。workspace オーナーが設定した CPU、メモリ、ディスクの上限に達すると `WORKSPACE_USAGE_LIMIT` 付きの `429` が返り、レプリカ、サービス、データベースの数はプランで制限されます。短い間隔でポーリングしないでください。ビルドログとランタイムログはストリームで取得できます。
+sandbox の起動が多すぎる場合の 429 には、`Retry-After` ヘッダーと、同じ数値の `retryAfterS` が付くことがあります。短い間隔で状態を問い合わせ続けないでください。ビルド、ログ、コマンドは[ストリーミング](#streaming)で受け取ります。
 
-<span id="pagination" />
+## 二重に実行せずに再試行する [#retry-without-doing-it-twice]
 
-### ページネーション
+- `GET`、`PUT`、`DELETE` は、もう一度送っても安全です。
+- 再試行しても[コマンドの実行](/rest-api/sandboxes#run-a-command)を 1 回だけにするには、`Idempotency-Key` ヘッダーを送ります。`POST /api/browsers` と `POST /api/browser-ips` も、このヘッダーを受け付けます。
+- sandbox を作成する `POST` は、送るたびに新しい sandbox を起動します。タイムアウトの後は、[sandbox の一覧](/rest-api/sandboxes#list-sandboxes)を確認してからやり直してください。
+- 名前付きの sandbox 用ボリュームを 1 回だけ作成するには、`"getOrCreate": true` を送ります。
+- プロジェクトに同じ名前のアプリがあると、アプリの作成やアップロードは、そのアプリの更新になります。アプリに `skipInitialDeploy: true` を送らない限り、再デプロイも行います。
 
-ほとんどの一覧は、すべてを 1 つの配列で返します。例外は次のとおりです:
+## ページネーション [#pagination]
 
-- `GET /api/billing/transactions`: `?limit=`（1〜100、デフォルト 20）と `?cursor=`。前のページの `nextCursor` を渡します。`null` はそれ以上ページがないことを示します。
-- `GET /api/apps/:id/logs/history`: `?limit=`（最大 2000）と `?before=<entry id>`。さらに前を読むには `oldest` を渡します。
-- `GET /api/builds/:id/log-chunk`: `?before=<offset>` と `?size=`。さらに前を読むには `start` を渡します。
+ほとんどの一覧は、1 つの配列で全件が返ります。次の一覧はページに分かれます。
 
-<span id="streaming" />
+| エンドポイント | ページのサイズ | 次のページ |
+|---|---|---|
+| `GET /api/browsers`、`GET /api/browser-profiles` | `limit`、1〜100、デフォルト 50 | `cursor` = 直前の `nextCursor` |
+| `GET /api/domains/search` | おすすめの後に 30 件 | `offset=0`、その後は `offset` = 直前の `nextOffset` |
+| `GET /api/billing/transactions` | `limit`、1〜100、デフォルト 20 | `cursor` = 直前の `nextCursor`。`null` は終わりを表す |
+| `GET /api/apps/:id/logs/history` | `limit`、2000 まで、デフォルト 200 | `before` = 直前の `oldest` |
+| `GET /api/builds/:id/log-chunk` | `size`、1000〜200000 文字、デフォルト 20000 | `before` = 直前の `start` |
+| `GET /api/sandboxes/:id/events` | `limit`、1000 まで、デフォルト 200 | `after` = 直前の `next` |
 
-### ストリーミング
+## ストリーミング [#streaming]
 
-ビルドログとランタイムログは Server-Sent Events（`Content-Type: text/event-stream`）です。レスポンスボディを 1 行ずつ読みます: `data:` 行にペイロード、`event:` にイベント名、`id:` にイベント ID が入り、`:` で始まる行はキープアライブなので読み飛ばします。
+ログや長いコマンドの出力は、Server-Sent Events（`text/event-stream`）で受け取れます。`curl -N` を使うと、届いた行から順に表示されます。
 
 ```bash
-curl -N https://lizard.build/api/builds/$BUILD_ID/logs -H "X-API-Key: $LIZARD_API_KEY"
+curl -N https://lizard.build/api/projects/proj_123/logs/stream \
+  -H "Authorization: Bearer $LIZARD_API_KEY"
 ```
 
-`curl -N` はバッファリングを無効にし、行が届いたらすぐに表示されるようにします。各ストリーミングエンドポイントのイベントは、それぞれの説明を参照してください: [ビルドログ](/rest-api/platform#stream-build-logs) と [ランタイムログ](/rest-api/platform#runtime-logs)。
+| 行の先頭 | 意味 |
+|---|---|
+| `data:` | データ本体（JSON） |
+| `event:` | イベントの名前 |
+| `id:` | エントリの ID |
+| `:` | 接続が生きていることを示す行。読み飛ばす |
 
-<span id="regions" />
+## 関連ページ [#related]
 
-## リージョン
-
-[`GET /api/regions`](/rest-api/platform#list-regions) は、デプロイできるリージョンを一覧表示します。たとえば `us-east-1`（US East）と `eu-west-lim-a`（EU West）です。サービスやアドオンを作成するときに、リージョン ID を `region` として渡します。指定しない場合、新しいサービスとアドオンは `us-east-1` に作成されます。
-
-<span id="trash" />
-
-## ゴミ箱
-
-プロジェクト、アップロードしたサービス、アドオンを削除すると、3 日間ゴミ箱に移されます。その間は復元できます。3 日が過ぎると完全に削除されます。GitHub からデプロイしたサービスはすぐに削除されます。
-
-<span id="see-also" />
-
-## 関連項目
-
-- [アプリとプラットフォームのエンドポイント](/rest-api/platform)
-- [Sandbox のエンドポイント](/rest-api/sandboxes)
-- [CLI リファレンス](/cli)
-- [`lizard keys`](/cli/keys)
+- [SDK のメソッド](/sandboxes/sdk-reference): TypeScript と Python での同じ呼び出し。
+- [API キー](/api-keys): キーの作成、制限、削除。

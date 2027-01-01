@@ -1,0 +1,126 @@
+---
+title: "Despliega una app de Rust con un Dockerfile"
+description: "Aloja un servidor web en Rust con axum, Actix o Rocket: un Dockerfile corto, el puerto, Managed Postgres con migraciones de sqlx, variables y errores comunes."
+---
+
+# Rust
+
+Aloja un servidor web en Rust con axum, Actix Web o Rocket, por ejemplo. Agrega a tu proyecto el Dockerfile de abajo, y Lizard compila un binario de release y lo ejecuta en Debian.
+
+## Despliega [#deploy]
+
+Necesitas [Lizard CLI](/install) y una cuenta de Lizard con Pro o con la prueba de 7 días. Pon este archivo junto a `Cargo.toml` y reemplaza `hello` por el nombre de tu paquete:
+
+```dockerfile filename="Dockerfile"
+FROM rust:1-slim-bookworm AS build
+WORKDIR /app
+COPY . .
+RUN cargo build --release --locked
+
+FROM debian:bookworm-slim
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends ca-certificates \
+ && rm -rf /var/lib/apt/lists/*
+COPY --from=build /app/target/release/hello /usr/local/bin/hello
+EXPOSE 8080
+CMD ["hello"]
+```
+
+Luego despliega. Lizard toma el puerto de `EXPOSE`:
+
+```bash
+lizard up --service web
+```
+
+Lizard sube la carpeta, la compila e imprime la dirección de la app. Si prefieres desplegar en cada push a `main`, [conecta GitHub](/deploy/github) y agrega el repositorio:
+
+```bash
+lizard git connect
+lizard add -r your-org/your-app -n web
+```
+
+## Qué necesita el proyecto [#what-the-project-needs]
+
+La app debe escuchar en `0.0.0.0` y en el puerto de `PORT`, que define Lizard. Esta es una app completa:
+
+```rust filename="src/main.rs"
+use axum::{Router, routing::get};
+
+#[tokio::main]
+async fn main() {
+    let port = std::env::var("PORT").unwrap_or_else(|_| "8080".to_string());
+    let app = Router::new().route("/", get(|| async { "Hello from Lizard\n" }));
+
+    let listener = tokio::net::TcpListener::bind(format!("0.0.0.0:{port}"))
+        .await
+        .unwrap();
+    println!("Listening on {port}");
+    axum::serve(listener, app).await.unwrap();
+}
+```
+
+```toml filename="Cargo.toml"
+[package]
+name = "hello"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+axum = "0.8"
+tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
+```
+
+- **Archivo de bloqueo:** haz commit de `Cargo.lock`. `--locked` detiene la compilación si falta o no está actualizado.
+- **Carpeta de compilación:** agrega `target` a `.gitignore` y a `.dockerignore`; si no, la subida será muy grande.
+- **Versión de Rust:** la estable más reciente. Para fijarla, escribe por ejemplo `rust:1.101-slim-bookworm` en la primera línea.
+- **Archivos:** la imagen solo contiene el programa. Incluye las plantillas y los assets en él con `include_str!`, o agrega una línea `COPY` a la segunda etapa.
+- **Workspace:** pon el Dockerfile en la raíz y agrega `-p hello` a `cargo build`.
+- **Rocket:** no lee `PORT`. Define `ROCKET_ADDRESS=0.0.0.0` y `ROCKET_PORT=8080` como [variables](/variables).
+
+## Agrega una base de datos [#add-a-database]
+
+Agrega Managed Postgres al proyecto. Cuando `lizard ps` lo muestre como `running`, dale su dirección al servicio:
+
+```bash
+lizard add postgres
+lizard secrets set DATABASE_URL='${{postgres.DATABASE_PRIVATE_URL}}' --service web
+```
+
+Conserva las comillas simples: la [referencia](/variables#references) la completa Lizard, no tu shell. Si `lizard add` imprimió un nombre distinto de `postgres`, usa ese nombre. Con sqlx, conéctate y ejecuta los archivos de `migrations/` cuando se inicie la app:
+
+```bash
+cargo add sqlx --features runtime-tokio,postgres
+```
+
+```rust
+let url = std::env::var("DATABASE_URL").expect("DATABASE_URL is not set");
+let pool = sqlx::PgPool::connect(&url).await.unwrap();
+sqlx::migrate!().run(&pool).await.unwrap();
+```
+
+`migrate!` incluye los archivos en el programa al compilar. Con varias réplicas, sqlx toma un bloqueo, así que solo una de ellas migra.
+
+## Define variables [#set-variables]
+
+```bash
+lizard secrets set RUST_LOG=info API_KEY=... --service web
+```
+
+Lee las [variables](/variables) con `std::env::var`. Un cambio reinicia el servicio sin una compilación nueva. La compilación no las recibe, así que `env!("API_KEY")` no funciona.
+
+## Si algo sale mal [#if-something-goes-wrong]
+
+| Qué ves | Qué hacer |
+|---|---|
+| `"/app/target/release/hello": not found` | Escribe en el Dockerfile el nombre de tu paquete o de tu `[[bin]]` |
+| La compilación se detiene en `openssl-sys` | Agrega `RUN apt-get update && apt-get install -y pkg-config libssl-dev` antes de `cargo build`, y `libssl3` a los paquetes de la segunda etapa |
+| `sqlx::query!` pide `DATABASE_URL` durante la compilación | Ejecuta `cargo sqlx prepare` en tu máquina y haz commit de la carpeta `.sqlx` |
+| `/app/hello: no such file or directory` | Lizard no encontró ningún Dockerfile. Ponlo junto a `Cargo.toml` |
+| La app nunca llega a estar operativa | Escucha en `0.0.0.0` y `PORT`. Consulta [Nunca llega a estar operativa](/deploy/troubleshooting#never-healthy) |
+
+## Consulta también [#related]
+
+- [Desplegar desde un Dockerfile](/deploy/dockerfile): puertos, caché de compilación y monorepos
+- [Workers](/deploy/workers): un proceso de Rust sin puerto
+- [Managed Postgres](/addons/postgres)
+- [Versiones probadas](/framework-guides/validation)

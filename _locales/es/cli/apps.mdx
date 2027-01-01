@@ -1,0 +1,403 @@
+---
+title: "Lizard CLI: desplegar, escalar y gestionar apps"
+description: "Comandos para agregar apps y bases de datos, desplegar carpetas, volver a desplegar, reiniciar, configurar, escalar, pausar, dormir, conectar GitHub y ver regiones."
+---
+
+# Apps
+
+Estos comandos crean y cambian servicios: apps, workers y bases de datos gestionadas. Actúan sobre el proyecto y el servicio [vinculados a esta carpeta](/cli#how-the-cli-finds-the-project), o sobre los que indiques.
+
+| Quieres | Ejecuta |
+|---|---|
+| Desplegar esta carpeta | `lizard up` |
+| Desplegar un repositorio de GitHub | `lizard add -r your-org/your-app` |
+| Agregar una base de datos | `lizard add postgres` |
+| Volver a compilar con el último commit | `lizard redeploy api` |
+| Cambiar un ajuste | `lizard service set api --set branch=main` |
+
+## `lizard add`
+
+Agrega al proyecto una base de datos, un servicio desde un repositorio de GitHub o un servicio vacío.
+
+```bash
+lizard add [types...] [options]
+```
+
+| Argumento u opción | Qué hace |
+|---|---|
+| `[types...]` | `postgres`, `redis`, `s3`; uno o varios |
+| `-a, --addon <type...>` | Los mismos tipos, como opción |
+| `-r, --repo <repo>` | Crea un servicio desde un repositorio de GitHub: `your-org/your-app` o su URL |
+| `-s, --service <name>` | Crea un servicio vacío con este nombre |
+| `-n, --name <name>` | Nombre en el panel y en las referencias `${{name.KEY}}`: hasta 40 caracteres de `a`–`z`, `0`–`9` y `-`, sin `-` al principio ni al final |
+| `-v, --variables <KEY=value>` | Variable para el servicio nuevo; repite la opción para agregar más. Las bases de datos la ignoran |
+| `--region <code>` | [Región](#lizard-regions). Predeterminado: `us-east-1` |
+| `--no-deploy` | Con `-r`: crea el servicio y todavía no lo compila |
+| `-w, --workspace <ws>` | No tiene efecto aquí. Elige el espacio de trabajo con [`lizard link`](/cli/projects#lizard-link) |
+| `--list` | Muestra los tipos de bases de datos |
+| `--instance-name <name>` | Nombre antiguo de `--name` |
+
+`add` no tiene `--project`: usa el proyecto vinculado o tu proyecto predeterminado. En una terminal, `lizard add` sin argumentos pregunta qué agregar.
+
+```bash
+lizard add postgres redis
+lizard add -r your-org/your-app -n api -v LOG_LEVEL=info
+```
+
+En una carpeta vinculada, el servicio nuevo pasa a ser el vinculado; una base de datos, no. Con un repositorio público que tiene un `Dockerfile`, el servicio toma el puerto de su línea `EXPOSE`. Con uno privado, primero [conecta GitHub](#lizard-git).
+
+## `lizard up`
+
+Sube una carpeta, la compila y la despliega.
+
+```bash
+lizard up [path] [options]
+```
+
+| Argumento u opción | Qué hace |
+|---|---|
+| `[path]` | Carpeta que se sube. Predeterminado: esta |
+| `-s, --service <name>` | Servicio en el que se despliega. Se crea si el proyecto no tiene ninguno con este nombre |
+| `-p, --project <id>` | Proyecto. En una carpeta sin vínculo, además la vincula, y crea el proyecto si no existe |
+| `-d, --detach` | Termina después de la subida |
+| `-c, --ci` | Imprime solo el log de compilación y termina cuando acaba la compilación |
+| `--build-command <cmd>` | Comando que compila la app |
+| `--start-command <cmd>` | Comando que la arranca |
+| `--pre-deploy-command <cmd>` | Comando que se ejecuta antes del comando de inicio cada vez que arranca una instancia. Necesita un comando de inicio |
+| `--port <number>` | Puerto en el que escucha la app; `0` para un worker. Predeterminado en un servicio nuevo: `EXPOSE` del `Dockerfile` y, si no hay, `3000` |
+| `--region <code>` | Región de un servicio nuevo. Predeterminado: `us-east-1` |
+| `--no-gitignore` | Sube también los archivos que figuran en `.gitignore` |
+
+```bash
+lizard up
+lizard up ./web --service web --port 8080
+```
+
+Sin `-s`, `up` despliega en el servicio vinculado, o en uno con el nombre de `package.json` o de la carpeta. Si pasas `-p` en una carpeta vinculada a otro proyecto, pasa también `-s`. Después de `up`, un servicio que se compilaba desde GitHub se compila desde lo que subiste.
+
+Una compilación o un despliegue que fallan terminan con `1`, también con `--ci`. Si el despliegue sigue en marcha cuando `up` termina, compruébalo con `lizard up status <app-id>`.
+
+En un repositorio de git, `up` sube todos los archivos que git rastrea y los archivos nuevos que no figuran en `.gitignore`. Fuera de git, o con `--no-gitignore`, sube todo excepto las carpetas de compilación como `node_modules` y `dist`, los logs y los archivos que parecen secretos, como `.env` y las claves privadas. Un archivo `.lizardignore`, escrito como `.gitignore`, excluye más. Consulta [Desde una carpeta](/deploy/upload).
+
+### `lizard up status`
+
+Muestra el estado, la URL y la última compilación de una app.
+
+```bash
+lizard up status <app-id>
+```
+
+## `lizard redeploy`
+
+Vuelve a compilar una app desde el último commit o la última subida, con su configuración y sus variables actuales.
+
+```bash
+lizard redeploy [name-or-id] [options]
+```
+
+| Argumento u opción | Qué hace |
+|---|---|
+| `[name-or-id]`, `-s, --service <name>` | App que se compila |
+| `-p, --project <id>` | Nombre, slug o ID del proyecto |
+| `--detach` | Termina de inmediato |
+| `--wait` | Espera hasta que la versión nueva está lista. Termina con `1` si falla |
+| `--timeout <seconds>` | Con `--wait`: cuánto esperar después de la compilación. Predeterminado: `120` |
+
+```bash
+lizard redeploy api --wait
+```
+
+`redeploy` no usa el servicio vinculado. Sin un nombre, toma la única app del proyecto. Si hay varias, pregunta; en un script, pasa el nombre. Si la app está pausada, primero [reanúdala](#lizard-resume).
+
+## `lizard restart`
+
+Vuelve a arrancar una app sin una compilación nueva.
+
+```bash
+lizard restart [name-or-id] [options]
+```
+
+| Argumento u opción | Qué hace |
+|---|---|
+| `[name-or-id]`, `-s, --service <name>` | App que se reinicia |
+| `-p, --project <id>` | Nombre, slug o ID del proyecto |
+| `--detach` | Termina de inmediato |
+| `--wait` | Espera hasta que la app está lista. Termina con `1` si falla |
+| `--timeout <seconds>` | Con `--wait`: cuánto esperar. Predeterminado: `120` |
+
+Busca la app igual que [`lizard redeploy`](#lizard-redeploy).
+
+## `lizard service`
+
+Muestra y cambia la configuración de un servicio. `lizard service <name>` es la forma antigua de `lizard service link <name>`.
+
+### `lizard service set`
+
+Cambia ajustes y los aplica.
+
+```bash
+lizard service set [service] --set <field>=<value> [options]
+lizard service set -f <file> [options]
+```
+
+| Argumento u opción | Qué hace |
+|---|---|
+| `[service]`, `-s, --service <name>` | Servicio que se cambia. Obligatorio con `--set` |
+| `--set <field>=<value>` | Un cambio; repite la opción para hacer más |
+| `-f, --file <path>` | Lee los cambios de un archivo JSON. También se aceptan por stdin |
+| `-p, --project <id>` | Nombre, slug o ID del proyecto |
+| `--force` | Aplica los cambios aunque alguien haya cambiado la configuración al mismo tiempo |
+
+En una terminal, sin `--set` ni un archivo, la CLI pregunta qué cambiar.
+
+| Campo | Valor | Cuándo se aplica |
+|---|---|---|
+| `name` | Nombre nuevo | De inmediato |
+| `sourceType` | `github` o `upload` | Compilación nueva |
+| `repoUrl`, `branch` | Repositorio y rama | Compilación nueva |
+| `rootDirectory` | Carpeta de la app en el repositorio | Compilación nueva |
+| `dockerfilePath` | Ruta del `Dockerfile` | Compilación nueva |
+| `buildCommand` | Comando que compila la app | Compilación nueva |
+| `cpuLimit`, `memoryLimit` | `2000m` (2 vCPU), `4Gi` | Reinicio |
+| `variables.<KEY>` | Valor de una variable | Reinicio. Compilación nueva para `NEXT_PUBLIC_…` y `VITE_…` |
+| `watchPatterns` | Rutas que inician un despliegue: `src/**,package.json` | Próximo push |
+| `startCommand` | Comando que arranca la app | Próximo despliegue |
+| `preDeployCommand` | Comando que se ejecuta antes de `startCommand` en cada arranque. Necesita un `startCommand` | Próximo despliegue |
+| `containerPort` | Puerto, `0` para un worker | Próximo despliegue |
+
+Una compilación nueva empieza sola únicamente si la app está en ejecución y no cambias la CPU ni la memoria en el mismo comando. En los demás casos, y para los campos que esperan al próximo despliegue, ejecuta `lizard redeploy`:
+
+```bash
+lizard service set api --set startCommand="node dist/index.js"
+lizard redeploy api
+```
+
+Un archivo puede cambiar varios servicios. Sus claves son los nombres de los servicios:
+
+```json filename="services.json"
+{
+  "services": {
+    "api": {
+      "startCommand": "node dist/index.js",
+      "variables": { "LOG_LEVEL": "info" }
+    }
+  },
+  "sharedVariables": { "REGION": "us" }
+}
+```
+
+Si la CLI imprime `config revision mismatch`, alguien cambió el proyecto mientras tanto. Míralo con `lizard service show` y luego vuelve a ejecutar el comando o agrega `--force`.
+
+### `lizard service show`
+
+Imprime en JSON la configuración de un servicio o de todo el proyecto.
+
+```bash
+lizard service show [service]
+```
+
+| Argumento u opción | Qué hace |
+|---|---|
+| `[service]`, `-s, --service <name>` | Solo este servicio |
+| `-p, --project <id>` | Nombre, slug o ID del proyecto |
+
+### `lizard service link`
+
+Vincula un servicio a esta carpeta, que debe tener un [proyecto vinculado](/cli/projects#lizard-link). Sin un nombre, pregunta; en un script, pasa el nombre.
+
+```bash
+lizard service link [name]
+```
+
+### `lizard service rename`
+
+Cambia el nombre de una app o base de datos.
+
+```bash
+lizard service rename <new-name> [options]
+```
+
+| Argumento u opción | Qué hace |
+|---|---|
+| `<new-name>` | El nombre nuevo |
+| `-s, --service <name>` | Servicio al que se cambia el nombre. Predeterminado: el vinculado |
+| `-p, --project <id>` | Nombre, slug o ID del proyecto |
+
+Las referencias al nombre antiguo, como `${{postgres.DATABASE_URL}}`, dejan de funcionar. Cámbialas después de cambiar el nombre.
+
+### `lizard service delete`
+
+Elimina un servicio. Alias: `lizard service rm`.
+
+```bash
+lizard service delete [service] [options]
+```
+
+| Argumento u opción | Qué hace |
+|---|---|
+| `[service]`, `-s, --service <name>` | Servicio que se elimina. Predeterminado: el vinculado |
+| `-p, --project <id>` | Nombre, slug o ID del proyecto |
+| `-y, --yes` | No pide confirmación |
+
+> Una app compilada desde GitHub se elimina de inmediato. Una base de datos, o una app que desplegaste con `lizard up`, se queda 3 días en la papelera, y hasta entonces puedes restaurarla desde el panel.
+
+### `lizard service logs`
+
+Imprime los logs de una app y permite retroceder por páginas a líneas anteriores. [`lizard logs`](/cli/logs#lizard-logs) tiene filtros y reinicios.
+
+```bash
+lizard service logs [service] [options]
+```
+
+| Argumento u opción | Qué hace |
+|---|---|
+| `[service]`, `-s, --service <name>` | App. Predeterminado: la vinculada |
+| `-p, --project <id>` | Nombre, slug o ID del proyecto |
+| `--build` | Muestra el último log de compilación. `--tail` y `--page` no tienen efecto en él |
+| `-n, --tail <n>` | Imprime las últimas líneas y termina: un número hasta `2000`, o `all` para 2,000 |
+| `--page <n>` | Imprime una página anterior de 200 líneas; `1` es la más reciente |
+
+## `lizard port`
+
+Muestra o fija el puerto en el que escucha una app.
+
+```bash
+lizard port [port] [options]
+```
+
+| Argumento u opción | Qué hace |
+|---|---|
+| `[port]` | `1`–`65535`, o `0` para un worker sin puerto. Omítelo para ver el puerto |
+| `-s, --service <name>` | App. Predeterminado: la vinculada |
+| `-p, --project <id>` | Nombre, slug o ID del proyecto |
+
+El cambio se aplica en el próximo despliegue:
+
+```bash
+lizard port 8080 -s api
+lizard redeploy api
+```
+
+## `lizard scale`
+
+Fija las réplicas y el tamaño de una app, o el tamaño de una base de datos.
+
+```bash
+lizard scale [service] [options]
+```
+
+| Argumento u opción | Qué hace |
+|---|---|
+| `[service]`, `-s, --service <name>` | App o base de datos. Predeterminado: la vinculada |
+| `-p, --project <id>` | Nombre, slug o ID del proyecto |
+| `--replicas <n>` | Número de instancias. Solo para apps |
+| `--cpu <cores>` | Máximo de vCPU que puede usar: `1`, `2`, `3` o `4` |
+| `--memory <mb>` | Máximo de memoria que puede usar, en MB: `128`–`8192` |
+| `--storage <mb>` | Disco de una base de datos: `512`, `1024`, `2048`, `4096`, `8192` o `16384`. Solo puede crecer |
+
+Pasa al menos una opción.
+
+```bash
+lizard scale api --replicas 3 --cpu 2 --memory 2048
+lizard scale postgres --storage 4096
+```
+
+Una app puede tener 5 réplicas en Lizard Pro. La CLI acepta hasta `10`, para cuentas con un límite mayor. Durante la [prueba](/platform/limits#trial), una app puede tener 1 réplica, 2 vCPU y 4096 MB, y no puedes ampliar una base de datos. Consulta [Escalado y regiones](/deploy/scaling).
+
+## `lizard pause`
+
+Detiene una app o base de datos y conserva su URL, su contraseña, su configuración y los datos de sus volúmenes.
+
+```bash
+lizard pause [service] [options]
+```
+
+| Argumento u opción | Qué hace |
+|---|---|
+| `[service]`, `-s, --service <name>` | App o base de datos. Predeterminado: la vinculada |
+| `-p, --project <id>` | Nombre, slug o ID del proyecto |
+
+Un servicio pausado no genera costo de CPU ni de memoria; su disco sigue contando. Su URL responde `503`, una base de datos rechaza las conexiones, y volver a desplegar o reiniciar falla con `409` hasta que lo reanudes. No puedes pausar Managed Object Storage. Para pausarlo todo, usa [`lizard project pause`](/cli/projects#lizard-project-pause).
+
+## `lizard resume`
+
+Arranca un servicio que pausaste. Acepta el mismo argumento y las mismas opciones.
+
+```bash
+lizard resume [service] [-s <name>] [-p <project>]
+```
+
+Un servicio que Lizard pausó por la facturación vuelve a arrancar cuando arreglas el plan en [Planes y facturación](/platform/billing), no con este comando.
+
+## `lizard sleep`
+
+Permite que un servicio se detenga cuando nadie lo usa y arranque con la próxima solicitud. Alias: `lizard serverless`.
+
+```bash
+lizard sleep [service] [options]
+```
+
+| Argumento u opción | Qué hace |
+|---|---|
+| `[service]`, `-s, --service <name>` | App o base de datos. Predeterminado: la vinculada |
+| `-p, --project <id>` | Nombre, slug o ID del proyecto |
+| `--on` | Deja que el servicio duerma y lo reinicia si hace falta |
+| `--off` | Mantiene el servicio encendido en todo momento |
+| `--idle <minutes>` | Minutos sin tráfico antes de dormirse: `5`–`1440`. Predeterminado: `10` |
+
+Sin una opción, muestra el ajuste actual.
+
+```bash
+lizard sleep web --on --idle 30
+```
+
+Funciona con apps que tienen una réplica y un puerto, con Managed Postgres 14 y posteriores, y con Managed Redis. Una conexión abierta mantiene despierto el servicio.
+
+## `lizard git`
+
+Conecta GitHub y elige la rama desde la que se compila un servicio.
+
+### `lizard git connect`
+
+Instala la GitHub App de Lizard, para que Lizard pueda compilar repositorios privados.
+
+```bash
+lizard git connect
+```
+
+Con `--json`, o sin una terminal, imprime la `installUrl` que hay que abrir, o `"alreadyConnected": true`.
+
+### `lizard git status`
+
+Muestra la conexión con GitHub y los repositorios desde los que compila este proyecto.
+
+```bash
+lizard git status [-p <project>]
+```
+
+| Opción | Qué hace |
+|---|---|
+| `-p, --project <id>` | Nombre, slug o ID del proyecto |
+
+### `lizard git checkout`
+
+Cambia un servicio a otra rama y lo despliega.
+
+```bash
+lizard git checkout <service> <branch> [options]
+```
+
+| Argumento u opción | Qué hace |
+|---|---|
+| `<service>` | App, por nombre |
+| `<branch>` | Rama desde la que se compila |
+| `--detach` | Termina sin el log de compilación |
+| `-p, --project <id>` | Nombre, slug o ID del proyecto |
+
+## `lizard regions`
+
+Lista las regiones con sus códigos. Usa un código con `--region` en `lizard add`, `lizard up`, `lizard sandbox create` y `lizard volume create`.
+
+```bash
+lizard regions
+```

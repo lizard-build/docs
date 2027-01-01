@@ -1,0 +1,163 @@
+---
+title: "TanStack AI と Claude Code の sandbox"
+description: "Lizard を TanStack AI の sandbox プロバイダーにします。導入、chat() での Claude Code 実行、スレッドごとの sandbox、削除。"
+---
+
+# TanStack AI
+
+`@lizard-build/tanstack-ai` を使うと、Lizard が TanStack AI の sandbox プロバイダーになります。自分の Node.js プロセスが `chat()` を呼び出し、回答をストリーミングします。Claude Code などのコーディングエージェントと、それが実行するすべてのコマンドは、Lizard の sandbox の中に留まります。
+
+Pro か 7 日間のトライアルの Lizard アカウント、[API キー](/api-keys)、Node.js 22.13 以降、Claude Code 用の Anthropic API キーが必要です。
+
+## 1. パッケージをインストールする [#1-install-the-packages]
+
+```bash
+npm install @lizard-build/tanstack-ai @tanstack/ai-sandbox@0.5 \
+  @tanstack/ai@0.71 @tanstack/ai-claude-code@0.9
+```
+
+バージョンは変えないでください。Lizard のパッケージは `@tanstack/ai-sandbox` の 0.5 系で動き、1.0 以降では動きません。他の 2 つのバージョンもこの系列に合わせています。
+
+## 2. キーを設定する [#2-set-your-keys]
+
+```bash
+export LIZARD_API_KEY="liz_..."
+export LIZARD_PROJECT_ID="proj_123"
+export ANTHROPIC_API_KEY="sk-ant-..."
+```
+
+`LIZARD_PROJECT_ID` には、プロジェクトの名前ではなく ID を設定します。ID は [Lizard CLI](/install) の `lizard project list --json` で確認できます。
+
+Lizard のキーは自分のプロセスに残ります。TanStack AI は `ANTHROPIC_API_KEY` を sandbox の Claude Code に渡し、エージェントのコマンドはそれを読み取れます。利用額の上限を設定したキーを使ってください。
+
+## 3. sandbox で Claude Code を実行する [#3-run-claude-code-in-a-sandbox]
+
+```ts filename="agent.mts"
+import { lizardSandbox } from '@lizard-build/tanstack-ai';
+import { chat } from '@tanstack/ai';
+import { claudeCodeText } from '@tanstack/ai-claude-code';
+import {
+  defineSandbox,
+  defineWorkspace,
+  githubRepo,
+  withSandbox,
+} from '@tanstack/ai-sandbox';
+
+const sandbox = defineSandbox({
+  id: 'coder',
+  provider: lizardSandbox({ lifetimeMs: 1_800_000 }),
+  workspace: defineWorkspace({
+    source: githubRepo({ repo: 'octocat/Hello-World' }),
+    setup: ['curl -fsSL https://claude.ai/install.sh | bash'],
+  }),
+  lifecycle: { reuse: 'thread', snapshot: 'none', destroyOnComplete: true },
+});
+
+const stream = chat({
+  threadId: 'thread-1',
+  adapter: claudeCodeText('sonnet', {
+    claudeExecutable: '/root/.local/bin/claude',
+  }),
+  messages: [{ role: 'user', content: 'What is in this repository?' }],
+  middleware: [withSandbox(sandbox)],
+});
+for await (const chunk of stream) {
+  if (chunk.type === 'TEXT_MESSAGE_CONTENT') process.stdout.write(chunk.delta);
+}
+```
+
+```bash
+npx tsx agent.mts
+```
+
+最初の実行では、sandbox を作成し、リポジトリを `/workspace` にクローンし、Claude Code をインストールします。これに 10 から 20 秒かかります。`destroyOnComplete` は、実行が終わると sandbox を削除します。
+
+Web のルートでは、ループの代わりに `@tanstack/ai` の `toServerSentEventsResponse(stream)` を返します。
+
+非公開リポジトリには、`githubRepo` に `auth: { token }` を渡します。空のフォルダから始めるには、`source: { type: 'none' }` を使います。
+
+## スレッドごとに 1 つの sandbox を使い続ける [#keep-one-sandbox-for-a-thread]
+
+`destroyOnComplete` を外すと、同じ `threadId` の次の `chat()` が、ファイルの残った同じ sandbox を見つけます。スレッドが終わったら、自分で削除します。
+
+```ts
+await sandbox.destroy({ threadId: 'thread-1', runId: 'cleanup' });
+```
+
+ファイルは残りますが、Claude Code は新しい会話を始めます。前の会話を続けるには、最初のストリームの `claude-code.session-id` イベントから `sessionId` を保存し、`modelOptions: { sessionId }` で渡します。
+
+TanStack AI は、どのスレッドがどの sandbox を使うかを、自分のプロセスのメモリに記録します。サーバーが複数ある場合や、再起動の後も使いたい場合は、自分のデータベースを使う `SandboxInstanceStore` を書きます。それを `withSandbox(sandbox, { instances })` として渡し、`sandbox.destroy` と `sandbox.ensure` に渡すオブジェクトに `store: instances` を追加します。
+
+## エージェントなしでコマンドを実行する [#run-commands-without-an-agent]
+
+`ensure` はスレッドの sandbox を返すので、自分のコードでファイルを準備したり、結果を確認したりできます。
+
+```ts
+const context = { threadId: 'thread-1', runId: 'run-1' };
+const box = await sandbox.ensure(context);
+
+await box.fs.write('example.py', 'print(6 * 7)');
+const run = await box.process.exec('python3 example.py');
+console.log(run.exitCode, run.stdout); // 0 42
+
+const server = await box.process.spawn('python3 -m http.server 8080');
+const { url, headers } = await box.ports.connect(8080);
+const page = await fetch(url, { headers });
+await server.kill();
+```
+
+パスは `/workspace` から始まります。ポートの URL は、一緒に返される `headers` を付けたときだけ応答します。コマンドを途中で止めるには、`AbortSignal.timeout(30_000)` などの `signal` を渡します。
+
+## オプション [#options]
+
+次を `lizardSandbox` に渡します。
+
+| オプション | デフォルト | 設定する内容 |
+|---|---|---|
+| `size` | `'small'` | `'small'`、`'medium'`、`'large'`。トライアルでは Large を使えない |
+| `lifetimeMs` | `1_800_000` | sandbox の有効期間。デフォルトは 30 分 |
+| `commandTimeoutMs` | `600_000` | 1 つのコマンドを実行できる時間。バックグラウンドのコマンドとエージェントも含む |
+| `workdir` | `'/workspace'` | `/workspace` が指すフォルダ |
+| `projectId` | `LIZARD_PROJECT_ID` | プロジェクトの ID |
+| `apiKey` | `LIZARD_API_KEY` | API キー |
+
+sandbox は `interpreter` [テンプレート](/sandboxes/templates)から起動します。Python、Node.js、git、`curl` が入っていますが、npm はありません。コマンドは root で実行されます。プロジェクトにデフォルトの[環境](/sandboxes/environments)があれば、その変数も sandbox に入ります。
+
+## sandbox が削除されるタイミング [#when-is-the-sandbox-deleted]
+
+- **実行が終わったとき。** `destroyOnComplete: true` の場合です。エラーで終わったときも削除されます。
+- **実行を止めたとき。** `chat()` の `abortController` で止めた場合です。`destroyOnComplete` の有無は関係ありません。エージェントも一緒に止まります。
+- **`sandbox.destroy` を呼んだとき。**
+- **`lifetimeMs` が過ぎたとき。** 実行の途中でも削除されます。新しいメッセージを送っても延びません。
+
+Small の sandbox の料金は 1 時間 $0.0162 です。作成から削除までの時間が対象で、待ち時間も含みます。トークンの料金は Anthropic が請求します。
+
+## 上限 [#limits]
+
+- **ファイル:** `fs.read` と `fs.write` で扱えるのは 1 ファイル 4 MiB までです。それより大きいファイルは `curl` などのコマンドで移します。
+- **出力:** stdout と stderr はそれぞれ 10 MiB までです。それ以上出力したコマンドは止められます。
+- **入力:** コマンドは stdin から読み取れません。
+- **スナップショットとフォーク:** 対応していません。そのため、新しい sandbox ごとに `setup` が実行されます。`snapshot: 'none'` のままにしてください。
+- **ネットワーク:** sandbox はインターネットに制限なくアクセスできます。`network: 'deny'` を含むポリシーを渡すと、sandbox が作成される前に失敗します。接続先のホストを制限するには [Lizard SDK](/sandboxes/network) を使います。
+
+## うまくいかないとき [#if-something-goes-wrong]
+
+| 表示される内容 | 対処 |
+|---|---|
+| `npm error ERESOLVE` | npm が新しい TanStack パッケージを選んでいる。手順 1 のバージョンをインストールする |
+| `Set LIZARD_PROJECT_ID or pass projectId.` | 変数にプロジェクトの ID を設定する |
+| `Project … not found` | `LIZARD_PROJECT_ID` には名前ではなく ID を入れる |
+| `setup step failed` | メッセージにコマンドと終了コードが出ている。sandbox はすでに削除されている |
+| 応答も例外もない | ストリームで種類が `RUN_ERROR` のチャンクを探す。理由は `message` にある |
+| `spawn /root/.local/bin/claude ENOENT` | sandbox に Claude Code がインストールされていない。手順 3 の `setup` の行を確認する |
+| `File exceeds the 4 MiB write limit.` | sandbox の中からファイルを取得する |
+| `Command output exceeded 10 MiB per stream.` | 出力をファイルに書き出す |
+| `Sandbox is not running (paused)` | Lizard SDK で再開する。`Sandbox.connect(id)` のあとに `resume()` を呼ぶ |
+
+## 関連ページ [#related]
+
+- [Claude Agent SDK](/sandboxes/claude-agent-sdk): 同じエージェントを TanStack AI なしで、TypeScript と Python で動かす
+- [Vercel AI SDK](/sandboxes/vercel-ai-sdk): コードを実行するツールをモデルに渡す
+- [sandbox で Claude Code を使う](/sandboxes/guides/claude-code): ターミナルから実行する
+- [分離とセキュリティ](/sandboxes/security): sandbox どうしを分けているもの
+- [TanStack AI の Sandboxes](https://tanstack.com/ai/latest/docs/sandbox/overview): TanStack の公式ガイド

@@ -1,38 +1,32 @@
 ---
-title: "Развертывание приложения на Go"
-description: "Хостинг приложения на Go в Lizard: lizardpack находит go.mod, собирает статический бинарник с версией Go из строки go и запускает его на порту 8080, задав PORT."
+title: "Деплой приложения на Go одной командой"
+description: "Хостинг веб-сервера на Go без Dockerfile: какую версию Go и какой пакет main собирает Lizard, порт, Managed Postgres, миграции и решения для ошибок сборки."
 ---
 
-<span id="deploy-a-go-app" />
+# Go
 
-# Развертывание приложения на Go
+Разместите веб-сервер на Go без Dockerfile. Lizard находит `go.mod`, берёт версию Go из строки `go`, компилирует программу и запускает её на Alpine Linux.
 
-Чтобы развернуть приложение на Go в Lizard (lizard.build), загрузите или отправьте через git модуль с файлом `go.mod`. Сборкой занимается lizardpack: он берёт версию Go из строки `go`, компилирует статический бинарник (`CGO_ENABLED=0`) и запускает его на Alpine Linux. Сервис использует порт `8080`, и Lizard передаёт его процессу в `PORT`, поэтому читайте `PORT` и слушайте на всех интерфейсах.
+## Разверните приложение [#deploy]
 
-**Статус тестов:** пример приложения ниже собирается и запускается локально с Go 1.27, а его план сборки мы проверили в планировщике сборки lizardpack, который использует Lizard. Полный деплой по этому руководству мы ещё не проводили.
+Нужны [Lizard CLI](/install) и аккаунт Lizard на тарифе Pro или в 7-дневном пробном периоде. Выполните в папке с `go.mod`:
 
-<span id="before-you-start" />
-
-## Перед началом
-
-- Модуль Go с `go.mod` в директории, которую вы разворачиваете, и `go.sum`, если у модуля есть зависимости.
-- Lizard CLI с выполненным `lizard login` и тариф Pro или 7-дневный пробный период Pro (нужна карта). См. [цены](https://lizard.build/ru/pricing).
-
-<span id="a-minimal-app" />
-
-## Минимальное приложение
-
-`go.mod`:
-
-```text
-module example.com/hello
-
-go 1.27
+```bash
+lizard up --service web
 ```
 
-`main.go`:
+Lizard загружает папку, собирает её и печатает адрес приложения. Если деплой нужен при каждом push в `main`, вместо этого [подключите GitHub](/deploy/github) и добавьте репозиторий:
 
-```go
+```bash
+lizard git connect
+lizard add -r your-org/your-app -n web
+```
+
+## Что нужно проекту [#what-the-project-needs]
+
+Приложение должно слушать все адреса и порт из `PORT`, который задаёт Lizard. Вот полное приложение:
+
+```go filename="main.go"
 package main
 
 import (
@@ -49,131 +43,93 @@ func main() {
 	}
 
 	http.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
-		fmt.Fprintln(w, "Hello from Go on Lizard")
-	})
-	http.HandleFunc("/healthz", func(w http.ResponseWriter, r *http.Request) {
-		fmt.Fprintln(w, "ok")
+		fmt.Fprintln(w, "Hello from Lizard")
 	})
 
-	log.Printf("listening on :%s", port)
+	log.Printf("Listening on %s", port)
 	log.Fatal(http.ListenAndServe(":"+port, nil))
 }
 ```
 
-С `":"+port` сервер слушает на всех интерфейсах. Адрес вроде `127.0.0.1:8080` принимает подключения только изнутри контейнера, и деплой так и не становится работоспособным.
+```text filename="go.mod"
+module example.com/hello
 
-Проверьте локально:
-
-```bash
-go run .
-curl http://localhost:8080/healthz
+go 1.27
 ```
 
-<span id="what-lizardpack-builds" />
+- **Версия Go:** мажорная и минорная из строки `go`. Для `go 1.27.3` сборка идёт на последнем релизе 1.27.
+- **Зависимости:** закоммитьте `go.sum`.
+- **Файлы:** вся папка лежит в образе рядом с программой, поэтому работают относительные пути, такие как `templates/` и `static/`.
+- **cgo:** выключен. Пакеты, которым нужен код на C, не работают. Для SQLite возьмите драйвер на чистом Go, например `modernc.org/sqlite`.
+- **Фреймворки:** в Gin `r.Run()` сам читает `PORT`. В Echo и Fiber передайте адрес: `e.Start(":" + os.Getenv("PORT"))` или `app.Listen(":" + os.Getenv("PORT"))`.
 
-## Что собирает lizardpack
+## Какую программу собирает Lizard? [#which-program-does-lizard-build]
 
-| Шаг | Что происходит |
-|---|---|
-| Определение | `go.mod`, `go.work` или любой файл `.go`. Go проверяется раньше Node.js и Python. |
-| Версия Go | Строка `go` в `go.mod`, только мажорная и минорная версии: `go 1.27.3` собирается на `golang:1.27-alpine`. Без `go.mod` используется Go 1.24, для которого больше не выходят исправления безопасности. |
-| Сборка | `go mod download`, затем `CGO_ENABLED=0 GOOS=linux go build -ldflags='-s -w' -o /app/server <package>` |
-| Пакет main | `./cmd`, если есть `cmd/main.go`; иначе первый по алфавиту `cmd/<name>/main.go`; иначе корневая директория. `main.go` в `cmd/` или `cmd/<name>/` важнее `main.go` в корне. |
-| Рантайм | `alpine:3.19` с `ca-certificates` и `tzdata`. Рядом с бинарником lizardpack копирует в `/app` всю директорию исходников, поэтому относительные пути вроде `templates/` и `static/` продолжают работать. |
-| Запуск и порт | `/app/server` на порту `8080` |
+Действует первое совпадение:
 
-Сгенерированный Dockerfile:
+1. `cmd/main.go`
+2. `cmd/<name>/main.go`, первое имя по алфавиту
+3. Пакет в корневой папке
 
-```dockerfile
+Чтобы собрать другую программу, добавьте Dockerfile. Lizard использует его вместо своей сборки и берёт порт из `EXPOSE`:
+
+```dockerfile filename="Dockerfile"
 FROM golang:1.27-alpine AS build
-WORKDIR /app
+WORKDIR /src
 COPY go.mod go.sum* ./
 RUN go mod download
 COPY . .
-RUN CGO_ENABLED=0 GOOS=linux go build -ldflags='-s -w' -o /app/server .
+RUN CGO_ENABLED=0 go build -o /server ./cmd/worker
 
-FROM alpine:3.19
+FROM alpine:3.23
 RUN apk add --no-cache ca-certificates tzdata
-WORKDIR /app
-COPY --from=build /app /app
+COPY --from=build /server /server
 EXPOSE 8080
-CMD ["/app/server"]
+CMD ["/server"]
 ```
 
-Чтобы получить этот образ, оставьте команды сборки и запуска сервиса пустыми. Если задана любая из них, Lizard пишет по этим командам другой Dockerfile и игнорирует строку `go`: команда `go build …` собирается на Go 1.24, для которого больше не выходят исправления безопасности. Чтобы управлять каждым шагом, закоммитьте собственный `Dockerfile`; см. [Развертывание Docker-контейнера из Dockerfile](/deploy/dockerfile).
+## Добавьте базу данных [#add-a-database]
 
-<span id="deploy" />
-
-## Развертывание
-
-Из корня модуля:
-
-```bash
-lizard init --name go-app
-lizard add --service api
-lizard up --service api --port 8080
-```
-
-`lizard up` загружает директорию, собирает её на сборочных машинах Lizard и выводит URL. Docker и Go на машине, где вы запускаете команду, не нужны. Для git push to deploy [подключите репозиторий GitHub](/deploy/github) командой `lizard add -r your-org/your-app -n api`, затем проверьте, что `lizard port --service api` выводит `8080`.
-
-<span id="frameworks" />
-
-## Фреймворки
-
-- **net/http, chi, gorilla/mux:** передайте `":" + os.Getenv("PORT")` в `http.ListenAndServe`, как в примере выше.
-- **Gin:** `r.Run()` без адреса читает `PORT`, а без него использует `:8080`. Задайте в сервисе `GIN_MODE=release`.
-- **Echo, Fiber:** передайте адрес сами: `e.Start(":" + os.Getenv("PORT"))` или `app.Listen(":" + os.Getenv("PORT"))`.
-
-<span id="variables-and-databases" />
-
-## Переменные и базы данных
-
-Задайте конфигурацию в сервисе и читайте её через `os.Getenv`:
-
-```bash
-lizard secrets set GIN_MODE=release API_KEY=change-me --service api
-```
-
-Для базы данных добавьте [Managed Postgres](/addons/postgres) и передайте его приватный URL через [ссылку](/variables/references):
+Добавьте в проект Managed Postgres. Когда `lizard ps` покажет для него `running`, передайте сервису его адрес:
 
 ```bash
 lizard add postgres
-lizard secrets set DATABASE_URL='${{postgres.DATABASE_PRIVATE_URL}}' --service api
+lizard secrets set DATABASE_URL='${{postgres.DATABASE_PRIVATE_URL}}' --service web
 ```
 
-Затем откройте подключение своим драйвером, например `pgxpool.New(ctx, os.Getenv("DATABASE_URL"))`. Изменение переменной перезапускает сервис без пересборки.
+Одинарные кавычки обязательны: [ссылку](/variables#references) подставляет Lizard, а не ваш shell. Если `lizard add` вывел не `postgres`, а другое имя, используйте его. Затем подключитесь через любой драйвер, например `pgxpool.New(ctx, os.Getenv("DATABASE_URL"))` из pgx.
 
-<span id="check-that-it-works" />
-
-## Проверьте, что всё работает
+Запускайте миграции со своего компьютера, например через goose:
 
 ```bash
-lizard logs --build --service api
-lizard logs --service api --tail 100
-lizard ps
+lizard run --service postgres -- sh -c \
+  'go run github.com/pressly/goose/v3/cmd/goose@latest \
+    -dir migrations postgres "$DATABASE_URL" up'
 ```
 
-Запросите `/healthz` по URL, который вывел `lizard up`, затем маршрут, который делает реальную работу. В логе сборки видно, какой образ `golang:` использовался.
+`lizard run` даёт команде `DATABASE_URL`, который работает за пределами Lizard.
 
-<span id="common-problems" />
+## Задайте переменные [#set-variables]
 
-## Частые проблемы
+```bash
+lizard secrets set GIN_MODE=release API_KEY=... --service web
+```
 
-| Симптом | Что делать |
+Читайте [переменные](/variables) через `os.Getenv`. После изменения сервис перезапускается без новой сборки. Сборка их не получает.
+
+## Если что-то пошло не так [#if-something-goes-wrong]
+
+| Что вы видите | Что сделать |
 |---|---|
-| `no Go files in /app` | Пакет `main` лежит не в корне и не в `cmd/`. Перенесите его или добавьте Dockerfile. |
-| Запускается не тот бинарник | `main.go` в `cmd/` или `cmd/<name>/` важнее `main.go` в корне, а если есть несколько `cmd/<name>/main.go`, lizardpack собирает первый по алфавиту. Добавьте Dockerfile, который собирает нужный. |
-| SQLite не работает с `CGO_ENABLED=0` | Сборка отключает cgo, поэтому `mattn/go-sqlite3` работать не может. Возьмите драйвер на чистом Go, а лучше [Managed Postgres](/addons/postgres): файлы в контейнере теряются при каждом деплое. |
-| Деплой так и не становится работоспособным | Процесс должен слушать `PORT` (или `8080`) на всех интерфейсах. См. [сервис так и не становится работоспособным](/deploy/troubleshooting/service-never-healthy). |
-| Нужна более новая версия Go | Измените строку `go`, например `go mod edit -go=1.27`, и разверните снова. См. [версии рантайма](/deploy/runtime-versions). |
+| `no Go files in /app` | Пакета `main` нет ни в корне, ни в `cmd/`. Перенесите его или добавьте Dockerfile |
+| Запускается другая программа | См. [какую программу собирает Lizard](#which-program-does-lizard-build) |
+| `go.mod requires go >= 1.27 (running go 1.24…)` | У сервиса задана команда сборки, а с ней сборка идёт на Go 1.24. Очистите её: `lizard service set web --set buildCommand= --set startCommand=` |
+| `go mod download` падает на приватном модуле | У сборки нет к нему доступа. Выполните `go mod vendor`, закоммитьте `vendor/` и добавьте Dockerfile без строки `go mod download` |
+| Приложение не проходит проверку готовности | Слушайте `":" + port`, а не `127.0.0.1`. См. [Проверка готовности не проходит](/deploy/troubleshooting#never-healthy) |
 
-Процесс на Go, который не отдаёт HTTP, например потребитель очереди, работает как [фоновый обработчик](/deploy/workers) с `--port 0`.
+## Смотрите также [#related]
 
-<span id="related" />
-
-## См. также
-
-- [Руководства по фреймворкам](/framework-guides)
-- [Конвейер сборки](/concepts/build-pipeline)
-- [Переменные и секреты](/variables)
-- [Сетевое взаимодействие и домены](/networking)
+- [Воркеры](/deploy/workers): процесс на Go без порта
+- [Managed Postgres](/addons/postgres)
+- [Как работает сборка](/concepts/build-pipeline): как Lizard выбирает способ сборки
+- [Проверенные версии](/framework-guides/validation)

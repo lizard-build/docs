@@ -1,0 +1,179 @@
+---
+title: "Lizard CLI: ボリュームとオブジェクトストレージのコマンド"
+description: "sandbox とアプリの Persistent Volumes の作成、サイズ変更、削除と、Managed Object Storage へのアップロード、一覧表示、一時リンクの作成。"
+---
+
+# ストレージ
+
+`lizard volume` は、sandbox やデプロイが終わっても残るディスクを管理します。`lizard s3` は、Managed Object Storage のファイルを扱います。
+
+| やりたいこと | 使うもの |
+|---|---|
+| sandbox やアプリのファイルを残す | [`lizard volume`](#lizard-volume) |
+| アップロードされたファイルを保存し、リンクで共有する | [`lizard s3`](#lizard-s3) |
+| 1 つのディスクを実行中の複数の sandbox で共有する | [`lizard shared-volume`](/cli/sandbox#lizard-shared-volume) |
+
+`volume` と `s3` のコマンドはすべて、`-p, --project <id>` でプロジェクトの名前、スラッグ、または ID を受け取ります。デフォルトは、[リンクしたプロジェクト、次にデフォルトのプロジェクト](/cli#how-the-cli-finds-the-project)です。
+
+## `lizard volume`
+
+[Persistent Volumes](/sandboxes/volumes) を管理します。1 つのボリュームを同時に使えるのは、1 つの sandbox または 1 つのアプリだけです。エイリアス: `lizard vol`。
+
+```bash
+lizard volume create agent-workdir --size 20
+lizard sandbox create --volume agent-workdir --timeout 1h
+```
+
+sandbox の中では、ボリュームは `/workspace` にあります。ボリュームを接続できるのは、sandbox を作成するときだけです。
+
+### `lizard volume list`
+
+sandbox 用のボリュームを、サイズ、状態、それぞれを使っている sandbox とともに一覧表示します。エイリアス: `ls`。
+
+```bash
+lizard volume list [options]
+```
+
+| オプション | 内容 |
+|---|---|
+| `-s, --service <name>` | 代わりに、このアプリのボリュームとそのマウント先を表示する |
+
+### `lizard volume create`
+
+sandbox 用のボリュームを作成します。`--service` を付けると、アプリ用のボリュームを作成します。
+
+```bash
+lizard volume create <name> [options]
+```
+
+| 引数またはオプション | 内容 |
+|---|---|
+| `<name>` | 英小文字、数字、ハイフンで 64 文字まで。先頭と末尾にハイフンは使えない。プロジェクトの sandbox 用ボリュームの中で重複しない名前にする |
+| `--size <gb>` | サイズ（GB 単位の整数）。デフォルト: `5`。最大は[プランの上限](/platform/limits#applications)、`--service` を付けた場合は `100` |
+| `--region <code>` | リージョン。このボリュームを使う sandbox と同じにする。デフォルト: `us-east-1`。`--service` を付けた場合は使われない |
+| `-s, --service <name>` | このアプリにボリュームを接続する。アプリは再起動する |
+| `--mount-path <path>` | `--service` と併用: アプリ内のマウント先フォルダの絶対パス。デフォルト: `/data` |
+
+次のコマンドは、アプリ `api` に 10 GB のディスクを付けます。
+
+```bash
+lizard volume create uploads --service api --size 10 --mount-path /data
+```
+
+マウント先のファイルは、再起動やデプロイの後も残ります。1 つのアプリに付けられるボリュームは 1 つです。データベースには専用のストレージがあり、ボリュームは付けられません。[アプリのボリューム](/deploy/volumes)を参照してください。
+
+### `lizard volume resize`
+
+sandbox 用のボリュームを大きくします。データはコピーされません。ボリュームを使っている sandbox は動き続けます。
+
+```bash
+lizard volume resize <volume> --size <gb>
+```
+
+| 引数またはオプション | 内容 |
+|---|---|
+| `<volume>` | ボリュームの名前または ID |
+| `--size <gb>` | 必須。新しいサイズ（GB 単位の整数） |
+
+```bash
+lizard volume resize agent-workdir --size 40
+```
+
+実行中の sandbox でまだ古いサイズが見えている場合は、CLI がそう表示します。次にこのボリュームを使う sandbox では、新しいサイズになります。
+
+ボリュームは大きくすることしかできません。ただし、古いボリュームの一部は、新しいサイズの 10% 以上が空く場合に限り、小さくすることもできます。
+
+### `lizard volume rm`
+
+sandbox 用のボリュームを削除します。エイリアス: `delete`。
+
+```bash
+lizard volume rm <volume> [options]
+```
+
+| 引数またはオプション | 内容 |
+|---|---|
+| `<volume>` | ボリュームの名前または ID |
+| `-y, --yes` | 確認しない |
+
+> ボリューム上のファイルも削除されます。元に戻すことはできません。
+
+sandbox がボリュームを使っている間、このコマンドは失敗します。先に sandbox を削除してください。
+
+### ボリュームのエラー [#volume-errors]
+
+| コード | 対処 |
+|---|---|
+| `volume_too_large` | [プランの上限](/platform/limits#applications)以内のサイズを選ぶ |
+| `volume_quota_exceeded` | ワークスペースの sandbox 用ボリュームの合計が上限を超える。小さいサイズを選ぶか、sandbox 用ボリュームを削除する |
+| `volume_shrink_unsupported` | 小さいボリュームを作成し、ファイルをコピーする |
+
+## `lizard s3`
+
+[Managed Object Storage](/addons/storage) のファイルをアップロード、一覧表示し、リンクを作成します。先に [`lizard add s3`](/cli/apps#lizard-add) でプロジェクトにストレージを追加してください。
+
+`s3` のコマンドはすべて、次のオプションを受け取ります。
+
+| オプション | 内容 |
+|---|---|
+| `--addon <name>` | 使うストレージの名前または ID。デフォルト: プロジェクトに 1 つだけあるストレージ |
+| `--bucket <name>` | 使うバケット。デフォルト: `default` |
+
+### `lizard s3 upload`
+
+ファイルを 1 つアップロードします。150 MB までです。
+
+```bash
+lizard s3 upload <file> [options]
+```
+
+| 引数またはオプション | 内容 |
+|---|---|
+| `<file>` | ファイルのパス |
+| `--key <key>` | バケット内の名前。デフォルト: ファイル名 |
+| `--content-type <type>` | コンテンツタイプ。デフォルト: ファイルの拡張子で決まるもの。決まらなければ `application/octet-stream` |
+
+```bash
+lizard s3 upload ./report.pdf --key reports/2026-12.pdf
+```
+
+URL が返るのは、バケットが公開されている場合だけです。`default` バケットは非公開なので、[`lizard s3 url`](#lizard-s3-url) を使ってください。大きいファイルには、[S3 互換のクライアント](/addons/storage)を使います。
+
+### `lizard s3 url`
+
+ファイルへの一時リンクを出力します。期限が切れるまで、リンクを持つ人は誰でもファイルをダウンロードできます。
+
+```bash
+lizard s3 url <key> [options]
+```
+
+| 引数またはオプション | 内容 |
+|---|---|
+| `<key>` | バケット内のファイルの名前 |
+| `--expires <seconds>` | リンクが有効な秒数。デフォルト: `3600`。最大は `604800`（7 日） |
+
+```bash
+lizard s3 url reports/2026-12.pdf --expires 86400
+```
+
+### `lizard s3 list`
+
+バケット内の一致するファイルを、先頭から 1,000 件まで一覧表示します。エイリアス: `ls`。
+
+```bash
+lizard s3 list [options]
+```
+
+| オプション | 内容 |
+|---|---|
+| `--prefix <prefix>` | この文字列で始まる名前だけ |
+
+```bash
+lizard s3 list --prefix reports/
+```
+
+## 関連ページ [#related]
+
+- [Persistent Volumes](/sandboxes/volumes): sandbox での動作
+- [Managed Object Storage](/addons/storage): アプリや S3 互換のクライアントを接続する
+- [バックアップと復元](/platform/storage-and-recovery): 復元できるもの
