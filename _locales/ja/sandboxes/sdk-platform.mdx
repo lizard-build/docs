@@ -1,0 +1,628 @@
+---
+title: "Lizard SDK: アプリ、データベース、ブラウザ、請求"
+description: "Lizard SDK の sandbox 以外のメソッド一覧（TypeScript、Python）。プロジェクト、アプリ、データベース、ドメイン、請求など。"
+---
+
+# プラットフォームのメソッド
+
+`lizard` クライアントは、sandbox のほかに、プロジェクト、アプリ、データベース、ブラウザ、API キー、請求も管理します。SDK とキーが必要です。[インストールしてキーを設定する](/sandboxes/sdk-reference#install)を参照してください。
+
+```ts
+import { Lizard } from '@lizard-build/sdk';
+
+const lizard = new Lizard({ project: 'my-project' });
+const projectId = await lizard.projectId();
+```
+
+```python
+from lizard import Lizard
+
+lizard = Lizard(project="my-project")
+project_id = lizard.project_id()
+```
+
+以下の例では、このクライアントとこの ID を使います。ブラウザを除き、メソッドはクライアントのプロジェクトを使わず、ID を受け取ります。
+
+| グループ | 管理するもの |
+|---|---|
+| [`projects`](#projects) | プロジェクト、設定、ログ |
+| [`services`](#apps) | アプリ |
+| [`addons`](#databases), [`storage`](#object-storage) | データベースとバケット |
+| [`secrets`](#variables), [`domains`](#domains) | 変数とドメイン |
+| [`metrics`](#metrics), [`regions`](#regions) | 使用量と場所 |
+| [`browsers`](#browsers) | クラウドの Chrome |
+| [`workspaces`](#workspaces), [`apiKeys`](#api-keys), [`billing`](#billing) | アカウント |
+| [`github`, `githubActions`](#github) | リポジトリとランナー |
+| [`platform`](#raw-http) | そのほかのエンドポイント |
+
+## プロジェクト [#projects]
+
+| TypeScript | Python | 動作 |
+|---|---|---|
+| `projects.list({ workspaceId })` | `projects.list(workspace_id=None)` | プロジェクトを一覧表示する |
+| `projects.get(id)` | `projects.get(id)` | 1 つを取得する |
+| `projects.create({ workspaceId, name })` | `projects.create(workspace_id=..., name=...)` | 作成する。両方の引数が必須 |
+| `projects.update(id, { name })` | `projects.update(id, name=...)` | 名前を変更する |
+| `projects.delete(id)` | `projects.delete(id)` | ゴミ箱に移す。3 日間残る |
+| `projects.pause(id)`, `projects.resume(id)` | 同じ | すべてのアプリ、データベース、sandbox を一時停止または再開する。自分で一時停止した sandbox は、一時停止のまま残る。`done` と `skipped` を返す |
+| `projects.services(id)` | `projects.services(id)` | `apps` と `addons` を一覧表示する |
+| `projects.apply(id, config)` | `projects.apply(id, config)` | アプリ、データベース、変数を 1 回の呼び出しで変更する。`config` は[設定の変更](/rest-api/platform#change-settings)のリクエスト本文と同じ |
+| `projects.logs(id, { service, level, limit, since, until })` | `projects.logs(id, service=None, level=None, limit=200, since=None, until=None)` | ログの最後の行を取得する。最大 1000 行 |
+| `projects.streamLogs(id)` | `projects.stream_logs(id)` | ログをリアルタイムで受け取る |
+| `projects.volumeLimits(id)` | `projects.volume_limits(id)` | 新しい [Persistent Volume](/sandboxes/volumes) で選べるサイズと料金 |
+
+```ts
+const logs = await lizard.projects.logs(projectId, {
+  service: 'web',
+  level: 'error',
+});
+for (const line of logs) console.log(line.message);
+```
+
+```python
+logs = lizard.projects.logs(project_id, service="web", level="error")
+for line in logs:
+    print(line)
+```
+
+## アプリ [#apps]
+
+SDK では、アプリをサービスと呼びます。
+
+| TypeScript | Python | 動作 |
+|---|---|---|
+| `services.list({ projectId })` | `services.list(project_id=...)` | プロジェクトのアプリを一覧表示する |
+| `services.get(id)` | `services.get(id)` | `status` と `deployStatus`（Python では `deploy_status`）付きで 1 つを取得する |
+| `services.deploy(options)` | `services.deploy(...)` | [リポジトリをデプロイする](#deploy-an-app) |
+| `services.upload(options)` | `services.upload(...)` | [アーカイブをデプロイする](#deploy-an-app) |
+| `services.redeploy(id)` | `services.redeploy(id)` | もう一度ビルドしてデプロイする |
+| `services.restart(id)` | `services.restart(id)` | ビルドせずに再起動する |
+| `services.update(id, changes, { revision, force })` | `services.update(id, changes, revision=None, force=False)` | `startCommand` などの[設定](/rest-api/platform#fields-of-an-app)を変更する。Python では、同じ名前をキーにした辞書を渡す |
+| `services.scale(id, { replicas, cpuMillis, memoryMi })` | `services.scale(id, replicas=None, cpu_millis=None, memory_mi=None)` | レプリカ数、CPU、メモリを設定する。1000 が 1 vCPU |
+| `services.pause(id)`, `services.resume(id)` | 同じ | 止める、もう一度起動する。ドメイン、変数、ボリュームは残る |
+| `services.getSleep(id)` | `services.get_sleep(id)` | スリープの設定を取得する |
+| `services.setSleep(id, { enabled, idleMinutes })` | `services.set_sleep(id, enabled=..., idle_minutes=None)` | 5〜1440 分のアイドルの後に[スリープ](/deploy/scaling#sleep-when-idle)する。デフォルトは 10 分。レプリカ 1 つとポートが必要 |
+| `services.logs(id, { limit, since })` | `services.logs(id, limit=200, since=None)` | ログの最後の行を取得する。最大 1000 行 |
+| `services.history(id, { limit, before, level })` | `services.history(id, limit=None, before=None, level=None)` | 古い行をページごとに取得する: `entries` と `oldest` |
+| `services.streamLogs(id)` | `services.stream_logs(id)` | ログをリアルタイムで受け取る |
+| `services.buildLogs(buildId)` | `services.build_logs(build_id)` | ビルドのログをリアルタイムで受け取る |
+| `services.events(id, buildId)` | `services.events(id, build_id=None)` | 直近 10 件のビルド、または ID で指定した 1 件を、クラッシュの記録とともに一覧表示する |
+| `services.pods(id)` | `services.pods(id)` | 動いているレプリカをそれぞれ表示する |
+| `services.delete(id)` | `services.delete(id)` | 削除する。GitHub からデプロイしたアプリはすぐに消える |
+
+同時にほかの人がプロジェクトを変更すると、`update` は `ConflictError` を投げます。`force` を付けると、この確認を省きます。
+
+### アプリをデプロイする [#deploy-an-app]
+
+| TypeScript | Python | デフォルト | 動作 |
+|---|---|---|---|
+| `projectId` | `project_id` | 必須 | アプリを置くプロジェクト |
+| `name` | `name` | 必須 | 同じ名前のアプリがあれば、更新して再デプロイする |
+| `repoUrl` | `repo_url` | なし | `https://github.com/your-org/your-app`。指定しない場合は空のアプリになる |
+| `branch` | `branch` | `main` | ビルドするブランチ |
+| `rootDirectory` | `root_directory` | ルート | ビルドするリポジトリ内のフォルダ |
+| `dockerfilePath` | `dockerfile_path` | 自動検出 | ビルドに使う Dockerfile |
+| `buildCommand` | `build_command` | 自動検出 | アプリをビルドするコマンド |
+| `startCommand` | `start_command` | 自動検出 | アプリを起動するコマンド |
+| `preDeployCommand` | `pre_deploy_command` | なし | コンテナが起動するたびに、起動コマンドの前に実行する。起動コマンドが必要 |
+| `port` | `port` | `3000` | アプリが待ち受けるポート。`0` はワーカー |
+| `envVars` | `env_vars` | なし | 変数 |
+| `cpuLimit`, `memoryLimit` | `cpu_limit`, `memory_limit` | `4000m`, `4Gi` | 上限。トライアルでは CPU は `2000m` |
+| `region` | `region` | `us-east-1` | 動かす場所 |
+| `skipInitialDeploy` | `skip_initial_deploy` | `false` | デプロイせずに作成する |
+| `waitForDeploy` | `wait_for_deploy` | `false` | アプリが動き始めてから戻る |
+
+`sourceType`（Python では `source_type`）は `github` で、変更は不要です。`upload` は、`.tar.gz` のバイト列である `source` と、この表の `projectId`、`name`、3 つのコマンド、`port`、`region` を受け取ります。`name` の代わりに `serviceId`（Python では `service_id`）を渡すと、既存のアプリを指定できます。
+
+```ts
+const deploy = await lizard.services.deploy({
+  projectId,
+  name: 'web',
+  repoUrl: 'https://github.com/your-org/your-app',
+});
+for await (const line of deploy.logs()) process.stdout.write(line);
+const { url } = await deploy.wait();
+console.log(url);
+```
+
+```python
+deploy = lizard.services.deploy(
+    project_id=project_id,
+    name="web",
+    repo_url="https://github.com/your-org/your-app",
+)
+for line in deploy.logs():
+    print(line, end="")
+print(deploy.wait()["url"])
+```
+
+`deploy`、`upload`、`redeploy` はすぐに戻り、`DeployHandle` を返します。
+
+| TypeScript | Python | 動作 |
+|---|---|---|
+| `deploy.serviceId` | `deploy.service_id` | アプリの ID |
+| `deploy.logs()` | `deploy.logs()` | ビルドログを最後までリアルタイムで受け取る |
+| `deploy.wait({ timeoutMs, pollMs })` | `deploy.wait(timeout_ms=600000, poll_ms=3000)` | アプリが動き始めるまで待つ。`url` と `status` を返す |
+
+ビルドが失敗するかアプリがクラッシュすると、`wait` は `LizardError` を投げます。10 分を過ぎると `TimeoutError` を投げます。
+
+## データベース [#databases]
+
+SDK では、データベースとオブジェクトストレージをアドオンと呼びます。`type` は `postgres`、`redis`、`s3` のどれかです。[データベース](/addons)を参照してください。
+
+| TypeScript | Python | 動作 |
+|---|---|---|
+| `addons.list({ projectId })` | `addons.list(project_id=...)` | 一覧表示する。TypeScript では `connection` も付く |
+| `addons.get(projectId, addonId)` | `addons.get(project_id, addon_id)` | 1 つを取得する |
+| `addons.create(options)` | `addons.create(...)` | 作成する。オプションは下の表を参照 |
+| `addons.resize(projectId, addonId, { vcpu, memoryMb, storageGb })` | `addons.resize(project_id, addon_id, cpu_millis=None, memory_mi=None, storage_mi=None)` | CPU、メモリ、ディスクを変更する。ディスクは増やすことしかできない。トライアルではどれも増やせない |
+| `addons.rename(projectId, addonId, name)` | `addons.rename(project_id, addon_id, name)` | 名前を変更する。古い名前を使う参照も直す |
+| `addons.secrets(projectId, addonId)` | `addons.secrets(project_id, addon_id)` | `DATABASE_URL` などの変数を一覧表示する |
+| `addons.pause(projectId, addonId)`, `addons.resume(...)` | 同じ | Postgres か Redis を止める、もう一度起動する |
+| `addons.getSleep(projectId, addonId)` | `addons.get_sleep(project_id, addon_id)` | スリープの設定を取得する |
+| `addons.setSleep(projectId, addonId, { enabled, idleMinutes })` | `addons.set_sleep(project_id, addon_id, enabled=..., idle_minutes=None)` | アイドル時にスリープする。Postgres 14 以降と Redis が対象 |
+| `addons.redeploy(projectId, addonId)` | `addons.redeploy(project_id, addon_id)` | `status` が `failed` のものをもう一度起動する |
+| `addons.logs(projectId, addonId)` | `addons.logs(project_id, addon_id)` | ログをリアルタイムで受け取る。ループは自動では終わらない |
+| `addons.delete(projectId, addonId)` | `addons.delete(project_id, addon_id)` | ゴミ箱に移す。3 日間残る |
+
+| TypeScript の `create` | Python | デフォルト | 動作 |
+|---|---|---|---|
+| `projectId` | `project_id` | 必須 | 作成先のプロジェクト |
+| `type` | `type` | 必須 | `postgres`、`redis`、`s3` のどれか |
+| `name` | `name` | 種類の名前 | 名前。デフォルトの名前が使用中の場合は、末尾に文字が付く |
+| `version` | `version` | Postgres 18、Redis 8 | メジャーバージョン |
+| `region` | `region` | `us-east-1` | 動かす場所 |
+| `vcpu` | `cpu_millis` | 種類ごとに決まる | CPU（vCPU 単位の整数）。Python では 1000 が 1 vCPU |
+| `memoryMb` | `memory_mi` | `4096` | メモリ（MB）。`s3` では CPU とメモリを指定しない |
+| `storageGb` | `storage_mi` | Postgres と Redis は 1 GB、`s3` 16 GB | ディスク。最大 16 GB。TypeScript は GB、Python は MB で指定する |
+
+```ts
+const db = await lizard.addons.create({ projectId, type: 'postgres' });
+await lizard.secrets.set(projectId, {
+  serviceId: deploy.serviceId,
+  key: 'DATABASE_URL',
+  value: '${{' + db.name + '.DATABASE_URL}}',
+});
+```
+
+```python
+db = lizard.addons.create(project_id=project_id, type="postgres")
+lizard.secrets.set(
+    project_id,
+    {"DATABASE_URL": "${{" + db.name + ".DATABASE_URL}}"},
+    service_id=deploy.service_id,
+)
+```
+
+## オブジェクトストレージ [#object-storage]
+
+ほとんどの作業では、`addons.secrets` の変数を使って S3 クライアントから操作します。次の 2 つのメソッドには S3 クライアントは不要です。
+
+| TypeScript | Python | 動作 |
+|---|---|---|
+| `storage.list(projectId, addonId, { bucket, prefix })` | `storage.list(project_id, addon_id, bucket="default", prefix=None)` | オブジェクトを一覧表示する。最初の 1,000 件まで |
+| `storage.upload(projectId, addonId, { key, source, bucket, contentType })` | `storage.upload(project_id, addon_id, key=..., source=..., bucket="default", content_type=...)` | オブジェクトをアップロードする。`key`、`etag`、`size`、`url` を返す |
+
+```ts
+import { readFile } from 'node:fs/promises';
+
+await lizard.storage.upload(projectId, addonId, {
+  key: 'images/logo.png',
+  source: await readFile('logo.png'),
+  contentType: 'image/png',
+});
+```
+
+```python
+from pathlib import Path
+
+lizard.storage.upload(
+    project_id,
+    addon_id,
+    key="images/logo.png",
+    source=Path("logo.png").read_bytes(),
+    content_type="image/png",
+)
+```
+
+## 変数 [#variables]
+
+サービスを指定しない場合、変数はプロジェクトのすべてのアプリで共有されます。動いているアプリは、新しい値で再起動します。参照については、[変数](/variables)で説明しています。
+
+| TypeScript | Python | 動作 |
+|---|---|---|
+| `secrets.list(projectId, { serviceId })` | `secrets.list(project_id, service_id=None)` | `key` と `value` を一覧表示する |
+| `secrets.set(projectId, { key, value, serviceId })` | `secrets.set(project_id, {"KEY": "value"}, service_id=None)` | 変数を設定する。TypeScript では配列、Python では複数のキーも渡せる |
+| `secrets.delete(projectId, { key, serviceId })` | `secrets.delete(project_id, key, service_id=None)` | 1 つを削除する |
+| `secrets.refs(projectId, serviceId)` | `secrets.refs(project_id, service_id=None)` | 使える参照を一覧表示する |
+
+```ts
+await lizard.secrets.set(projectId, [
+  { key: 'LOG_LEVEL', value: 'info' },
+  { key: 'REGION', value: 'us' },
+]);
+```
+
+```python
+lizard.secrets.set(project_id, {"LOG_LEVEL": "info", "REGION": "us"})
+```
+
+## ドメイン [#domains]
+
+| TypeScript | Python | 動作 |
+|---|---|---|
+| `domains.list(serviceId)` | `domains.list(service_id)` | アプリのドメインを `verified` 付きで一覧表示する |
+| `domains.info(serviceId)` | `domains.info(service_id)` | すべての情報: ドメイン、確認待ちのドメイン、DNS の状態 |
+| `domains.add(serviceId, domain, { force })` | `domains.add(service_id, domain, force=False)` | 独自ドメインを追加する。作成する DNS レコードを返す。`force` は、自分の別のアプリからドメインを移す |
+| `domains.verify(serviceId, domain)` | `domains.verify(service_id, domain)` | 確認待ちのドメインの TXT レコードを調べ、ドメインを有効にする |
+| `domains.generate(serviceId)` | `domains.generate(service_id)` | アプリに `onlizard.com` のドメインを割り当てる |
+| `domains.delete(serviceId, hostname)` | `domains.delete(service_id, hostname)` | ドメインを外す |
+
+```ts
+const serviceId = deploy.serviceId;
+const records = await lizard.domains.add(serviceId, 'app.example.com');
+console.log(records); // create these at your DNS provider
+```
+
+```python
+service_id = deploy.service_id
+records = lizard.domains.add(service_id, "app.example.com")
+print(records)  # create these at your DNS provider
+```
+
+レコードを作成したら、ドメインを確認します。
+
+```ts
+if (!records.verified) {
+  const check = await lizard.domains.verify(serviceId, records.domain);
+  console.log(check.verified);
+}
+```
+
+```python
+if not records.verified:
+    check = lizard.domains.verify(service_id, records.domain)
+    print(check.verified)
+```
+
+レコードについては、[ドメインとネットワーク](/networking)で説明しています。
+
+## メトリクス [#metrics]
+
+`range` は `1h`（デフォルト）、`6h`、`24h`、`7d`、`14d`、`30d` のどれかです。
+
+| TypeScript | Python | 動作 |
+|---|---|---|
+| `metrics.cpu(id, range)` | `metrics.cpu(id, range="1h")` | アプリの vCPU の推移 |
+| `metrics.memory(id, range)` | `metrics.memory(id, range="1h")` | メモリ（バイト単位） |
+| `metrics.network(id, range)` | `metrics.network(id, range="1h")` | `rx` と `tx` |
+| `metrics.disk(id, range)` | `metrics.disk(id, range="1h")` | `read` と `write` |
+| `metrics.all(id, range)` | `metrics.all(id, range="1h")` | 上のすべてを 1 回の呼び出しで取得する |
+| `metrics.service(id, range)` | `metrics.service(id, range="1h")` | アプリについての REST API のレスポンス |
+| `metrics.addon(projectId, addonId, range)` | `metrics.addon(project_id, addon_id, range="1h")` | データベースについての同じ内容 |
+| `metrics.project(id, { range, live })` | `metrics.project(id, range="1h", live=False)` | プロジェクト全体についての同じ内容 |
+| `metrics.cost(projectId, range)` | `metrics.cost(project_id, range="30d")` | プロジェクトにかかった料金（`costUsd`）。デフォルトは 30 日間 |
+
+```ts
+const cpu = await lizard.metrics.cpu(serviceId, '24h');
+console.log(cpu.length ? Math.max(...cpu.map(p => p.value)) : 'No samples');
+```
+
+```python
+cpu = lizard.metrics.cpu(service_id, range="24h")
+print(max((p.value for p in cpu), default="No samples"))
+```
+
+各データ点には、`value` と Unix 秒の時刻があります。時刻の名前は、TypeScript では `t`、Python では `ts` です。
+
+## リージョン [#regions]
+
+`lizard.regions.list()` はリージョンを一覧表示します。使うリージョンの `id` を `region` に渡します。新しい sandbox を受け付けるリージョンを調べるには、[REST API](/rest-api/sandboxes#list-sandbox-regions) を使います。
+
+## ブラウザ [#browsers]
+
+`lizard.browsers` は、Playwright、Puppeteer などの CDP クライアントから使う Chrome をクラウドで起動します。使い方は [Lizard Browsers](/browsers) で説明しています。まだすべてのアカウントでは使えません。[ウェイトリストに登録](https://lizard.build/browsers)してください。使えないアカウントでは、呼び出しが `NotFoundError` を投げます。
+
+```ts
+const browser = await lizard.browsers.create({
+  country: 'us',
+  metadata: { job: 'crawl-42' },
+});
+console.log(browser.id, browser.status);
+await browser.stop();
+```
+
+```python
+browser = lizard.browsers.create(
+    country="us", metadata={"job": "crawl-42"}
+)
+print(browser.id, browser.status)
+browser.stop()
+```
+
+Python では、`with lizard.browsers.create() as browser:` と書くと、ブロックの終わりでブラウザが停止します。
+
+### ブラウザのメソッド [#browser-methods]
+
+| TypeScript | Python | 動作 |
+|---|---|---|
+| `browsers.create(options)` | `browsers.create(...)` | ブラウザを起動する。Chrome が動き始めたら戻る |
+| `browsers.get(id)` | `browsers.get(id)` | 1 つを取得する |
+| `browsers.stop(id)` | `browsers.stop(id)` | 停止してプロファイルを保存する。約 10 秒かかる |
+| `browsers.list(filters)` | `browsers.list(...)` | ブラウザを 1 ページ分取得する。停止したものと失敗したものは最後に並ぶ |
+| `browsers.listPage(filters)` | `browsers.list_page(...)` | 1 ページ分と次のページのカーソル: `{ browsers, nextCursor }`。Python ではタプル |
+| `browsers.iterate(filters)` | `browsers.iterate(...)` | すべてのブラウザを、ページを順にたどって取得する |
+| `browsers.limits({ projectId })` | `browsers.limits(project_id=None)` | 動いている数: `running`、`runningLimit`、`unit`、`vcpuLimit` |
+| `browsers.countries()` | `browsers.countries()` | `code` と `name` を持つ `countries`、`proxyPricePerGb`、`proxiesAvailable` |
+
+フィルターは、`projectId`、`status`（`running`、`stopped`、デフォルトの `all`）、`metadata`、`limit`（1〜100、デフォルトは 50）、`cursor` です。`metadata` では、文字列は値の一致を、`true` はラベルがあることを条件にします。
+
+`create`、`get`、`list`、`iterate` は、次のメソッドを持つ `Browser` オブジェクトを返します。どのメソッドも `browsers` にもあり、`browsers.getProxy(id)` のように最初の引数に ID を渡します。
+
+| TypeScript | Python | 動作 |
+|---|---|---|
+| `browser.stop()` | `browser.stop()` | 停止してプロファイルを保存する |
+| `browser.getProxy()` | `browser.get_proxy()` | 外部への接続方法: `mode`、`country`、`proxy`、サイトから見えるアドレスの `exitIp` |
+| `browser.setProxy(change)` | `browser.set_proxy(...)` | [プロキシを変更する](/browsers/proxies#change-the-proxy-while-it-runs): `{ country }`、`{ proxy }`、`{ rotate: true }`、`{ mode: 'direct' }` のどれか。Python では `country`、`proxy`、`rotate=True`、`direct=True` のどれか |
+| `browser.rotateProxy()` | `browser.rotate_proxy()` | 同じ国の新しいアドレスを取得する。Lizard の住宅用プロキシが必要 |
+| `browser.downloads()` | `browser.downloads()` | ダウンロードしたファイルを新しい順に一覧表示する: `name`、`size`、`modifiedAt` |
+| `browser.download(name)` | `browser.download(name)` | 1 つのファイルのバイト列 |
+| `browser.upload(name, data)` | `browser.upload(name, data)` | 最大 25 MB のファイルを送る。`path`、`name`、`size` を返す |
+
+### ブラウザのオプション [#browser-options]
+
+| TypeScript | Python | デフォルト | 動作 |
+|---|---|---|---|
+| `projectId` | `project_id` | クライアントのプロジェクト | ブラウザが属するプロジェクト |
+| `country` | `country` | プロファイルの値 | `us` のような国コード。その国の[住宅用プロキシ](/browsers/proxies)を通して接続する。`null`（Python では `None`）はプロキシなし |
+| `proxy` | `proxy` | なし | 自分のプロキシの URL |
+| `profile` | `profile` | なし | [プロファイル](#browser-profiles)の名前か ID、または `new` |
+| `size` | `size` | `medium` | `small`、`medium`、`large`、`big` のどれか。トライアルでは `small` か `medium` |
+| `timeoutMinutes` | `timeout_minutes` | `60` | この時間が過ぎたら停止する。最大 10,080。`0` は無制限。トライアルでは最大 60 |
+| `solveCaptchas` | `solve_captchas` | `true` | reCAPTCHA v2 と Cloudflare Turnstile を解く |
+| `viewport` | `viewport` | 1920 x 1080 | ページのサイズ: `{ width, height }`。640 x 480 から 3840 x 2160 まで |
+| `fixedViewport` | `fixed_viewport` | `true` | コードが別のサイズを求めても、ページをこのサイズに保つ |
+| `allowResizing` | `allow_resizing` | `false` | コードからのウィンドウサイズの変更を許可する。サイトに気づかれることがある |
+| `metadata` | `metadata` | なし | 最大 10 個のラベル。名前は最大 64 文字、値は最大 256 文字 |
+| `idempotencyKey` | `idempotency_key` | なし | 24 時間以内に同じキーで同じリクエストを送ると、最初のブラウザを返す |
+
+### ブラウザのフィールド [#browser-fields]
+
+| TypeScript | Python | 内容 |
+|---|---|---|
+| `id`, `region`, `size` | 同じ | ブラウザの基本情報 |
+| `status` | `status` | `starting`、`running`、`pausing`、`paused`、`resuming`、`stopped`、`failed` のどれか |
+| `error` | `error` | 失敗した理由 |
+| `cdpUrl` | `cdp_url` | Playwright と Puppeteer 用のアドレス |
+| `liveUrl` | `live_url` | ブラウザの画面を表示するページ |
+| `desktopUrl` | `desktop_url` | ブラウザが動いているデスクトップ |
+| `country`, `proxy` | 同じ | 外部への接続方法。プロキシにパスワードは含まれない |
+| `profileId`, `profileName` | `profile_id`, `profile_name` | プロファイル |
+| `solveCaptchas`, `viewport`, `fixedViewport`, `allowResizing`, `metadata` | スネークケース | オプション |
+| `createdAt`, `stoppedAt`, `expiresAt` | `created_at`, `stopped_at`, `expires_at` | 日時（ISO 形式の文字列） |
+| `durationSeconds` | `duration_seconds` | 動いた時間 |
+| `pricePerHour`, `browserCost` | `price_per_hour`, `browser_cost` | 1 時間あたりの料金と、これまでの料金（米ドル） |
+| `proxyBytes`, `proxyCost` | `proxy_bytes`, `proxy_cost` | 住宅用プロキシのトラフィックと料金 |
+
+3 つの URL にはアクセストークンが含まれるので、パスワードと同じように扱ってください。ブラウザを `console.log` や Python の `print` で出力しても、URL は表示されません。
+
+### ブラウザのプロファイル [#browser-profiles]
+
+[プロファイル](/browsers/profiles)は、Cookie とログイン状態をブラウザの間で引き継ぎます。`ref` は、プロファイルの名前か ID です。
+
+| TypeScript | Python | 動作 |
+|---|---|---|
+| `browsers.profiles.create({ name, country, projectId })` | `browsers.profiles.create(name=None, country=None, project_id=None)` | 作成する。名前を省くと、ランダムな名前が付く |
+| `browsers.profiles.get(ref)` | `browsers.profiles.get(ref)` | 1 つを取得する |
+| `browsers.profiles.list({ query, projectId, limit, cursor })` | `browsers.profiles.list(query=None, project_id=None, limit=None, cursor=None)` | 新しい順に 1 ページ分取得する。`query` は名前の一部 |
+| `browsers.profiles.listPage(filters)` | `browsers.profiles.list_page(...)` | 1 ページ分と次のページのカーソル: `{ profiles, nextCursor }`。Python ではタプル |
+| `browsers.profiles.iterate(filters)` | `browsers.profiles.iterate(...)` | すべてのプロファイルを、ページを順にたどって取得する |
+| `browsers.profiles.rename(ref, name)` | `browsers.profiles.rename(ref, name)` | 名前を変更する |
+| `browsers.profiles.update(ref, { name, country })` | `browsers.profiles.update(ref, name=None, country=...)` | 名前か国を変更する。`null`（Python では `None`）で国の指定を外す |
+| `browsers.profiles.delete(ref)` | `browsers.profiles.delete(ref)` | Cookie とログイン状態ごと削除する |
+
+`get`、`rename`、`update`、`delete` は、クライアントのプロジェクトの中で名前を探します。別のプロジェクトで探すには、最後の引数に `{ projectId }`（Python では `project_id`）を追加します。
+
+```ts
+await lizard.browsers.profiles.create({ name: 'shop', country: 'us' });
+const browser = await lizard.browsers.create({ profile: 'shop' });
+```
+
+```python
+lizard.browsers.profiles.create(name="shop", country="us")
+browser = lizard.browsers.create(profile="shop")
+```
+
+プロファイルには、`id`、`name`、`projectId`、`region`、`country`、`createdAt`、`lastUsedAt`、`inUseBy`（現在使っているブラウザの ID）、`lastLocation`（最後に使ったブラウザの `mode` と `country`）があります。Python ではスネークケースになります。
+
+## ワークスペース [#workspaces]
+
+ワークスペースには、複数のプロジェクトが入ります。ユーザーごとにワークスペースを 1 つ用意し、そこにしかアクセスできないキーを渡せます。
+
+```ts
+const workspace = await lizard.workspaces.create({ name: 'user-42' });
+const project = await lizard.projects.create({
+  workspaceId: workspace.id,
+  name: 'default',
+});
+const key = await lizard.apiKeys.create({
+  name: 'user-42',
+  workspaces: [workspace.id],
+});
+console.log(key.key); // shown only now
+```
+
+```python
+workspace = lizard.workspaces.create(name="user-42")
+project = lizard.projects.create(
+    workspace_id=workspace.id, name="default"
+)
+key = lizard.api_keys.create(name="user-42", workspaces=[workspace.id])
+print(key.key)  # shown only now
+```
+
+ワークスペースの利用分は、自分のアカウントに請求されます。スコープ制限のないキーで実行してください。
+
+| TypeScript | Python | 動作 |
+|---|---|---|
+| `workspaces.list()` | `workspaces.list()` | キーでアクセスできるものを一覧表示する |
+| `workspaces.find(nameOrSlugOrId)` | `workspaces.find(name_or_slug_or_id)` | 1 つを探す。なければ `null`（Python では `None`） |
+| `workspaces.create({ name })` | `workspaces.create(name=...)` | 作成する |
+| `workspaces.pause(id)`, `workspaces.resume(id)` | 同じ | プロジェクトの場合と同じ動作を、中のすべてのプロジェクトに行う。オーナーのみ |
+| `workspaces.getLimits(id)` | `workspaces.get_limits(id)` | 上限と現在の使用量。個別のプロジェクト用のキーでは、使用量は返らない |
+| `workspaces.setLimits(id, limits)` | `workspaces.set_limits(id, ...)` | [上限](/platform/limits#workspace-limits)を設定する: `maxRunningSandboxes`、`maxCpuVcpus`、`maxMemoryMb`、`maxDiskGb`（Python ではスネークケース）。`null`（Python では `None`）で上限を外す。オーナーのみ |
+| `workspaces.delete(id, { force })` | `workspaces.delete(id, force=False)` | 空のワークスペースを削除する。`force` を付けると、中のプロジェクトも削除する。オーナーのみ |
+
+> ワークスペースを削除すると、ゴミ箱にあるプロジェクトも完全に削除されます。`force` を付けると、すべてのプロジェクトが、sandbox、ボリューム、スナップショットごと失われます。
+
+## API キー [#api-keys]
+
+スコープ制限のないキーが必要です。スコープ付きのキーでできることは、[API キー](/api-keys#scopes)を参照してください。
+
+| TypeScript | Python | 動作 |
+|---|---|---|
+| `apiKeys.list()` | `api_keys.list()` | キーを一覧表示する。キーの値は含まない |
+| `apiKeys.create({ name, projects, workspaces })` | `api_keys.create(name=..., projects=None, workspaces=None)` | 指定したプロジェクトとワークスペース用のキーを作成する。どちらも省くと、アカウント全体にアクセスできる |
+| `apiKeys.delete(id)` | `api_keys.delete(id)` | 1 つを削除する |
+
+`create` は、`projects` と `workspaces` の代わりに `scopes` も受け取ります。これは [REST API](/rest-api/platform#create-an-api-key) が使うリストです。Python では、`lizard` から `ApiKeyScope` をインポートし、`type="project"` か `type="workspace"` と、対応する `id` を渡します。
+
+## 請求 [#billing]
+
+`summary` と `live` を除き、スコープ制限のないキーが必要です。カードに請求が発生するメソッドもあるので、アカウントのオーナーに頼まれたときだけ呼び出してください。[プランと請求](/platform/billing)を参照してください。
+
+| TypeScript | Python | 動作 |
+|---|---|---|
+| `billing.subscription({ workspaceId })` | `billing.subscription(workspace_id=None)` | プラン、トライアル、現在の期間の利用分、次回の請求 |
+| `billing.summary({ workspaceId, range })` | `billing.summary(workspace_id=..., range=None)` | プロジェクトごとの使用量と料金 |
+| `billing.live({ workspaceId })` | `billing.live(workspace_id=...)` | 現在動いているものと、1 時間あたりの料金。オーナーのみ |
+| `billing.transactions({ limit, cursor, includeUsage })` | `billing.transactions(limit=None, cursor=None, include_usage=False)` | 残高の変動をページごとに取得する。Pro の支払いは含まない |
+| `billing.balance()` | `billing.balance()` | 残高と 1 時間あたりの料金。Enterprise 用 |
+| `billing.startCheckout({ returnUrl, tier })` | `billing.start_checkout(return_url=None, tier=None)` | トライアルかプランを開始するページの `url` |
+| `billing.startProNow()` | `billing.start_pro_now()` | トライアルを終了し、Pro を開始する。$19 が請求される |
+| `billing.changeTier(tier)` | `billing.change_tier(tier)` | `pro`、`pro_99`、`pro_199`、`pro_499` のどれかに変更する。上のプランに移ると、カードに請求される |
+| `billing.cancel()` | `billing.cancel()` | 期間の終わりにキャンセルする。その日時を返す: `{ cancelAt }`。Python では数値 |
+| `billing.resume()` | `billing.resume()` | キャンセルを取り消す |
+| `billing.redeemPromo(code)` | `billing.redeem_promo(code)` | プロモコードを使う |
+| `billing.paymentMethods()` | `billing.payment_methods()` | カードを一覧表示する |
+| `billing.removePaymentMethod(id)` | `billing.remove_payment_method(id)` | カードを削除する。Pro とトライアルでは削除できない |
+
+`startProNow` と `changeTier` は、ステータス `requires_action` を返すことがあります。その場合は、人が `invoiceUrl`（Python では `invoice_url`）を開き、支払いを承認する必要があります。下のプランへの変更は `scheduled` になり、次の期間に反映されます。トライアル中は、`changeTier` が `TRIAL_ACTIVE` 付きの `ConflictError` を投げます。
+
+```ts
+const { period } = await lizard.billing.subscription();
+if (period) console.log(period.usedCents / 100, 'dollars used');
+```
+
+```python
+period = lizard.billing.subscription().period
+if period:
+    print(period.used_cents / 100, "dollars used")
+```
+
+## GitHub [#github]
+
+| TypeScript | Python | 動作 |
+|---|---|---|
+| `github.status()` | `github.status()` | GitHub がアカウントに接続されているかどうか |
+| `github.installUrl()` | `github.install_url()` | Lizard の GitHub App をインストールするページ。ブラウザで開く |
+| `github.checkout(serviceId, branch)` | `github.checkout(service_id, branch)` | アプリを別のブランチに切り替えてデプロイする。`DeployHandle` を返す |
+| `githubActions.capacity()` | `github_actions.capacity()` | [Lizard のランナー](/ci/runners)ですぐに開始できるジョブの数（サイズごと） |
+
+`capacity()` にはスコープ制限のないキーが必要です。使えないアカウントもあり、その場合は `NotFoundError` を投げます。フィールドの一覧は [REST のページ](/rest-api/platform#get-runner-capacity)にあります。Python では、`capacity().size("medium")` が 1 つのサイズを返します。
+
+## HTTP を直接使う [#raw-http]
+
+`lizard.platform` は、キーを使って [REST API](/rest-api) の任意のパスを呼び出します。投げるエラーは、ほかのメソッドと同じです。
+
+```ts
+const usage = await lizard.platform.get(
+  '/api/billing/summary?workspaceId=ws_123&range=7d',
+);
+```
+
+```python
+usage = lizard.platform.get(
+    "/api/billing/summary?workspaceId=ws_123&range=7d"
+)
+```
+
+| TypeScript | Python | 動作 |
+|---|---|---|
+| `get(path)`, `delete(path, body)` | 同じ | リクエストを送り、JSON を受け取る |
+| `post(path, body)`, `put(path, body)`, `patch(path, body)` | 同じ | JSON を送り、JSON を受け取る |
+| `request(method, path, body)` | なし | 同じことを任意の HTTP メソッドで行う |
+| `bytes(path)` | `get_bytes(path)` | ファイルを読み取る |
+| `sendBytes(method, path, data, contentType)` | `send_bytes(method, path, data, content_type=...)` | ファイルを送る |
+| `postForm(path, form)` | `post_file(path, filename, data, extra=None)` | ファイル付きのフォームを送る |
+| `events(path, { method, body })` | `events(path, method="GET", body=None)` | [ストリーム](/rest-api#streaming)を読み取る。各項目に `event`、`data`、`id` がある |
+| `streamSse(path)` | `stream_sse(path)` | ストリームの `data` だけを読み取る |
+| `applyConfig(projectId, body)` | `apply_config(project_id, body)` | [設定を変更](/rest-api/platform#change-settings)し、後の処理が失敗したら `ConfigApplyError` を投げる |
+| なし | `close()` | 接続を閉じる |
+
+クライアントを使わない場合は、同じオブジェクトを自分で作成します。TypeScript では `new PlatformClient({ apiKey })`、Python では `PlatformClient(ConnectionConfig(api_key="liz_..."))` です。Python では `lizard.platform` と `lizard.config` からインポートします。
+
+## エラー [#errors]
+
+これらのメソッドは、[SDK のメソッド](/sandboxes/sdk-reference#errors)のエラーに加えて、もう 1 つのエラーを投げます。`ConfigApplyError` は、変更は保存されたものの、その後のデプロイか再起動が失敗したことを示します。このエラーを投げる可能性があるのは、`projects.apply`、`services.update`、`services.scale`、`addons.create`、`addons.resize`、`secrets.set`、`secrets.delete`、`github.checkout` です。再試行の前に `result` を確認してください。
+
+```ts
+import { ConfigApplyError } from '@lizard-build/sdk';
+
+try {
+  await lizard.secrets.set(projectId, { key: 'LOG_LEVEL', value: 'info' });
+} catch (err) {
+  if (!(err instanceof ConfigApplyError)) throw err;
+  console.error(err.result);
+}
+```
+
+```python
+from lizard import ConfigApplyError
+
+try:
+    lizard.secrets.set(project_id, {"LOG_LEVEL": "info"})
+except ConfigApplyError as err:
+    print(err.result)
+```
+
+結果の `sideEffectFailures` に、失敗した処理の一覧があります。TypeScript では `result` の型が `unknown` なので、フィールドを読み取る前にキャストします。
+
+## コードから Lizard CLI を実行する [#cli]
+
+`LizardCLI` は、このコンピューターで `lizard` コマンドをシェルなしで実行し、[JSON 出力](/cli/json)を読み取ります。[Lizard CLI](/cli) のインストールが必要です。
+
+| TypeScript | Python | デフォルト | 動作 |
+|---|---|---|---|
+| `executable` | `executable` | `lizard` | 実行するコマンド |
+| `cwd` | `cwd` | 現在のフォルダ | 実行する場所 |
+| `apiKey` | `api_key` | CLI のログイン情報 | キー |
+| `apiUrl` | `api_url` | なし | 別の API アドレス |
+| `timeoutMs` | `timeout_ms` | `600000` | 実行できる時間 |
+
+```ts
+import { LizardCLI } from '@lizard-build/sdk';
+
+const cli = new LizardCLI({ cwd: './my-app' });
+const result = await cli.run(['status']);
+if (result.code !== 0) throw new Error(result.stderr);
+console.log(result.events);
+```
+
+```python
+from lizard import LizardCLI
+
+cli = LizardCLI(cwd="./my-app")
+result = cli.run(["status"])
+if result.code != 0:
+    raise RuntimeError(result.stderr)
+print(result.events)
+```
+
+`run` は `stdin` も受け取ります。戻り値は `code`、`stdout`、`stderr` と、コマンドが出力した JSON オブジェクトの `events` です。コマンドが失敗しても例外は発生しないので、`code` を確認してください。タイムアウトした場合や `lizard` が見つからない場合は、例外が発生することがあります。
+
+## 関連ページ [#related]
+
+- [SDK のメソッド](/sandboxes/sdk-reference): sandbox、ボリューム、スケジュール。
+- [プラットフォームのエンドポイント](/rest-api/platform): 同じ操作を HTTP で行う。
+- [API キー](/api-keys): キーを作成し、権限を制限する。

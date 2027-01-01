@@ -1,0 +1,133 @@
+---
+title: "Python スクリプトをクラウドで実行・定期実行する"
+description: "Python スクリプトをクラウドで常時実行、cron のように定期実行、または HTTP で公開。必要なファイル、pip、uv、Poetry、Pipenv を解説。"
+---
+
+# Python スクリプト
+
+ループ処理、ボット、決まった時刻のジョブなど、一日中動く Python スクリプトを実行します。Lizard は `requirements.txt` を見つけ、Python 3.13 にパッケージをインストールし、スクリプトを動かし続けます。スクリプトが終了すると、Lizard がもう一度起動します。
+
+Web アプリについては、[FastAPI](/framework-guides/fastapi)、[Django](/framework-guides/django)、[Flask](/framework-guides/flask)、[Streamlit](/framework-guides/streamlit) を参照してください。
+
+## デプロイする [#deploy]
+
+このスクリプトは、10 分ごとに 1 つのジョブを、毎晩 03:00 UTC に別のジョブを実行します。
+
+```python filename="main.py"
+import signal
+import sys
+
+from apscheduler.schedulers.blocking import BlockingScheduler
+
+scheduler = BlockingScheduler(timezone="UTC")
+
+
+@scheduler.scheduled_job("interval", minutes=10)
+def check():
+    print("Checking")
+
+
+@scheduler.scheduled_job("cron", hour=3)
+def nightly():
+    print("Running the nightly job")
+
+
+# Lizard sends this signal before it starts a new version.
+signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
+print("Scheduler started")
+scheduler.start()
+```
+
+```text filename="requirements.txt"
+apscheduler<4
+```
+
+```text filename="Procfile"
+web: exec python main.py
+```
+
+[Lizard CLI](/install) と、Pro または 7 日間のトライアルの Lizard アカウントが必要です。3 つのファイルがあるフォルダで次を実行します。
+
+```bash
+lizard up --service jobs --port 0
+```
+
+`--port 0` は、スクリプトが Web ページを配信しないことを Lizard に伝えます。そのため、Lizard はポートを待ちません。サービスにはアドレスが割り当てられますが、そこからの応答はありません。スクリプトの出力は `lizard logs --service jobs` で確認できます。`main` へのプッシュのたびにデプロイするには、[GitHub を接続](/deploy/github)してリポジトリを追加します。
+
+```bash
+lizard git connect
+lizard add -r your-org/your-app -n jobs --no-deploy
+lizard port 0 --service jobs
+lizard redeploy jobs
+```
+
+## どの方法を選ぶか [#which-way-fits]
+
+| やりたいこと | 使うもの |
+|---|---|
+| ループ処理、ボット、たくさんの小さなジョブを動かす | 上のようなワーカー。レプリカは 1 つのままにする。増やすと各ジョブが 2 回実行される |
+| ときどき 1 つのジョブを実行し、動いている間の分だけ支払う | [スケジュール](/sandboxes/schedules)付きの sandbox |
+| 専用のファイルとパッケージで、スクリプトを一度だけ実行する | [sandbox](/sandboxes/quickstart) |
+| 手元のコンピューターのスクリプトから、Lizard 上のデータベースに接続する | `lizard run --service postgres -- python script.py` |
+
+デプロイのたびに、Lizard は古いスクリプトを止めてから新しいスクリプトを起動します。`Procfile` の `exec` は、停止シグナルを Python に渡します。これがないと、停止に最大 30 秒かかります。再起動中に予定時刻が来たジョブは実行されません。それが困る場合は、最後に実行した時刻を [Managed Postgres](/addons/postgres) に保存し、起動時に確認します。
+
+## スクリプトで HTTP サーバーを動かす [#serve-http-from-a-script]
+
+自分でサーバーを持つスクリプトは、`0.0.0.0` で、Lizard が設定する `PORT` のポートを待ち受ける必要があります。
+
+```python filename="server.py"
+import os
+from http.server import BaseHTTPRequestHandler, HTTPServer
+
+
+class Handler(BaseHTTPRequestHandler):
+    def do_GET(self):
+        self.send_response(200)
+        self.end_headers()
+        self.wfile.write(b"Hello from Lizard\n")
+
+
+HTTPServer(("0.0.0.0", int(os.environ["PORT"])), Handler).serve_forever()
+```
+
+空の `requirements.txt` と一緒に専用のフォルダに置き、`--port 0` を付けずに新しいサービスとしてデプロイします: `lizard up --service web`。
+
+## パッケージマネージャー [#package-managers]
+
+Lizard は最初に一致したものを使います。スクリプトが標準ライブラリしか使わない場合でも、プロジェクトには次のファイルのどれかが必要です。空の `requirements.txt` でかまいません。
+
+| プロジェクトにあるもの | Lizard の動作 |
+|---|---|
+| `uv.lock` または `[tool.uv]` | `uv sync --no-dev`。`[tool.uv]` の下に `package = false` を設定する |
+| `Pipfile` | `pipenv install --deploy --system`。最新の `Pipfile.lock` をコミットする |
+| `poetry.lock` または `[tool.poetry]` | `poetry install --only=main`。`[tool.poetry]` の下に `package-mode = false` を設定する |
+| `requirements.txt` | `pip install -r requirements.txt` |
+| `pyproject.toml` か `setup.py` だけ | ビルドが止まる。`requirements.txt` を追加する |
+
+uv や Poetry を使う場合は、`Procfile` のコマンドの先頭に `uv run --no-sync` か `poetry run` を付けます。例: `web: uv run --no-sync python main.py`。
+
+## 起動コマンドと Python のバージョン [#start-command-and-python-version]
+
+Lizard は、ワーカーの場合も `Procfile` の `web:` の行を最優先で使います。`worker:` などのほかの名前は無視します。ダブルクォートがあると行が正しく動かないので、シングルクォートを使ってください。
+
+`web:` の行がない場合、`manage.py` があれば Lizard は Django を起動します。なければ、`app.py`、`main.py`、`server.py`、`wsgi.py`、`asgi.py`、`run.py` のうち最初に見つかったものを起動します。FastAPI の記述があるファイルは Uvicorn で、Flask の記述があるファイルは Gunicorn で、どちらもポート 8000 で起動します。`main.py`、`server.py`、`run.py` が `if __name__` の下で自分のサーバーを起動する場合、Lizard はファイルを直接実行します。
+
+Python のバージョンは、`.python-version`、`.tool-versions`、`requires-python` から決まります（例: `3.12`）。同じフォルダに `package.json` か `go.mod` があると、Lizard は Python ではなくその言語をビルドします。
+
+## うまくいかないとき [#if-something-goes-wrong]
+
+| 表示される内容 | 対処 |
+|---|---|
+| スクリプトが何度も再起動する | 処理が終わるとスクリプトが終了している。処理をループかスケジューラーに入れるか、sandbox を使う |
+| `pip install --no-cache-dir -e .` でビルドが止まる | `requirements.txt` を追加する |
+| `ModuleNotFoundError` | パッケージを `requirements.txt` に追加する。uv や Poetry の場合は、`uv run --no-sync` か `poetry run` で起動する |
+| ポートを待ち続け、healthy にならない | `lizard port 0 --service jobs`、続けて `lizard redeploy jobs` を実行する |
+| `Syntax error: "(" unexpected` | `Procfile` でシングルクォートを使う |
+
+## 関連ページ [#related]
+
+- [ワーカー](/deploy/workers): キュー、レプリカ、再起動
+- [変数](/variables): API キーとデータベースのアドレス
+- [ログ、メトリクス、イベント](/observability)
+- [Telegram ボット](/guides/telegram-bot): Python ワーカーの完全な例

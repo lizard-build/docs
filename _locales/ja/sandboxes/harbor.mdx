@@ -1,0 +1,96 @@
+---
+title: "Harbor の評価をクラウドの sandbox で実行"
+description: "Terminal-Bench など Harbor の評価を Lizard の sandbox で実行。lizard-sdk[harbor] の導入、実行、サイズ選択、並列実行。"
+---
+
+# Harbor の評価
+
+[Harbor](https://github.com/harbor-framework/harbor) は、Terminal-Bench などのエージェントの評価を実行します。評価の試行ごとに専用のマシンが必要です。`lizard-sdk[harbor]` を使うと、そのマシンが Lizard の sandbox になります。sandbox は試行の開始時に作成され、終了時に削除されます。
+
+Pro か 7 日間のトライアルの Lizard アカウント、[API キー](/api-keys)、Python 3.12 以降が必要です。
+
+## 1. Harbor をインストールする [#1-install-harbor]
+
+```bash
+pip install 'lizard-sdk[harbor]'
+```
+
+Lizard SDK と `harbor` 0.27 以降がインストールされます。古い Python では、Harbor はインストールされません。
+
+## 2. キーとプロジェクトを設定する [#2-set-your-key-and-project]
+
+```bash
+export LIZARD_API_KEY="liz_..."
+export LIZARD_PROJECT="my-project"
+```
+
+`LIZARD_PROJECT` は、sandbox を作るプロジェクトの名前、slug、ID のどれかです。Lizard CLI でログインしていても、Harbor には API キーが必要です。
+
+## 3. 評価を実行する [#3-run-an-eval]
+
+```bash
+harbor run -d terminal-bench@2.0 --n-tasks 1 -a oracle -n 1 \
+  --env lizard.integrations.harbor:LizardEnvironment --ek size=small
+```
+
+`--n-tasks 1` は、設定を試すためにタスクを 1 つだけ実行します。外すと 89 のタスクをすべて実行します。`-n` は同時に実行する試行の数で、Harbor のデフォルトは 4 です。`--env` は Harbor に Lizard を使うよう指定し、`--ek key=value` はそれぞれ sandbox のオプションを 1 つ設定します。`oracle` エージェントは各タスクに付属する解答を実行するので、この実行にモデルのキーは要りません。
+
+各 sandbox は、Docker が入った `base` テンプレートから起動します。タスクは、自分のマシンで Harbor を使うときと同じように、その中の `docker compose` で動きます。`Dockerfile`、ビルド済みのイメージ、`docker-compose.yaml` のどれを使うタスクでも動きます。
+
+## オプション [#options]
+
+| `--ek` のオプション | デフォルト | 設定する内容 |
+|---|---|---|
+| `size` | タスクが収まる最小のサイズ | `mini`、`small`、`medium`、`large`、`big` |
+| `timeout_sec` | `3600` | sandbox の有効期間の秒数。`60` 以上 |
+| `region` | `us-east-1` | sandbox のリージョン |
+| `project` | `LIZARD_PROJECT` | sandbox のプロジェクト |
+| `api_key` | `LIZARD_API_KEY` | API キー |
+
+`size` を指定しないと、Lizard は Mini、Small、Medium、Large のうち、タスクに必要な CPU、メモリ、ディスクを満たす最小のサイズを選びます。Big は、指定した場合にだけ使います。Big は有料プランの米国リージョンで動きます。[テンプレートとサイズ](/sandboxes/templates)を見てください。
+
+`timeout_sec` になると sandbox 全体が必ず終了し、コマンドを実行しても延びません。独自のタイムアウトがないコマンドにも同じ上限が適用されます。トライアルでは最大 `3600` です。
+
+## 同時に実行できる試行の数 [#how-many-trials-can-run-at-once]
+
+各プランは、実行中の sandbox すべての vCPU の合計を制限します。
+
+| プラン | 同時に使える vCPU | Small の場合 | Mini の場合 |
+|---|---|---|---|
+| トライアル | 4 | `-n 2` | `-n 4` |
+| Pro | 60 | `-n 30` | `-n 60` |
+
+上位のプランではさらに増えます。[上限](/platform/limits)を見てください。トライアルのアカウントには起動回数の上限もあり、Small は 50 回、Mini は 100 回です。
+
+## 試行の料金 [#what-a-trial-costs]
+
+Lizard は作成から削除まで秒単位で課金し、イメージのビルドと待ち時間も含みます。Small で 20 分の試行は約 $0.005 です。
+
+sandbox は、試行が終わったとき、起動に失敗したとき、遅くとも `timeout_sec` が過ぎたときに削除されます。`--no-delete` を付けると、Harbor は sandbox を残します。その場合も、動くのはこの期限までです。
+
+## 知っておきたいこと [#good-to-know]
+
+- 各 sandbox には、Harbor のセッション ID が入ったメタデータのキー `harbor_session` が付くので、試行に使った sandbox を探せます。
+- タイムアウトを過ぎたコマンドは、そのコマンドが起動したものもすべて含めて停止し、終了コード `124` を返します。
+- コマンドは 10 分より長く実行でき、大きな出力やファイルも欠けずに返ります。
+- ネットワークなしでの実行や、許可するホストの一覧が必要なタスクは拒否されます。
+
+## うまくいかないとき [#if-something-goes-wrong]
+
+| 表示される内容 | 対処 |
+|---|---|
+| `Lizard requires LIZARD_API_KEY to be set.` | 変数を設定するか、`--ek api_key=liz_...` を渡す |
+| `Lizard requires a project` | `LIZARD_PROJECT` を設定するか、`--ek project=my-project` を渡す |
+| `lizard.integrations.harbor` の `ImportError` | Python 3.12 以降を使い、`lizard-sdk[harbor]` をもう一度インストールする |
+| `Harbor requires docker-compose.yaml` | タスクの `docker-compose.yml` の名前を `docker-compose.yaml` に変える |
+| `Lizard needs a task.environment.docker_image` … | タスクにイメージ、`Dockerfile`、`docker-compose.yaml` のどれもない。どれかを追加する |
+| `No Lizard size up to large holds` … | `--ek size=big` を渡すか、タスクが要求する量を減らす |
+| `docker compose build failed` または `docker compose up failed` | 続きの出力を読む。sandbox は削除される |
+| `LimitExceededError` または `The trial runs … vCPU` | プランに空きがないか、短時間に起動しすぎた。`-n` を減らす、sandbox を一時停止か削除する、または待つ |
+
+## 関連ページ [#related]
+
+- [OpenAI Agents SDK](/sandboxes/openai-agents-sdk): `SandboxAgent` を Lizard の sandbox で実行する
+- [Lizard SDK のメソッド](/sandboxes/sdk-reference)
+- [上限](/platform/limits)
+- [インテグレーションのソースコード](https://github.com/lizard-build/lizard-sdk/blob/main/packages/python/lizard/integrations/harbor.py)

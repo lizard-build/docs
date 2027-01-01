@@ -1,0 +1,184 @@
+---
+title: "Browser-Profile: Cookies und Anmeldungen behalten"
+description: "Cookies, Anmeldungen und Local Storage eines Cloud-Browsers in einem Profil speichern, sich einmal von Hand anmelden und Dateien übertragen, während er läuft."
+---
+
+# Browser-Profile
+
+Ein Profil behält Cookies, Anmeldungen und Local Storage von einem Browser zum nächsten. Melden Sie sich einmal an, und der nächste Browser mit diesem Profil ist noch angemeldet. Die Beispiele nutzen den Client aus der [Übersicht](/browsers).
+
+## 1. Profil erstellen [#1-create-a-profile]
+
+```ts
+await lizard.browsers.profiles.create({ name: 'shop', country: 'us' });
+```
+
+```python
+lizard.browsers.profiles.create(name="shop", country="us")
+```
+
+```bash
+lizard browser profile create shop --country us
+```
+
+```bash tab=rest
+curl -X POST https://lizard.build/api/browser-profiles \
+  -H "Authorization: Bearer $LIZARD_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{"projectId": "proj_123", "name": "shop", "country": "us"}'
+```
+
+Mit einem `country` gehen die Browser dieses Profils aus diesem Land ins Internet. So sehen Websites Ihre Anmeldungen jedes Mal aus demselben Land. `country` ist optional, und ein einzelner Browser kann [einen anderen Weg nehmen](/browsers/proxies#with-a-profile).
+
+## 2. Von Hand anmelden [#2-sign-in-by-hand]
+
+Starten Sie einen Browser mit dem Profil, und öffnen Sie seine Live-Ansicht:
+
+```ts
+const browser = await lizard.browsers.create({ profile: 'shop' });
+console.log(browser.liveUrl);
+```
+
+```python
+browser = lizard.browsers.create(profile="shop")
+print(browser.live_url)
+```
+
+```bash
+lizard browser launch --profile shop
+lizard browser open <id>
+```
+
+```bash tab=rest
+curl -X POST https://lizard.build/api/browsers \
+  -H "Authorization: Bearer $LIZARD_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{"projectId": "proj_123", "profile": "shop"}'
+```
+
+Was Sie in der Live-Ansicht klicken und tippen, passiert im Cloud-Browser. Melden Sie sich dort bei der Website an.
+
+## 3. Browser stoppen, um das Profil zu speichern [#3-stop-the-browser-to-save-the-profile]
+
+```ts
+await browser.stop();
+```
+
+```python
+browser.stop()
+```
+
+```bash
+lizard browser stop <id>
+```
+
+```bash tab=rest
+curl -X DELETE https://lizard.build/api/browsers/$BROWSER_ID \
+  -H "Authorization: Bearer $LIZARD_API_KEY"
+```
+
+Der nächste Browser, den Sie mit `profile: 'shop'` starten, ist angemeldet. Auch ein Browser, der sein Zeitlimit erreicht, speichert sein Profil.
+
+## So funktionieren Profile [#how-profiles-work]
+
+- Ein Profil muss existieren, bevor Sie seinen Namen nutzen. `profile: 'new'` erstellt eines mit einem zufälligen Namen, zum Beispiel `calm-otter`, und behält das `country` dieses Starts.
+- Ein Profil kann immer nur ein laufender Browser nutzen.
+- Ein Name ist in seinem Projekt eindeutig, und Großbuchstaben machen keinen Unterschied.
+- In Ihrem Code liegen die Anmeldungen im ersten Kontext, `chrome.contexts()[0]`.
+- Ein Profil ist ein [Persistent Volume](/sandboxes/volumes) mit 1 GB in Ihrem Projekt. Es kostet $0.14 im Monat, vom Tag der Erstellung bis zum Löschen.
+
+## Profile verwalten [#manage-profiles]
+
+```ts
+const found = await lizard.browsers.profiles.list({ query: 'shop' });
+await lizard.browsers.profiles.update('shop', { country: 'de' });
+await lizard.browsers.profiles.rename('shop', 'shop-de');
+await lizard.browsers.profiles.delete('shop-de');
+```
+
+```python
+found = lizard.browsers.profiles.list(query="shop")
+lizard.browsers.profiles.update("shop", country="de")
+lizard.browsers.profiles.rename("shop", "shop-de")
+lizard.browsers.profiles.delete("shop-de")
+```
+
+```bash
+lizard browser profile list --query shop
+lizard browser profile update shop --country de
+lizard browser profile rename shop shop-de
+lizard browser profile delete shop-de
+```
+
+`country: null` (Python: `country=None`) entfernt das Land aus einem Profil. Wenn Sie ein Profil löschen, löschen Sie auch seine Cookies und Anmeldungen endgültig.
+
+## Dateien herunterladen [#download-files]
+
+`downloads()` listet die Dateien auf, die der Browser heruntergeladen hat, die neueste zuerst. `download()` holt eine davon:
+
+```ts
+import { writeFile } from 'node:fs/promises';
+
+for (const file of await browser.downloads()) {
+  await writeFile(file.name, await browser.download(file.name));
+}
+```
+
+```python
+from pathlib import Path
+
+for file in browser.downloads():
+    Path(file.name).write_bytes(browser.download(file.name))
+```
+
+```bash
+lizard browser downloads <id>
+lizard browser download <id> report.pdf
+```
+
+Holen Sie Ihre Dateien, bevor Sie den Browser stoppen. `download.saveAs()` von Playwright funktioniert hier nicht, weil die Datei auf der Maschine des Browsers liegt.
+
+## Dateien hochladen [#upload-files]
+
+Playwright sendet Dateien von Ihrem Computer, weniger als 50 MB pro Aufruf:
+
+```ts
+await page.setInputFiles('input[type=file]', 'invoice.pdf');
+```
+
+```python
+page.set_input_files("input[type=file]", "invoice.pdf")
+```
+
+Puppeteer braucht einen Pfad auf der Maschine des Browsers. `upload()` nimmt eine Datei mit bis zu 25 MB und gibt diesen Pfad zurück:
+
+```ts
+import { readFile } from 'node:fs/promises';
+
+const file = await browser.upload('invoice.pdf', await readFile('invoice.pdf'));
+const input = await page.$('input[type=file]');
+await input!.uploadFile(file.path);
+```
+
+```bash
+lizard browser upload <id> invoice.pdf   # prints the path
+```
+
+## Wenn etwas nicht klappt [#if-something-goes-wrong]
+
+| Code | HTTP | Was Sie tun |
+|---|---|---|
+| `PROFILE_IN_USE` | 409 | Ein laufender Browser nutzt dieses Profil. Stoppen Sie zuerst diesen Browser |
+| `PROFILE_NOT_FOUND` | 404 | Erstellen Sie zuerst das Profil, oder prüfen Sie das Projekt |
+| `PROFILE_NAME_TAKEN` | 409 | Nehmen Sie einen anderen Namen |
+| `INVALID_NAME` | 400 | `new` und Namen, die mit `bprof_` beginnen, sind nicht erlaubt |
+| `PROFILE_STORAGE_GONE` | 409 | Das Volume des Profils wurde gelöscht. Löschen Sie das Profil, und erstellen Sie ein neues |
+| `DOWNLOAD_NOT_FOUND` | 404 | Kein fertiger Download hat diesen Namen. Prüfen Sie `downloads()` |
+| `FILE_TOO_LARGE` | 413 | Laden Sie eine Datei mit 25 MB oder weniger hoch |
+| `BROWSER_NOT_RUNNING` | 409 | Dateien lassen sich nur übertragen, solange der Browser läuft |
+
+## Siehe auch [#related]
+
+- [Lizard Browsers](/browsers): einen Browser starten, Optionen und Preise
+- [Proxys](/browsers/proxies): das Land, aus dem ein Profil ins Internet geht
+- [`lizard browser profile`](/cli/browser#lizard-browser-profile): alle Befehle und Flags

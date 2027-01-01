@@ -1,0 +1,222 @@
+---
+title: "Vercel AI SDK सैंडबॉक्स: मॉडल का कोड चलाने वाला टूल"
+description: "Vercel AI SDK एजेंट को Lizard सैंडबॉक्स दें: Python चलाने वाला tool(), कई स्टेप वाला generateText, स्ट्रीम करने वाला Next.js रूट और आखिर में सफ़ाई।"
+---
+
+# Vercel AI SDK
+
+Vercel AI SDK एजेंट को कोड चलाने देने के लिए उसे एक `tool()` दें जो कोड को Lizard सैंडबॉक्स में भेजता है। मॉडल कॉल और एजेंट लूप आपके Node.js प्रोसेस में रहते हैं। मॉडल का लिखा कोड अपनी अलग वर्चुअल मशीन में चलता है, जिसे आप रिक्वेस्ट खत्म होने पर डिलीट करते हैं।
+
+कोई अतिरिक्त पैकेज नहीं है: टूल Lizard SDK को कॉल करता है, और टूल कॉल सपोर्ट करने वाले हर मॉडल के साथ काम करता है। इस पेज में AI SDK 7 है।
+
+आपको Pro या 7 दिन के ट्रायल वाला Lizard अकाउंट, [API की](/api-keys), Node.js 22 या नया वर्शन, और अपने मॉडल की API की चाहिए।
+
+## 1. पैकेज इंस्टॉल करें [#1-install-the-packages]
+
+```bash
+npm install ai @ai-sdk/anthropic @lizard-build/sdk zod
+```
+
+## 2. अपनी कीज़ सेट करें [#2-set-your-keys]
+
+```bash
+export LIZARD_API_KEY="liz_..."
+export ANTHROPIC_API_KEY="sk-ant-..."
+```
+
+दोनों कीज़ आपका अपना प्रोसेस इस्तेमाल करता है। सैंडबॉक्स को कोई नहीं मिलती।
+
+दूसरे मॉडल के लिए उसके प्रोवाइडर का पैकेज इंस्टॉल करें। या Vercel AI Gateway से जाने के लिए `model` में `'anthropic/claude-sonnet-5.6'` जैसा नाम दें। Gateway `AI_GATEWAY_API_KEY` पढ़ता है।
+
+## 3. टूल लिखें [#3-write-the-tools]
+
+```ts filename="tools.ts"
+import type { CodeSandbox } from '@lizard-build/sdk';
+import { tool } from 'ai';
+import { z } from 'zod';
+
+// Long output costs tokens in every later step
+const cut = (text: string) => text.slice(0, 10_000);
+
+export function sandboxTools(sandbox: CodeSandbox) {
+  return {
+    runPython: tool({
+      description: 'Run Python. Variables stay between calls.',
+      inputSchema: z.object({ code: z.string() }),
+      execute: async ({ code }) => {
+        const { stdout, results, error } = await sandbox.runCode(code, {
+          timeoutMs: 60_000,
+        });
+        const values = results.flatMap((r) =>
+          r.type === 'result' && r.mime.startsWith('text/') ? [r.data] : [],
+        );
+        const failure =
+          error && `${error.name}: ${error.message}\n${error.traceback}`;
+        return cut([failure, stdout, ...values].filter(Boolean).join('\n'));
+      },
+    }),
+    runCommand: tool({
+      description: 'Run a shell command, such as pip install.',
+      inputSchema: z.object({ command: z.string() }),
+      execute: async ({ command }) => {
+        const run = await sandbox.process.exec(command, {
+          workdir: '/home/user', // where runPython works too
+          timeoutMs: 120_000,
+        });
+        return {
+          exitCode: run.exitCode,
+          stdout: cut(run.stdout),
+          stderr: cut(run.stderr),
+        };
+      },
+    }),
+  };
+}
+```
+
+फ़ेल हुई कमांड या Python का एरर टेक्स्ट के रूप में मॉडल के पास वापस जाता है, ताकि वह अगले स्टेप में अपना कोड ठीक कर सके।
+
+## 4. एजेंट चलाएँ [#4-run-an-agent]
+
+```ts filename="agent.mts"
+import { anthropic } from '@ai-sdk/anthropic';
+import { CodeSandbox } from '@lizard-build/sdk';
+import { generateText, isStepCount } from 'ai';
+import { sandboxTools } from './tools';
+
+const sandbox = await CodeSandbox.create({
+  project: 'my-project',
+  size: 'small',
+  timeoutMs: 600_000,
+  environment: 'none',
+});
+try {
+  const { text, steps } = await generateText({
+    model: anthropic('claude-sonnet-5-6'),
+    tools: sandboxTools(sandbox),
+    stopWhen: isStepCount(10),
+    prompt: 'What is the sum of the first 100 primes? Run code.',
+  });
+  console.log(text, `(${steps.length} steps)`);
+} finally {
+  await sandbox.kill();
+}
+```
+
+```bash
+npx tsx agent.mts
+```
+
+```output
+The sum of the first 100 primes is 24133. (2 steps)
+```
+
+एक स्टेप का मतलब है मॉडल को एक कॉल और उसके माँगे टूल। `stopWhen` के बिना लूप पहले स्टेप के बाद खत्म हो जाता है, मॉडल के नतीजा देखने से पहले।
+
+रन खत्म या फ़ेल होने पर `finally` सैंडबॉक्स डिलीट कर देता है। अगर उससे पहले आपका प्रोसेस बंद हो जाए, तो Lizard उसे `timeoutMs` के बाद डिलीट करता है, यहाँ 10 मिनट। `environment: 'none'` प्रोजेक्ट के डिफ़ॉल्ट [एनवायरनमेंट](/sandboxes/environments) के वेरिएबल को उस कोड से दूर रखता है जो आपने नहीं लिखा।
+
+## Next.js रूट से स्ट्रीम करें [#stream-from-a-nextjs-route]
+
+यही टूल `streamText` के साथ भी काम करते हैं। हर रिक्वेस्ट को अपना सैंडबॉक्स मिलता है:
+
+```ts filename="app/api/chat/route.ts"
+import { anthropic } from '@ai-sdk/anthropic';
+import { CodeSandbox } from '@lizard-build/sdk';
+import {
+  consumeStream,
+  convertToModelMessages,
+  createUIMessageStreamResponse,
+  isStepCount,
+  streamText,
+  toUIMessageStream,
+  type UIMessage,
+} from 'ai';
+import { sandboxTools } from '@/tools';
+
+export const maxDuration = 300;
+
+export async function POST(req: Request) {
+  const body: { messages: UIMessage[] } = await req.json();
+  const messages = await convertToModelMessages(body.messages);
+  const sandbox = await CodeSandbox.create({
+    project: 'my-project',
+    size: 'small',
+    timeoutMs: maxDuration * 1000,
+    environment: 'none',
+  });
+  const result = streamText({
+    model: anthropic('claude-sonnet-5-6'),
+    messages,
+    tools: sandboxTools(sandbox),
+    stopWhen: isStepCount(10),
+    abortSignal: req.signal,
+  });
+  return createUIMessageStreamResponse({
+    stream: toUIMessageStream({
+      stream: result.stream,
+      onEnd: async () => {
+        await sandbox.kill();
+      },
+    }),
+    consumeSseStream: consumeStream,
+  });
+}
+```
+
+`toUIMessageStream` का `onEnd` हर हालत में चलता है: जवाब पूरा हुआ, मॉडल फ़ेल हुआ, या यूज़र ने पेज बंद कर दिया। आखिरी हालत के लिए रूट को `abortSignal` और `consumeSseStream` चाहिए। अगर आपका सर्वर `onEnd` से पहले रुक जाए, तो सैंडबॉक्स अपने लाइफ़टाइम के साथ खत्म होता है, जो यहाँ `maxDuration` के बराबर है।
+
+क्लाइंट पर `@ai-sdk/react` पैकेज का `useChat` आपको दिखाने के लिए मैसेज देता है, उनके टेक्स्ट और टूल कॉल के साथ। Small सैंडबॉक्स पर एक मिनट की रिक्वेस्ट का खर्च करीब $0.0003 है।
+
+## पूरी चैट के लिए एक ही सैंडबॉक्स रखें [#keep-one-sandbox-for-a-whole-chat]
+
+मॉडल को अगले मैसेज में उसकी फ़ाइलें मिलें, इसके लिए सैंडबॉक्स को डिलीट करने की जगह पॉज़ करें। `sandbox.sandboxId` को चैट के साथ सेव करें, और `onEnd` में `sandbox.kill()` की जगह `sandbox.pause()` कॉल करें। अगले मैसेज के लिए `CodeSandbox.create` की जगह वही सैंडबॉक्स खोलें:
+
+```ts
+const sandbox = await CodeSandbox.connect('brave-otter-k3f9');
+await sandbox.resume();
+await sandbox.waitForStatus('running');
+await sandbox.setTimeout(maxDuration * 1000);
+```
+
+Pro पर `CodeSandbox.create` में `onTimeout: 'pause'` सेट करें, तो आपका सर्वर `onEnd` से पहले रुक जाए तब भी फ़ाइलें बनी रहती हैं। ट्रायल में `setTimeout` सैंडबॉक्स बनने के एक घंटे बाद से आगे नहीं जा सकता।
+
+पॉज़ के बाद फ़ाइलें बनी रहती हैं, `/tmp` की फ़ाइलों को छोड़कर। Python के वेरिएबल नहीं रहते। जब यूज़र चैट डिलीट करे, तब सैंडबॉक्स भी डिलीट करें: तब तक आप उसकी [पॉज़ की हुई डिस्क](/sandboxes/pause-snapshot-fork) का भुगतान करते हैं।
+
+## बदलें कि सैंडबॉक्स क्या कर सकता है [#change-what-the-sandbox-can-do]
+
+| क्या चाहिए | क्या करें |
+|---|---|
+| ज़्यादा CPU और मेमोरी | `size` सेट करें: `medium` में 4 vCPU और 8 GB हैं। [सीमाएँ](/platform/limits#sandbox-sizes) देखें |
+| JavaScript या Bash चलाना | `runCode` को `{ language: 'javascript' }` या `'bash'` दें |
+| शुरू से तैयार पैकेज | उन्हें एक बार इंस्टॉल करें, [स्नैपशॉट](/sandboxes/pause-snapshot-fork) लें और उसका `snapshotId` `create` को दें |
+| इंटरनेट बंद करना | `internetAccess: false` जोड़ें, या `allowedHosts` में वे होस्ट दें जिनकी अनुमति है। [नेटवर्क एक्सेस](/sandboxes/network) देखें |
+| चार्ट दिखाना | `results` में से PNG इमेज पढ़ें। [कोड इंटरप्रेटर](/sandboxes/code-interpreter) देखें |
+
+`CodeSandbox` जो `interpreter` टेम्प्लेट शुरू करता है, उसमें pandas, NumPy, SciPy और Matplotlib के साथ Python है।
+
+## सीमाएँ [#limits]
+
+- **समय:** एक `runCode` या `exec` कॉल ज़्यादा से ज़्यादा 10 मिनट चलती है।
+- **आउटपुट:** एक कॉल ज़्यादा से ज़्यादा 512 KiB लौटाती है। इससे ऊपर `runCode` फ़ेल होता है, और `exec` बाकी हिस्सा काट देता है।
+- **एक साथ Sandboxes:** Pro पर 30 Small, ट्रायल में 2। इससे ऊपर की रिक्वेस्ट फ़ेल होती है, इसलिए उसे कतार में डालें या यूज़र को मैसेज दिखाएँ।
+- **AI SDK का सैंडबॉक्स इंटरफ़ेस:** वर्शन 7 में एक एक्सपेरिमेंटल इंटरफ़ेस है, `experimental_sandbox`। Lizard में इसके लिए अडैप्टर नहीं है।
+
+## अगर कुछ गड़बड़ हो [#if-something-goes-wrong]
+
+| क्या दिखता है | क्या करें |
+|---|---|
+| एक स्टेप के बाद `text` खाली है | `stopWhen: isStepCount(10)` जोड़ें |
+| `Anthropic API key is missing` | `ANTHROPIC_API_KEY` सेट करें, या किसी दूसरे प्रोवाइडर का मॉडल दें |
+| `A project is required to create a sandbox` | `CodeSandbox.create` को `project` दें |
+| मॉडल को `ModuleNotFoundError` मिलता है | वह `runCommand` से `pip install` चला सकता है। अगर न चलाए, तो प्रॉम्प्ट में पैकेज का नाम लिखें या स्नैपशॉट इस्तेमाल करें |
+| मॉडल को `TimeoutError: execution timed out` मिलता है | `runCode` का `timeoutMs` बढ़ाएँ |
+| टूल के नतीजे में `Sandbox already deleted` | रन के दौरान लाइफ़टाइम खत्म हो गया। `create` का `timeoutMs` बढ़ाएँ |
+| `SANDBOX_LIMIT_REACHED` | एक साथ बहुत सारे सैंडबॉक्स चल रहे हैं। देखें कि कोड के हर रास्ते में `kill()` कॉल होता है |
+
+## ये भी देखें [#related]
+
+- [कोड इंटरप्रेटर](/sandboxes/code-interpreter): `runCode` के नतीजे, चार्ट और सेशन
+- [Claude Agent SDK](/sandboxes/claude-agent-sdk): पूरा एजेंट सैंडबॉक्स के अंदर चलाएँ
+- [ऐप बिल्डर](/sandboxes/guides/app-builder): हर यूज़र के लिए फ़ाइलें, डेव सर्वर और प्रीव्यू URL
+- [आइसोलेशन और सुरक्षा](/sandboxes/security): एक सैंडबॉक्स दूसरे से कैसे अलग रहता है
+- AI SDK के डॉक्स में [टूल कॉलिंग](https://ai-sdk.dev/docs/ai-sdk-core/tools-and-tool-calling) और [स्ट्रीम रोकना](https://ai-sdk.dev/docs/advanced/stopping-streams)

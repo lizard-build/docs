@@ -1,0 +1,181 @@
+---
+title: "Coding-Agent im Hintergrund in Cloud-Sandboxes bauen"
+description: "Ihr eigenes Codex cloud oder Devin: Ein Issue startet eine Sandbox, Claude Code oder Codex arbeitet dort an Ihrem Repository, und Ihr Code öffnet einen Pull Request."
+---
+
+# Coding-Agent im Hintergrund
+
+Um einen Coding-Agenten zu bauen, der wie Codex cloud oder Devin im Hintergrund arbeitet, starten Sie für jede Aufgabe eine Sandbox. Klonen Sie das Repository hinein, schicken Sie die Aufgabe an Claude Code oder Codex, verfolgen Sie die Events, pushen Sie dann einen Branch und öffnen Sie einen Pull Request. Sie schreiben den Auslöser und einen Worker. Die Maschine, den Agenten und ein GitHub-Token für ein Repository stellt Lizard.
+
+## Welche Infrastruktur brauchen Sie? [#what-infrastructure-do-you-need]
+
+| Teil | Hier |
+|---|---|
+| Ein Auslöser: eine API-Route oder ein GitHub-Webhook | Ihr Server |
+| Eine Warteschlange und eine Datenbankzeile für jeden Lauf | Ihr Server |
+| Eine eigene Maschine für jeden Lauf | Eine Sandbox |
+| Ein Coding-Agent mit einem Modellkonto | Claude Code oder Codex, mit Ihrem Schlüssel |
+| Zugriff auf ein Repository | Ein GitHub-Token, das Lizard erstellt und erneuert |
+
+## 1. Agent und GitHub verbinden [#1-connect-the-agent-and-github]
+
+```bash
+lizard link --project my-project
+lizard agents add anthropic   # or: openai, for Codex
+npm install @lizard-build/sdk
+export LIZARD_API_KEY="liz_..."
+```
+
+Nutzen Sie einen [API-Schlüssel](/api-keys) ohne Scopes. Melden Sie sich bei Lizard mit GitHub an, und [installieren Sie die Lizard GitHub App](https://github.com/apps/lizardbuild/installations/select_target) für ein Repository, in das Sie pushen dürfen. Die App braucht Schreibzugriff auf Contents und Pull Requests. Wenn Sie ohne die App arbeiten möchten, [nutzen Sie ein eigenes Token](#own-token).
+
+## 2. Lauf starten [#2-start-a-run]
+
+`repo` klont das Repository nach `/workspace/your-app` und meldet `git` und `gh` an. Das SDK hat dafür keine Option, deshalb rufen Sie die REST-API über den Client auf.
+
+```ts filename="runs.ts"
+import { Lizard } from '@lizard-build/sdk';
+
+const lizard = new Lizard({ project: 'my-project' });
+
+type Sent = { promptId: string; conversationId: string };
+type Run = { sandboxId: string; dir: string; next: number } & Partial<Sent>;
+type Created = { sandboxId: string; repo: { fullName: string } };
+
+export async function startRun(repo: string, branch: string, task: string) {
+  const { sandboxId, repo: clone } = await lizard.platform.post<Created>(
+    '/api/sandboxes',
+    {
+      projectId: await lizard.projectId(),
+      template: 'claude', // or 'codex'
+      size: 'small',
+      timeoutMs: 2 * 60 * 60 * 1000,
+      repo,
+    },
+  );
+  const dir = `/workspace/${clone.fullName.split('/')[1]}`;
+  const sandbox = await lizard.connect(sandboxId);
+  const ready = await sandbox.process.exec(
+    'until [ -d "$DIR" ]; do sleep 1; done; cd "$DIR" && git switch -c "$BRANCH"',
+    { envs: { DIR: dir, BRANCH: branch } },
+  );
+  if (ready.exitCode !== 0) {
+    await sandbox.kill();
+    throw new Error(ready.stderr || 'Repository setup failed');
+  }
+  return sendPrompt({ sandboxId, dir, next: 0 }, task);
+}
+
+export async function sendPrompt(run: Run, prompt: string): Promise<Run> {
+  const { promptId, conversationId } = await lizard.platform.post<Sent>(
+    `/api/sandboxes/${run.sandboxId}/prompt`,
+    {
+      provider: 'claude', // or 'codex'
+      prompt,
+      cwd: run.dir,
+      conversationId: run.conversationId,
+    },
+  );
+  return { ...run, promptId, conversationId };
+}
+```
+
+`sendPrompt` kehrt sofort zurück, und der Agent arbeitet weiter. Speichern Sie den `Run` in Ihrer Datenbank: `next` ist die Nummer des letzten Events, das Sie gelesen haben. Die Sandbox wird nach zwei Stunden gelöscht. Wählen Sie also ein `timeoutMs`, das länger ist als die Aufgabe. In der Testphase ist eine Stunde das Maximum.
+
+Um einen Lauf aus einem Issue zu starten, rufen Sie `startRun('your-org/your-app', 'agent/issue-12', text)` auf, wenn GitHub das Event `issues` mit der Aktion `labeled` sendet. GitHub wartet 10 Sekunden auf eine Antwort. Stellen Sie den Job deshalb in Ihre Warteschlange, und antworten Sie, bevor die Arbeit beginnt. Prüfen Sie die Signatur, und nutzen Sie ein Label, das nur Ihr Team setzen kann: Wer einen Lauf startet, gibt einem Agenten Anweisungen, der pushen kann.
+
+## 3. Lauf verfolgen [#3-follow-the-run]
+
+Halten Sie keine Anfrage offen. Ein Worker fragt alle paar Sekunden nach den neuen Events, und jeder Server kann ab `next` weitermachen:
+
+```ts
+type AgentEvent = { type: string; promptId: string } & Record<string, string>;
+
+export async function follow(run: Run) {
+  const answer = await lizard.platform.get<{ events: AgentEvent[]; next: number }>(
+    `/api/sandboxes/${run.sandboxId}/events?after=${run.next}`,
+  );
+  run.next = answer.next; // save it
+  for (const e of answer.events) console.log(e.type, e.input ?? e.text ?? '');
+  const ends = ['finished', 'failed', 'interrupted'];
+  return answer.events.find(
+    (e) => e.promptId === run.promptId && ends.includes(e.type),
+  );
+}
+```
+
+`follow` gibt `undefined` zurück, solange der Agent arbeitet, und danach das letzte Event: `finished` mit `text`, `failed` mit `error` oder `interrupted` ohne beides.
+
+## 4. Pull Request öffnen und Sandbox löschen [#4-open-a-pull-request-and-delete-the-sandbox]
+
+```ts
+export async function openPullRequest(run: Run, title: string, body: string) {
+  const sandbox = await lizard.connect(run.sandboxId);
+  const pr = await sandbox.process.exec(
+    'git add -A && (git diff --cached --quiet || git commit -qm "$TITLE") &&' +
+      ' git push -qu origin HEAD &&' +
+      ' { gh pr view --json url -q .url 2>/dev/null ||' +
+      ' gh pr create --title "$TITLE" --body "$BODY"; }',
+    { workdir: run.dir, envs: { TITLE: title, BODY: body } },
+  );
+  if (pr.exitCode !== 0) throw new Error(pr.stderr);
+  return pr.stdout.trim(); // the address of the pull request
+}
+```
+
+Löschen Sie dann die Sandbox: `await (await lizard.connect(run.sandboxId)).kill()`. Titel und Text werden als Variablen übergeben, deshalb führt die Shell nie aus, was ein Modell oder ein Nutzer geschrieben hat. Commits tragen den Namen `Sandbox`, bis Sie `git config user.name` setzen.
+
+## 5. Dieselbe Konversation später fortsetzen [#5-continue-the-same-conversation-later]
+
+Soll der Agent Review-Kommentare beantworten, rufen Sie nach dem Pull Request `sandbox.pause()` statt `kill()` auf. Die Dateien und die Konversation bleiben erhalten. Wenn ein Kommentar kommt, setzen Sie die Sandbox fort und senden den nächsten Prompt:
+
+```ts
+const sandbox = await lizard.connect(run.sandboxId);
+await sandbox.resume();
+await sandbox.waitForStatus('running');
+await sandbox.setTimeout(2 * 60 * 60 * 1000); // two hours from now, on Pro
+run = await sendPrompt(run, 'Rename the function as the reviewer asked.');
+```
+
+Wenn der Agent fertig ist, pusht `openPullRequest` in denselben Branch und gibt dieselbe Adresse zurück.
+
+## Wie kommt das GitHub-Token sicher in die Sandbox? [#how-does-the-github-token-get-in-safely]
+
+Das Token öffnet nur das Repository in `repo`, gilt eine Stunde und wird erneuert, solange die Sandbox läuft. Es kann `.github/workflows` nicht ändern, außer Sie senden `repoWorkflows: true`. Der Agent kann es lesen. Schützen Sie deshalb Ihren Haupt-Branch auf GitHub: Dann kann der Agent Änderungen nur vorschlagen.
+
+### Eigenes Token nutzen [#own-token]
+
+[Speichern Sie ein GitHub-Token in einer Umgebung](/sandboxes/environments#github), und erstellen Sie die Sandbox mit dieser `environment` und ohne `repo`. `git` und `gh` sind dann angemeldet, und die Repositorys, die Sie angehakt haben, liegen in `/workspace`. Auch dieses Token kann der Agent lesen. Beschränken Sie es also auf die Repositorys, die er braucht.
+
+Damit das Token nicht auf der Festplatte der Sandbox liegt, speichern Sie keines, sondern geben es jedem `git`-Befehl mit, der es braucht:
+
+```ts
+const helper =
+  '!f() { echo username=x-access-token; echo "password=$GITHUB_TOKEN"; }; f';
+await sandbox.process.exec(
+  `git -c credential.helper='${helper}' clone https://github.com/your-org/your-app`,
+  { workdir: '/workspace', envs: { GITHUB_TOKEN: process.env.GITHUB_TOKEN! } },
+);
+```
+
+Pushen Sie auf dieselbe Weise. Code, den der Agent in der Sandbox hinterlassen hat, kann das Token während eines Pushs lesen. Beschränken Sie das Token also auf dieses eine Repository. Für den Pull Request rufen Sie die GitHub-API von Ihrem Server aus auf. Siehe [Isolation und Sicherheit](/sandboxes/security).
+
+## Was kostet eine Stunde Warten? [#what-does-an-hour-of-waiting-cost]
+
+Eine Small-Sandbox kostet $0.0162 pro Stunde, und die Zeit, in der der Agent auf das Modell wartet, zählt mit. Die Tokens bezahlen Sie beim Modellanbieter. Siehe [Preise](/sandboxes/pricing).
+
+## Wenn etwas nicht klappt [#if-something-goes-wrong]
+
+| Was Sie sehen | Was Sie tun |
+|---|---|
+| 409 `AGENT_NOT_CONNECTED` | Verbinden Sie einen Schlüssel in diesem Projekt: `lizard agents add anthropic`. |
+| 403 `ACCOUNT_SCOPE_REQUIRED` | Prompts brauchen einen API-Schlüssel ohne Scopes. |
+| 404 `GITHUB_REPO_NOT_REACHABLE` | Installieren Sie die Lizard GitHub App für das Repository. |
+| `No commits between main and …` | Der Agent hat nichts geändert. Lesen Sie seine letzte Antwort. |
+| `git push` wird direkt nach dem Fortsetzen abgelehnt | Lizard erneuert das Token innerhalb einer Minute. Versuchen Sie es noch einmal. |
+| 404 mitten in einem Lauf | Die Lebensdauer ist abgelaufen. Setzen Sie ein längeres `timeoutMs`. |
+
+## Siehe auch [#related]
+
+- [Agenten parallel](/sandboxes/guides/parallel-agents): viele Aufgaben oder viele Versuche an einer.
+- [Claude Code](/sandboxes/guides/claude-code) und [Codex](/sandboxes/guides/codex): dasselbe aus Ihrem Terminal.
+- [Agenten-Endpunkte](/rest-api/sandboxes#agents): alle Felder von Prompts und Events.

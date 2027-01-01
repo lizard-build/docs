@@ -1,0 +1,125 @@
+---
+title: "Если деплой не удался: сообщения об ошибках и причины"
+description: "Найдите сообщение из лога сборки или деплоя в Lizard и исправьте ошибку: порт не отвечает, сбой при запуске, клонирование, нет Dockerfile, отмена сборки."
+---
+
+# Если деплой не удался
+
+Начните с лога сборки. В нём есть сборка, запуск новой версии и, если приложение упало, его последние 50 строк:
+
+```bash
+lizard logs --build --service web
+```
+
+В дашборде откройте сервис и выберите деплой в разделе **Обзор**:
+
+![Детали развёртывания сервиса web: статус «Готово», триггер Git Push, ветка main и начало лога сборки](/images/service-deploys.webp)
+
+Затем найдите своё сообщение ниже. Неудачный деплой не останавливает приложение, у которого есть порт и нет тома: предыдущая версия продолжает работать.
+
+| Что в логе | Куда перейти |
+|---|---|
+| `Deploy is taking longer than expected` | [Проверка готовности не проходит](#never-healthy) |
+| `Deploy failed: CrashLoopBackOff` | [Приложение останавливается при запуске](#crash) |
+| `OOMKilled` | [Не хватает памяти](#out-of-memory) |
+| `Could not clone the repository` | [Lizard не может прочитать репозиторий](#clone) |
+| `not found` для `pnpm`, `bun`, папки или образа | [Сборка не удаётся](#build-fails) |
+| `Build cancelled: a newer deploy was triggered` | [Две сборки](#two-builds) |
+| Ошибок нет, но URL не работает | [Деплой прошёл, но ответа нет](#no-answer) |
+
+## Проверка готовности не проходит [#never-healthy]
+
+Сборка проходит, но лог заканчивается строкой `Deploy is taking longer than expected`: новая версия не успела стать готовой. У веб-приложений часто указан не тот порт. Сравните порт, который использует Lizard, с портом в вашем логе:
+
+```bash
+lizard port --service web
+lizard logs --service web
+```
+
+| Причина | Решение |
+|---|---|
+| Приложение слушает другой порт | Читайте порт из `PORT` или задайте его: `lizard port 8000 --service web`, затем `lizard redeploy --service web`. |
+| Приложение слушает `127.0.0.1` | Слушайте `0.0.0.0`. Например: `uvicorn main:app --host 0.0.0.0 --port $PORT`. |
+| Это не веб-приложение | Сделайте его [воркером](/deploy/workers): `lizard port 0 --service web`, затем разверните заново. |
+| Приложение долго запускается | Возможно, оно ещё запустится: проверьте `lizard ps`. Чтобы этого не было, сначала откройте порт, а потом загружайте данные. |
+
+Новый сервис из `lizard up` получает порт 3000, если ни `--port`, ни строка `EXPOSE` не задают другой. Приложения FastAPI, Django и Flask без Dockerfile используют порт 8000, PHP и `nginx` порт 80, а многие приложения на Java порт 8080.
+
+## Приложение останавливается при запуске [#crash]
+
+В логе есть `Deploy failed: CrashLoopBackOff`, затем код выхода и последние строки приложения. Сначала прочитайте эти строки.
+
+| Что в последних строках | Решение |
+|---|---|
+| Нет модуля или пакета | Добавьте его в `package.json` или `requirements.txt`. Приложениям Django и Flask там нужен `gunicorn`. |
+| Нет переменной, или URL базы данных пуст | [Задайте переменную](/variables) или см. [Значение пустое или старое](/variables#reference-not-applied). |
+| `bash: start.sh: No such file or directory` | Lizard не нашёл знакомого стека. Проверьте `rootDirectory` или добавьте [Dockerfile](/deploy/dockerfile). |
+| Ничего, а код выхода 0 | Программа завершилась. Веб-приложение или воркер должны работать постоянно. |
+
+Если сбой случился позже, выполните `lizard logs --restart latest --service web`.
+
+## Не хватает памяти [#out-of-memory]
+
+`OOMKilled (exit 137)` означает, что приложение заняло больше памяти, чем разрешает лимит. В [пробном периоде](/platform/limits#trial) доступно до 4096 MB на приложение. На Pro лимит можно поднять до 8192 MB:
+
+```bash
+lizard scale --service web --memory 8192
+```
+
+## Lizard не может прочитать репозиторий [#clone]
+
+| Что в логе | Решение |
+|---|---|
+| `branch "main" was not found` или `Remote branch main not found` | Ветка называется иначе: `lizard git checkout web master`. |
+| `the repository was not found` | Проверьте владельца и имя. |
+| `the repository needs authentication or access was denied` | Выполните `lizard git connect`. Если GitHub уже подключён, откройте на GitHub настройки Lizard GitHub App и дайте ему доступ к репозиторию. |
+| `the clone timed out` | Выполните `lizard redeploy --service web`. |
+
+## Сборка не удаётся [#build-fails]
+
+| Что в логе | Решение |
+|---|---|
+| `build context '…' does not exist in the source` | Неверный `rootDirectory`. Это путь от корня репозитория. |
+| `Dockerfile '…' not found` | `dockerfilePath` — это путь от `rootDirectory` или от корня, если тот пуст. |
+| `pnpm: not found` | Задайте обе команды: `lizard service set web --set buildCommand="pnpm run build" --set startCommand="pnpm start"`. |
+| `bun: not found` | Добавьте [Dockerfile](/deploy/dockerfile) на основе образа Bun. |
+| Образ вроде `python:3.11,<3-slim` или `node:lts/iron-slim` | Запишите в `.python-version` или `.nvmrc` просто число. См. [версии языков](/concepts/build-pipeline#runtime-versions). |
+| `neither 'setup.py' nor 'pyproject.toml' found` | Добавьте `requirements.txt` или `uv.lock` рядом с `pyproject.toml`. |
+| `Build timed out after 30 minutes` | Сократите сборку или собирайте в одном образе меньше. |
+| Ошибка вашего собственного скрипта сборки | Выполните ту же команду на своём компьютере в чистой копии репозитория. |
+
+После исправления в настройках выполните `lizard redeploy --service web`, если [сборка ещё не началась сама](#two-builds). После исправления в коде сделайте push или выполните `lizard up`.
+
+## Lizard использует не мой Dockerfile [#lizard-uses-another-dockerfile-than-mine]
+
+Если у сервиса задана команда сборки или запуска, Lizard пишет собственный Dockerfile. Для сервиса из GitHub он делает то же, если ваш Dockerfile только копирует собранные файлы. Чтобы использовать свой, задайте `dockerfilePath`: см. [Lizard не использует мой Dockerfile](/deploy/dockerfile#incomplete-dockerfile).
+
+## Две сборки [#two-builds]
+
+Лог первой сборки заканчивается строкой `--- Build cancelled: a newer deploy was triggered ---`. Ничего не сломалось: запустился второй деплой и заменил первый. Так часто бывает, когда вы выполняете `lizard redeploy` сразу после `lizard service set`.
+
+Изменение репозитория, ветки, `rootDirectory`, `dockerfilePath` или `buildCommand` само запускает сборку работающего сервиса. Выполняйте `lizard redeploy` только после изменений, которые ждут следующего деплоя, например порта или `startCommand`. Полный список есть в разделе [Что запускает сборку?](/concepts/build-pipeline#what-starts-a-build), а `lizard events` показывает, идёт ли сборка.
+
+## Деплой прошёл, но ответа нет [#no-answer]
+
+| Что вы видите | Причина и решение |
+|---|---|
+| HTTP 503 | Возможно, приложение на паузе. Выполните `lizard resume web`. |
+| Ответа нет, а `lizard port` показывает `worker mode` | Порт равен 0. Задайте настоящий: `lizard port 3000 --service web`, затем разверните заново. |
+| Старая версия | Последний деплой не удался, поэтому всё ещё работает предыдущая версия. Прочитайте лог сборки. |
+| Ваш домен не работает, а `onlizard.com` работает | См. [Домены и сеть](/networking#if-something-goes-wrong). |
+| Изменение в настройках не действует | Оно ждёт деплоя. Выполните `lizard redeploy --service web`. |
+
+## Команда отклонена [#a-command-is-refused]
+
+| Что вы видите | Что сделать |
+|---|---|
+| HTTP 402 со ссылкой на Checkout | У аккаунта нет тарифа. Выполните `lizard billing start`. |
+| `TRIAL_APP_LIMIT` или `TRIAL_ADDON_LIMIT` | Достигнут [лимит](/platform/limits) пробного периода. Удалите что-нибудь или перейдите на Pro. |
+| `The app is paused: resume it first` | `lizard resume web` |
+| `No prior build to redeploy` | У сервиса ещё нет кода. Выполните `lizard up` или подключите репозиторий. |
+| `config revision mismatch` | Кто-то изменил настройки одновременно с вами. Выполните команду ещё раз. |
+
+## Всё ещё не работает? [#still-stuck]
+
+Напишите в [Поддержку](/platform/support): укажите имена проекта и сервиса и последние строки лога сборки.

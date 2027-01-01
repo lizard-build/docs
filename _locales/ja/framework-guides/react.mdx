@@ -1,83 +1,98 @@
 ---
-description: "Lizard で Vite で構築した React アプリをデプロイします。dist をビルドし、port 80 で配信し、クライアントルートと公開 API 変数を設定して、デプロイしたアプリを確認します。"
+title: "Vite で作った React / Vue アプリをデプロイする"
+description: "Vite 製の React / Vue アプリを HTTPS で公開。Lizard が dist をビルドし nginx で配信します。ルーティング、VITE_ 変数も解説。"
 ---
 
-<span id="deploy-react-with-vite-on-lizard" />
+# React と Vue（Vite）
 
-# Lizard で React with Vite をデプロイ
+ブラウザで動く React や Vue のアプリを公開します。Lizard は `package.json` の `vite` を見つけて `build` スクリプトを実行し、`dist` フォルダを nginx で配信します。起動コマンドを書く必要はありません。
 
-Lizard は Vite を使用する React アプリをビルドし、その `dist/` ディレクトリを nginx 経由で port `80` で配信します。このガイドはブラウザでレンダリングされるアプリを対象としています。サーバーが必要な React ページについては、[Next.js ガイド](/framework-guides/nextjs)に従うか、選択した React フレームワーク向けの本番サーバーを用意してください。
+## デプロイする [#deploy]
 
-<span id="prepare-the-build" />
+[Lizard CLI](/install) と、Lizard のアカウント（Pro または 7 日間のトライアル）が必要です。`package.json` のあるフォルダで次を実行します。
 
-## ビルドを準備する
+```bash
+lizard up --service web
+```
 
-コミット済みの lockfile がある既存の React と Vite のプロジェクトを使用します。その `package.json` には本番ビルドスクリプトが必要です:
+Lizard はフォルダをアップロードしてビルドし、アプリのアドレスを表示します。代わりに `main` へのプッシュのたびにデプロイするには、[GitHub を接続](/deploy/github)し、リポジトリを追加します。
 
-```json
+```bash
+lizard git connect
+lizard add -r your-org/your-app -n web
+```
+
+## プロジェクトに必要なもの [#what-the-project-needs]
+
+`npm create vite@latest` で作ったプロジェクトは、そのままで動きます。
+
+```json filename="package.json"
 {
   "scripts": {
-    "dev": "vite",
-    "build": "vite build",
-    "preview": "vite preview"
+    "build": "vite build"
+  },
+  "devDependencies": {
+    "vite": "^8.2.2"
   }
 }
 ```
 
-スキャフォールドが `vite build` の前に TypeScript チェックを実行する場合は、そのチェックを維持してください。Vite のデフォルトの `dist` 出力ディレクトリはそのまま使用してください。カスタムの `build.outDir` を使う場合は、標準の検出パスが `dist` をコピーするため、それに対応する Dockerfile が必要です。
+- **ビルドスクリプト:** `tsc -b && vite build` のように、ほかの処理を足してもかまいません。
+- **出力フォルダ:** Vite のデフォルトの `dist` のままにします。`build.outDir` を変える場合は、自分で書いた [Dockerfile](/deploy/dockerfile) を追加します。
+- **ロックファイル:** `package-lock.json` か `yarn.lock` をコミットします。pnpm と Bun については、[パッケージマネージャー](/framework-guides/nodejs#package-managers)を参照してください。
+- **Node.js:** バージョン 22、または `.nvmrc` のメジャーバージョンです。
 
-| 設定 | 値 |
+Create React App で作ったアプリも動きます。Lizard は `react-scripts` を見つけて `build` を配信します。
+
+## クライアント側のルーティング [#client-routes]
+
+React Router と Vue Router では、`/account` へのリクエストにサーバーが `index.html` を返す必要があります。Lizard の nginx は、ファイルにもフォルダにも一致しないすべてのパスで同じように応答するので、下の階層のページを再読み込みしても表示されます。
+
+存在しないパスにも、ステータス 200 で `index.html` が返ります。「見つかりません」の画面はアプリ側で表示してください。検索エンジンに本当の 404 を返す必要がある場合は、ページを事前にビルドし、[ルーティングと 404](/framework-guides/static-sites#routes) を参照してください。
+
+## Vue [#vue]
+
+Vue でも手順は同じです。クライアント側のルーティングには `npm install vue-router` を実行し、Vite のベースパスをルーターに渡します。
+
+```ts filename="src/router/index.ts"
+import { createRouter, createWebHistory } from 'vue-router';
+
+export const router = createRouter({
+  history: createWebHistory(import.meta.env.BASE_URL),
+  routes: [
+    { path: '/', component: () => import('../views/HomeView.vue') },
+    { path: '/:path(.*)*', component: () => import('../views/NotFound.vue') },
+  ],
+});
+```
+
+`src/views` に 2 つのビューを作ります。`src/main.ts` で `./router` から `router` をインポートし、`createApp(App).use(router).mount('#app')` を呼び出します。`App.vue` のテンプレートに `<RouterView />` を置きます。
+
+ページをサーバーでレンダリングする場合は、Vue なら [Nuxt](/framework-guides/nuxt)、React なら [Next.js](/framework-guides/nextjs) を使います。
+
+## 変数を設定して API を呼び出す [#set-variables-and-call-an-api]
+
+Vite はビルド時に `VITE_*` の値をブラウザ用のコードに書き込みます。値は `import.meta.env.VITE_API_URL` で読み取ります。アプリを開いた人は誰でもこの値を見られるので、パスワードや秘密鍵は絶対に入れないでください。
+
+- **GitHub のサービス:** `lizard secrets set VITE_API_URL=https://api.example.com --service web` を実行します。Lizard は値をビルドに渡し、値が変わると再びビルドします。
+- **`lizard up`:** 値を `.env.production` に書き、ファイルをコミットします。git リポジトリの外では、`lizard up` は `.env` ファイルを送りません。値を変えたら、もう一度 `lizard up` を実行します。
+
+ブラウザは API を公開 HTTPS アドレスで呼び出します。`api.lizard.internal` のようなプライベートな名前は、サービスの間でしか使えません。API が別のドメインにある場合は、API の CORS 設定でアプリのアドレスを許可します。
+
+## うまくいかないとき [#if-something-goes-wrong]
+
+| 表示される内容 | 対処 |
 |---|---|
-| Detection | dependencies または dev dependencies 内の `vite` |
-| ビルド | `npm run build` |
-| Output | `dist/` |
-| Production server | nginx; Node の start スクリプトは不要 |
-| サービスポート | `80` |
+| 画面が真っ白で、スクリプトの中身が HTML になっている | Vite の `base` を `/` か、アプリを置くパスに設定する |
+| `import.meta.env.VITE_API_URL` が `undefined` になる | ビルド時に値がなかった。上の手順で設定し、もう一度デプロイする |
+| アプリが `localhost` を呼び出す | ビルドが開発用の値を使った。本番用の `VITE_API_URL` を設定する |
+| `Welcome to nginx!` | ビルドが `dist` 以外のフォルダに出力した。Vite の設定から `build.outDir` を削除する |
+| `pnpm: not found` または `bun: not found` | [パッケージマネージャー](/framework-guides/nodejs#package-managers)の手順に従う |
+| アプリが healthy にならない | サービスに `vite preview` などのビルドコマンドか起動コマンドが設定されている。`lizard service set web --set buildCommand= --set startCommand=` で両方を空にし、`lizard redeploy web` を実行する |
 
-<span id="test-locally" />
+## 関連ページ [#related]
 
-## ローカルでテストする
-
-```bash
-npm ci
-npm run build
-npm run preview
-```
-
-ローカルのプレビュー URL を開き、API を呼び出すページをテストします。preview コマンドはビルドをローカルで確認するためのものです。本番の start コマンドとして `vite preview` を設定しないでください。[Vite deployment](https://vite.dev/guide/static-deploy.html) を参照してください。
-
-<span id="deploy-the-source" />
-
-## ソースをデプロイする
-
-[CLI setup](/framework-guides#prepare-the-project) の後、`package.json` を含むディレクトリから実行します:
-
-```bash
-lizard init --name react-app
-lizard add --service web
-lizard up --service web --port 80
-lizard logs --build --service web --json
-lizard ps --json
-```
-
-ソースと lockfile をアップロードし、`node_modules/`、`dist/`、および secrets は除外します。静的検出パスを使うため、service build/start overrides は未設定のままにしてください。nginx コンテナは、development サーバーや preview サーバーが別の port を使っていても、`--port` で渡す port 80 で待ち受けます。
-
-<span id="connect-an-api" />
-
-## API を接続する
-
-API のブラウザから到達可能な HTTPS アドレスには、`VITE_API_URL` のような公開変数を使用します。これを `import.meta.env.VITE_API_URL` として読み取ります。`lizard up` では、Lizard はビルドに変数を渡しません。値は `.env.production` にコミットし（`.gitignore` で除外されていないことを確認してください）、変更したらもう一度アップロードしてください。[GitHub サービス](/deploy/github) では、[変数とシークレット](/variables) で設定すると、変更時にアプリが再ビルドされます。[ビルド時の変数](/concepts/build-pipeline#build-time-variables) を参照してください。データベース URL、API credential、または internal-only service address を `VITE_*` 変数で公開してはいけません。
-
-別オリジン上の API の場合は、許可する origin にフロントエンド URL を含めるよう設定してください。バックエンドサービス間で機能する private service hostname は、訪問者のブラウザでは解決されません。
-
-<span id="verify-routing" />
-
-## ルーティングを確認する
-
-公開中のアプリを開き、クライアントルートをたどってから、その URL を直接リロードします。デフォルトの静的サーバーは `index.html` にフォールバックするため、クライアントルーターが内部ルートをレンダリングできます。React アプリ側にも未知のパス用のルートを追加してください。このフォールバックは HTTP 200 を返します。実際の HTTP 404 レスポンスが必要なページでは、[静的ルートと404エラー](/framework-guides/static-routing) を使ってサーバーポリシーを選択してください。
-
-asset が HTML を返す場合やページが真っ白になる場合は、Vite の `base`、要求された asset URL、および出力ディレクトリを確認してください。アプリがいつまでも healthy にならない場合は、service port が `80` であることと、古い start-command override によって別のビルドパスが選ばれていないことを確認してください。
-
-検索に表示させたいページについては、最初の HTML レスポンスを確認してください。ブラウザレンダリングの shell には、検索エンジンや answer engine に読ませたいテキストが含まれていない場合があります。レスポンス内にそのテキストが必要な場合は、prerendering またはサーバーフレームワークを選択してください。
-
-2026 年 9 月 9 日のデプロイ確認とその制限については、[テスト済みバージョンとクラウド結果](/framework-guides/validation) を参照してください。
+- [Node.js](/framework-guides/nodejs): アプリが使う API をデプロイする
+- [ドメインとネットワーク](/networking): 独自ドメインを使う
+- [変数](/variables)
+- [検証済みバージョン](/framework-guides/validation)

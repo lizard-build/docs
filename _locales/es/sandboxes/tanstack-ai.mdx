@@ -1,0 +1,163 @@
+---
+title: "Sandbox de TanStack AI: Claude Code en la nube"
+description: "Usa Lizard como proveedor de sandboxes de TanStack AI: instala @lizard-build/tanstack-ai, ejecuta Claude Code con chat() y conserva un sandbox por hilo."
+---
+
+# TanStack AI
+
+`@lizard-build/tanstack-ai` convierte a Lizard en un proveedor de sandboxes para TanStack AI. Tu proceso de Node.js llama a `chat()` y transmite la respuesta. El agente de programación, como Claude Code, y todos los comandos que ejecuta se quedan en un sandbox de Lizard.
+
+Necesitas una cuenta de Lizard con Pro o con la prueba de 7 días, una [clave de API](/api-keys), Node.js 22.13 o posterior y una clave de API de Anthropic para Claude Code.
+
+## 1. Instala los paquetes [#1-install-the-packages]
+
+```bash
+npm install @lizard-build/tanstack-ai @tanstack/ai-sandbox@0.5 \
+  @tanstack/ai@0.71 @tanstack/ai-claude-code@0.9
+```
+
+No cambies estas versiones. El paquete de Lizard funciona con la serie 0.5 de `@tanstack/ai-sandbox`, no con 1.0 ni posteriores, y las otras dos versiones corresponden a esa serie.
+
+## 2. Define tus claves [#2-set-your-keys]
+
+```bash
+export LIZARD_API_KEY="liz_..."
+export LIZARD_PROJECT_ID="proj_123"
+export ANTHROPIC_API_KEY="sk-ant-..."
+```
+
+`LIZARD_PROJECT_ID` recibe el ID del proyecto, no su nombre. [Lizard CLI](/install) lo muestra con `lizard project list --json`.
+
+La clave de Lizard se queda en tu proceso. TanStack AI pasa `ANTHROPIC_API_KEY` a Claude Code en el sandbox, donde los comandos del agente pueden leerla, así que usa una clave con un límite de gasto.
+
+## 3. Ejecuta Claude Code en un sandbox [#3-run-claude-code-in-a-sandbox]
+
+```ts filename="agent.mts"
+import { lizardSandbox } from '@lizard-build/tanstack-ai';
+import { chat } from '@tanstack/ai';
+import { claudeCodeText } from '@tanstack/ai-claude-code';
+import {
+  defineSandbox,
+  defineWorkspace,
+  githubRepo,
+  withSandbox,
+} from '@tanstack/ai-sandbox';
+
+const sandbox = defineSandbox({
+  id: 'coder',
+  provider: lizardSandbox({ lifetimeMs: 1_800_000 }),
+  workspace: defineWorkspace({
+    source: githubRepo({ repo: 'octocat/Hello-World' }),
+    setup: ['curl -fsSL https://claude.ai/install.sh | bash'],
+  }),
+  lifecycle: { reuse: 'thread', snapshot: 'none', destroyOnComplete: true },
+});
+
+const stream = chat({
+  threadId: 'thread-1',
+  adapter: claudeCodeText('sonnet', {
+    claudeExecutable: '/root/.local/bin/claude',
+  }),
+  messages: [{ role: 'user', content: 'What is in this repository?' }],
+  middleware: [withSandbox(sandbox)],
+});
+for await (const chunk of stream) {
+  if (chunk.type === 'TEXT_MESSAGE_CONTENT') process.stdout.write(chunk.delta);
+}
+```
+
+```bash
+npx tsx agent.mts
+```
+
+La primera ejecución crea el sandbox, clona el repositorio en `/workspace` e instala Claude Code, lo que tarda de 10 a 20 segundos. `destroyOnComplete` elimina el sandbox cuando termina la ejecución.
+
+En una ruta web, devuelve `toServerSentEventsResponse(stream)` de `@tanstack/ai` en lugar del bucle.
+
+Para un repositorio privado, pasa `auth: { token }` a `githubRepo`. Para una carpeta vacía, usa `source: { type: 'none' }`.
+
+## Conserva un sandbox para un hilo [#keep-one-sandbox-for-a-thread]
+
+Quita `destroyOnComplete`, y el siguiente `chat()` con el mismo `threadId` encuentra el mismo sandbox con sus archivos. Elimínalo tú cuando termine el hilo:
+
+```ts
+await sandbox.destroy({ threadId: 'thread-1', runId: 'cleanup' });
+```
+
+Los archivos se conservan, pero Claude Code empieza una conversación nueva. Para continuar la anterior, guarda el `sessionId` del evento `claude-code.session-id` del primer stream y pásalo en `modelOptions: { sessionId }`.
+
+TanStack AI recuerda en la memoria de tu proceso qué sandbox tiene cada hilo. Si tienes más de un servidor, o para que esto se conserve tras un reinicio, escribe un `SandboxInstanceStore` sobre tu base de datos. Pásalo como `withSandbox(sandbox, { instances })` y agrega `store: instances` al objeto que pasas a `sandbox.destroy` y `sandbox.ensure`.
+
+## Ejecuta comandos sin un agente [#run-commands-without-an-agent]
+
+`ensure` devuelve el sandbox de un hilo, para que tu código pueda preparar archivos o comprobar el resultado:
+
+```ts
+const context = { threadId: 'thread-1', runId: 'run-1' };
+const box = await sandbox.ensure(context);
+
+await box.fs.write('example.py', 'print(6 * 7)');
+const run = await box.process.exec('python3 example.py');
+console.log(run.exitCode, run.stdout); // 0 42
+
+const server = await box.process.spawn('python3 -m http.server 8080');
+const { url, headers } = await box.ports.connect(8080);
+const page = await fetch(url, { headers });
+await server.kill();
+```
+
+Las rutas empiezan en `/workspace`. La URL de un puerto solo responde con los `headers` que vienen con ella. Para detener un comando antes, pasa `signal`, por ejemplo `AbortSignal.timeout(30_000)`.
+
+## Opciones [#options]
+
+Pasa estas opciones a `lizardSandbox`:
+
+| Opción | Valor predeterminado | Qué define |
+|---|---|---|
+| `size` | `'small'` | `'small'`, `'medium'` o `'large'`. La prueba no tiene Large |
+| `lifetimeMs` | `1_800_000` | Cuánto vive el sandbox, 30 minutos de forma predeterminada |
+| `commandTimeoutMs` | `600_000` | Cuánto puede durar un comando, también los comandos en segundo plano y el agente |
+| `workdir` | `'/workspace'` | La carpeta a la que equivale `/workspace` |
+| `projectId` | `LIZARD_PROJECT_ID` | El ID de tu proyecto |
+| `apiKey` | `LIZARD_API_KEY` | Tu clave de API |
+
+El sandbox empieza con la [plantilla](/sandboxes/templates) `interpreter`, que tiene Python, Node.js, git y `curl`, pero no npm. Los comandos se ejecutan como root. También recibe las variables del [entorno](/sandboxes/environments) predeterminado del proyecto, si lo hay.
+
+## ¿Cuándo se elimina el sandbox? [#when-is-the-sandbox-deleted]
+
+- **Al final de la ejecución**, con `destroyOnComplete: true`, también después de un error.
+- **Cuando detienes la ejecución** con `abortController` de `chat()`, con o sin `destroyOnComplete`. Esto también detiene al agente.
+- **Cuando llamas a `sandbox.destroy`.**
+- **Cuando se agota `lifetimeMs`**, incluso en medio de una ejecución. Un mensaje nuevo no lo amplía.
+
+Un sandbox Small cuesta $0.0162 por hora desde que se crea hasta que se elimina, con las esperas incluidas. Anthropic cobra los tokens.
+
+## Límites [#limits]
+
+- **Archivos:** `fs.read` y `fs.write` admiten 4 MiB por archivo. Mueve los archivos más grandes con un comando, como `curl`.
+- **Salida:** 10 MiB para stdout y otros 10 MiB para stderr. Un comando que imprime más se detiene.
+- **Entrada:** un comando no puede leer de stdin.
+- **Snapshots y forks:** no se admiten, así que cada sandbox nuevo vuelve a ejecutar `setup`. Deja `snapshot: 'none'`.
+- **Red:** el sandbox tiene acceso completo a internet. Una política con `network: 'deny'` falla antes de crear el sandbox. Para limitar los hosts, usa [Lizard SDK](/sandboxes/network).
+
+## Si algo sale mal [#if-something-goes-wrong]
+
+| Qué ves | Qué hacer |
+|---|---|
+| `npm error ERESOLVE` | npm tomó un paquete más nuevo de TanStack. Instala las versiones del paso 1 |
+| `Set LIZARD_PROJECT_ID or pass projectId.` | Pon en la variable el ID del proyecto |
+| `Project … not found` | `LIZARD_PROJECT_ID` debe ser el ID, no el nombre |
+| `setup step failed` | El mensaje indica el comando y su código de salida. El sandbox ya está eliminado |
+| No hay respuesta ni excepción | Busca en el stream un chunk de tipo `RUN_ERROR`. Su `message` indica el motivo |
+| `spawn /root/.local/bin/claude ENOENT` | Claude Code no está instalado en el sandbox. Revisa la línea `setup` del paso 3 |
+| `File exceeds the 4 MiB write limit.` | Descarga el archivo desde dentro del sandbox |
+| `Command output exceeded 10 MiB per stream.` | Envía la salida a un archivo |
+| `Sandbox is not running (paused)` | Reanúdalo con Lizard SDK: `Sandbox.connect(id)` y luego `resume()` |
+
+## Consulta también [#related]
+
+- [Claude Agent SDK](/sandboxes/claude-agent-sdk): el mismo agente sin TanStack AI, en TypeScript y Python
+- [Vercel AI SDK](/sandboxes/vercel-ai-sdk): dale a un modelo una herramienta que ejecuta código
+- [Claude Code en un sandbox](/sandboxes/guides/claude-code): ejecútalo desde tu terminal
+- [Aislamiento y seguridad](/sandboxes/security): qué separa un sandbox de otro
+- [Sandboxes en TanStack AI](https://tanstack.com/ai/latest/docs/sandbox/overview): la guía de TanStack

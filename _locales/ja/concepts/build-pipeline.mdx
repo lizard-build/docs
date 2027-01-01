@@ -1,102 +1,166 @@
 ---
-description: "Lizard がソースをコンテナイメージに変換する方法: 合成された Dockerfile、リポジトリの Dockerfile、または lizardpack の自動検出、そして何が再ビルドを引き起こすか。"
+title: "ビルドの仕組み: Dockerfile、コマンド、自動検出"
+description: "Lizard がコードを実行中のアプリにするまで。使う Dockerfile、検出されるもの、言語のバージョン、ビルド時の変数、キャッシュ、デプロイの状態を説明します。"
 ---
 
-<span id="build-pipeline" />
+# ビルドの仕組み
 
-# ビルドパイプライン
+Lizard は、自社のマシンでコードからコンテナイメージをビルドし、そのイメージを実行します。何も設定しなければ、ファイルを調べて Dockerfile を自動で作成します。
 
-ビルドは Lizard のビルドノード上で実行されます：**ローカルに Docker は不要です**。デプロイすると、プラットフォームは固定の判定順序に従って、ソースをどのようにコンテナイメージへ変換するかを決定し、その後そのイメージを分離された pod で実行します。すべての [container as a service](https://lizard.build/ja/blog/container-as-a-service) がイメージをビルドしてくれるわけではありません。このブログでは、このカテゴリにある 3 つの形態を比較しています。
+## Lizard が使うビルド方法 [#which-build-does-lizard-use]
 
-<span id="build-decision-order" />
+最初に一致したものが使われます。
 
-## ビルドの判定順序
+| 順序 | 条件 | Lizard がビルドするもの |
+|---|---|---|
+| 1 | サービスに `dockerfilePath` が設定されている | その Dockerfile |
+| 2 | サービスにビルドコマンドか起動コマンドがある | コマンドから作成した Dockerfile |
+| 3 | ビルドフォルダのルートに `Dockerfile` がある | その Dockerfile。GitHub サービスでは、[不完全なもの](/deploy/dockerfile#incomplete-dockerfile)は置き換えられる |
+| 4 | どれもない | スタックを検出する `lizardpack` が作成した Dockerfile |
 
-プラットフォームは次の順序で、ビルド戦略をちょうど 1 つ選びます:
+どれが使われたかは `lizard logs --build` に表示されます。
 
-1. **`dockerfilePath` のリポジトリ Dockerfile**：サービスに `dockerfilePath` が設定されている場合、ビルドコマンドや開始コマンドが設定されていても、その Dockerfile が変更されずに使用されます。`startCommand` が設定されていれば、実行時には Dockerfile の `ENTRYPOINT` と `CMD` がそれに置き換えられます。[Dockerfile でデプロイする](/deploy/dockerfile) を参照してください。
-2. **合成された Dockerfile**：それ以外で、サービスに `buildCommand` および/または `startCommand` が設定されている場合（または `lizard up --build-command` / `--start-command` 経由で渡された場合）、Lizard はそれらのコマンドから Dockerfile を生成します。lizardpack は呼び出されません。
-3. **ソース内の Dockerfile**：それ以外の場合、ビルドディレクトリのルートにある `Dockerfile` が使用されます（後述の GitHub の例外を参照）。
-4. **lizardpack 自動検出**：それ以外の場合、プラットフォームはビルドパック / Dockerfile ジェネレーターである **lizardpack** を実行します。
+## lizardpack が検出するもの [#what-does-lizardpack-detect]
 
-<span id="lizardpack-auto-detect" />
+`lizardpack` は次の順に調べ、最初に一致したものを使います。そのため、`go.mod` と `package.json` の両方があるリポジトリは Go としてビルドされます。
 
-### lizardpack 自動検出
+| スタック | 検出の条件 | 起動するもの | ポート |
+|---|---|---|---|
+| Hugo | Hugo の設定と `content/` | nginx | 80 |
+| Go | `go.mod` または `.go` ファイル | `./cmd` またはルートのバイナリ | 8080 |
+| Node.js | `package.json` があり、`deno.json` も `deno.jsonc` もない | `start` スクリプト、次に `main`、その次に `server.js`、`index.js`、`app.js`、`main.js`、`dist/index.js` | 3000 |
+| Python | `requirements.txt`、`pyproject.toml`、`Pipfile`、または `.py` ファイル | `Procfile` の `web:` 行、次に Django、その次に `app.py`、`main.py`、`server.py` | 8000 |
+| Rust | `Cargo.toml` | [Rust のガイド](/framework-guides/rust)を参照 | 8080 |
+| Ruby | `Gemfile` | `Procfile` の `web:` 行、次に `config.ru` があれば Rails か Puma、その次に `app.rb` か `main.rb` | 3000 |
+| PHP | `composer.json` または `.php` ファイル | Apache | 80 |
+| Java | `pom.xml`、`build.gradle`、`build.gradle.kts`、`mvnw`、または `gradlew` | ビルドした `.jar` | 8080 |
+| 静的ファイル | `index.html` | nginx | 80 |
 
-lizardpack はリポジトリを検査し、最適化されたマルチステージイメージをビルドします。サポートされるスタックは次の順序で照合されます:
+- **Node.js のフレームワーク:** Lizard は Next.js、Nuxt、Remix、Astro、SvelteKit、Docusaurus、VitePress、Vite、Create React App に対応しています。静的ビルドは nginx で配信します。
+- **Node.js のパッケージマネージャー:** npm と Yarn 1 はそのまま動きます。`build` スクリプトのある pnpm では、ビルドコマンドと起動コマンドを設定します。`build` スクリプトのある Bun や、Yarn 2 以降では、[Dockerfile](/deploy/dockerfile) を追加します。
+- **Python のパッケージ:** Lizard は `requirements.txt`、uv、Poetry、Pipenv からインストールします。通常の `pyproject.toml` だけのプロジェクトには、`requirements.txt` か `uv.lock` が必要です。
+- **Java:** Maven または Gradle のラッパー（`mvnw` または `gradlew`）をリポジトリに追加してください。
 
-**Hugo → Go → Node → Python → Rust → Ruby → PHP → Java → static**
+スタックごとの設定は、[フレームワークのガイド](/deploy#frameworks)にあります。合うものがなければ、[Dockerfile](/deploy/dockerfile) を書いてください。
 
-本番用スクリプト、アダプター、出力パス、ポートについては [フレームワークガイド](/framework-guides) を参照してください: [Hugo](/framework-guides/hugo)、[Go](/framework-guides/go)、Node ([Node.js](/framework-guides/nodejs)、[Next.js](/framework-guides/nextjs)、[Nuxt](/framework-guides/nuxt)、[SvelteKit](/framework-guides/sveltekit)、[Astro](/framework-guides/astro)、[React](/framework-guides/react)、[Vue](/framework-guides/vue)、[Docusaurus](/framework-guides/docusaurus)、[VitePress](/framework-guides/vitepress))、Python ([Django](/framework-guides/django)、[FastAPI](/framework-guides/fastapi)、[Streamlit](/framework-guides/streamlit))、Ruby ([Rails](/framework-guides/rails))。検出はプロジェクトファイルと依存関係を調べます。複数のプロバイダーに一致する場合は、この順序で選びます。Node.js や Python のバージョンを固定するには、[ランタイムバージョン](/deploy/runtime-versions) を参照してください。
+## 使われる言語のバージョン [#runtime-versions]
 
-この経路では:
+Lizard は、プロジェクトからバージョンを読み取ります。変更するには、ファイルを編集してもう一度デプロイします。
 
-- アップロードされたソース（`lizard up`）では、ルートの `Dockerfile` が常に書かれたとおりに使用されます。
-- GitHub ソースでは、ルートの `Dockerfile` は不完全に見えない限り、書かれたとおりに使用されます。不完全と見なされるのは、`build`、`dist`、`out`、`.next`、`public` を末尾のスラッシュなしで `COPY` していて（`COPY dist /usr/share/nginx/html`）、`npm`、`yarn`、`pnpm`、`bun`、`pip`、`pip3`、`bundle`、`cargo`、`go build`、`mvn`、`gradle` で始まる `RUN` 行がない場合です。その場合は lizardpack が代わりの Dockerfile を生成します。
-- Dockerfile がない場合は、lizardpack が生成します。
-- **開始コマンド** は自動検出されます: `Procfile` `web:` の行（Python/Ruby）または `package.json` `scripts.start`（Node）が自動的に検出されます。Django、Flask、FastAPI がそれぞれ必要とする正確な行については、[Pythonアプリホスティング](https://lizard.build/ja/blog/python-app-hosting) を参照してください。
-- **ポート** は `EXPOSE`、フレームワークのデフォルト、または明示的な `PORT` 環境変数から推定されます。
+| 言語 | ファイル（最初に一致したものを使用） | ファイルがない場合 |
+|---|---|---|
+| Node.js | `.nvmrc`、`.node-version`、`.tool-versions`、`package.json` の `engines.node` | 22 |
+| Python | `.python-version`、`.tool-versions`、`pyproject.toml` の `requires-python` | 3.13 |
+| Go | `go.mod` の `go` 行 | 1.24 |
+| Ruby | `.ruby-version`、`Gemfile` の `ruby` 行 | 3.4 |
 
-> **注意:** GitHub ソースでは、事前ビルド済みの出力をコピーし（`COPY dist /dest`）、パッケージマネージャーの `RUN` ステップがない Dockerfile は、不完全と見なされ、lizardpack によって再生成されます。実際のビルドステップを追加するか、`dockerfilePath` を設定してそのまま使用するよう強制してください。[Dockerfile の変更が反映されない](/deploy/troubleshooting/incomplete-dockerfile) を参照してください。
-
-<span id="what-triggers-a-rebuild" />
-
-## 何が再ビルドを引き起こすか
-
-| アクション | Rebuilds? |
-|--------|-----------|
-| 追跡対象ブランチへの `git push` | ✅ GitHub webhook 経由 |
-| `lizard redeploy` / `lizard up` | ✅ 明示的 |
-| `VITE_*` または `NEXT_PUBLIC_*` 変数の変更 | ✅ 稼働中のサービスを再ビルドします。値がいつビルドに渡されるかは [ビルド時の変数](#build-time-variables) を参照してください |
-| ビルドフィールド（`repoUrl`、`branch`、`sourceType`、`buildCommand`、`dockerfilePath`、`rootDirectory`）の `service set` | ✅ 稼働中のサービスは自動的に再ビルド。それ以外は `lizard redeploy` を実行 |
-| ランタイム専用フィールド（`startCommand`、`preDeployCommand`、`containerPort`、`watchPatterns`）の `service set` | ❌ 適用するには `lizard redeploy` を実行 |
-| その他の環境変数 / シークレットの変更 | ❌ クイック再起動で適用（再ビルドなし） |
-
-> **二重にビルドしないでください。** 稼働中のサービスでビルドフィールドを変更する `service set` の後は、再ビルドが自動で始まります：その後に `lizard redeploy` を続けないでください。そのビルドがキャンセルされ、最初からやり直しになります ([理由](/deploy/troubleshooting/double-build))。クラッシュしたサービスや一度もデプロイされていないサービスは、自動では再ビルドされません。`lizard redeploy` を実行してください。
-
-<span id="build-time-variables" />
-
-## ビルド時の変数
-
-Lizard は次の 2 つの場合に、`VITE_*` と `NEXT_PUBLIC_*` 変数を `ENV` 行として Dockerfile に書き込みます:
-
-- `dockerfilePath` のない GitHub サービス: lizardpack の Dockerfile、またはリポジトリのルートの `Dockerfile` に書き込まれます。
-- `buildCommand` または `startCommand` があり、合成された Dockerfile が Node のビルドであるサービス。
-
-ビルドコマンドも開始コマンドもなしに `lizard up` でデプロイしたサービスには、ビルド時に Lizard の変数は渡されません。`COMMIT_SHA` 以外のビルド引数はどのサービスにも渡されないため、Dockerfile 内の `ARG` は空のままになります。`lizard up` で公開値を使うには、`.env.production` にコミットする（`.gitignore` で除外されていないか確認してください）、Dockerfile に書き込む、または Node のサーバーアプリなら `buildCommand` と `startCommand` の両方を設定する、のいずれかを行ってください。
-
-<span id="watching-a-build" />
-
-## ビルドを監視する
-
-ビルドログは `lizard up` 中にストリーミングされます。どのサービスでも:
+PHP は 8.4、Java は 21 です。
 
 ```bash
-lizard logs --build            # the most recent build's logs
-lizard events                  # deploy history + replica status
+echo 24 > .nvmrc              # Node.js 24
+echo 3.12 > .python-version   # Python 3.12
 ```
 
-ビルドが失敗した場合は、`lizard logs --build` を読み、原因を修正し（リポジトリ内、または `lizard service set` 経由で `buildCommand` / `startCommand` を調整して）、その後 `lizard redeploy` を実行してください。
+数字だけを書いてください。Lizard は、Node.js ではメジャーバージョン、ほかの言語ではメジャーとマイナーを使い、パッチは最新のものにします。次の書き方では、その名前のイメージが存在しないため、ビルドが失敗します。
 
-<span id="runtime-notes" />
+- `.nvmrc` の `lts/iron`
+- `.ruby-version` の `ruby-3.4.1`。`3.4.1` と書いてください
+- `requires-python = ">=3.11,<3.14"` や、`engines.node` の `>=18 <23` のような上限付きの範囲。優先して読まれる `.python-version` か `.nvmrc` ファイルを追加してください
 
-## ランタイムに関する注意
+バージョンファイルは、自分の Dockerfile と、コマンドからのビルドには適用されません。Dockerfile では `FROM` で決まります。
 
-- **Docker の `HEALTHCHECK` はありません。** ランタイムは Docker の healthcheck ループを実行しないため、`HEALTHCHECK` ディレクティブは無視されます。代わりに Lizard はポートに対して TCP プローブを実行します（[worker mode](/deploy/workers) ではスキップされます）。
-- **求められていないのに Dockerfile を書かないでください。** lizardpack はほとんどのスタックを自動検出します：まずデプロイを試し、自動ビルドが合わない場合にのみ Dockerfile を追加する（または `dockerfilePath` を設定する）ようにしてください。
+## ビルド、起動、デプロイ前のコマンド [#build-start-and-pre-deploy-commands]
 
-<span id="build-configuration-reference" />
+```bash
+lizard service set web \
+  --set buildCommand="pnpm run build" \
+  --set startCommand="pnpm start"
+```
 
-## ビルド設定リファレンス
+最初の 2 つのどちらかがあると、Lizard はコマンドから Dockerfile を作成します。イメージはコマンドの最初の単語で決まります。
 
-| フィールド | 説明 |
-|-------|-------------|
-| `buildCommand` | アプリをビルドするコマンド → `dockerfilePath` が設定されていない限り、**合成された Dockerfile** 経路を選択 |
-| `startCommand` | ランタイムでアプリを起動するコマンド。イメージの `ENTRYPOINT` と `CMD` を置き換えます |
-| `preDeployCommand` | すべてのコンテナの起動時（レプリカごと、再起動ごと）に、`startCommand` の前に実行されます。`startCommand` が設定されている場合のみ実行されます。何度実行しても、同時に実行しても安全なようにしてください |
-| `dockerfilePath` | **そのまま**使用する、リポジトリ内 Dockerfile へのパス。イメージのビルドでは `buildCommand` / `startCommand` より優先されます |
-| `rootDirectory` | ビルド元のサブディレクトリ（モノレポ） |
-| `watchPatterns` | 一致するパスが変更された場合のみ再デプロイ |
-| `containerPort` | アプリが listen する TCP ポート（デフォルト `3000`; `0` = [worker](/deploy/workers)） |
+| コマンドの最初の単語 | イメージ | インストールするもの |
+|---|---|---|
+| `go` | Go 1.24 | Go モジュール |
+| `python`、`python3`、`uv`、`gunicorn`、`uvicorn` | Python 3.13 | `requirements.txt` または `pyproject.toml` |
+| その他 | Node.js 22 と pnpm 9 | ロックファイルに応じて pnpm、Yarn、npm を使う |
 
-これらはいずれも `lizard service set <svc> --set <field>=<value>` で設定できます。フィールドをクリアするには、`--set buildCommand=` のように空の値を指定します。[`lizard service`](/cli/service) を参照してください.
+Python のイメージに `pip` はありますが、`uv` はありません。
+
+| 設定 | 動作 |
+|---|---|
+| `buildCommand` | アプリをビルドする |
+| `startCommand` | アプリを起動する。自分の Dockerfile を使う場合も、イメージの起動コマンドを置き換える |
+| `preDeployCommand` | どのレプリカでも、コンテナが起動するたびに `startCommand` の前に実行する。`startCommand` が必要。ロックを取得するマイグレーションなど、同時に 2 回実行しても安全なものにする |
+| `rootDirectory` | ビルドするフォルダ。[モノレポ](/deploy/github#monorepos)で使う |
+
+設定を消去するには、空の値を渡します: `--set buildCommand=`。
+
+## ビルド時の変数 [#build-time-variables]
+
+`VITE_` または `NEXT_PUBLIC_` で始まる変数はブラウザのコードに入るため、ビルド時に必要です。`dockerfilePath` が設定されていなければ、Lizard は次の 2 つの場合にこれらをビルドに渡します。
+
+- サービスが GitHub からデプロイされ、ビルドコマンドも起動コマンドもない
+- サービスにビルドコマンドか起動コマンドがあり、Node.js でビルドする
+
+コマンドを設定せずに `lizard up` を使う場合は、これらの値を `.env.production` に書き、ファイルをコミットします。もともと公開される値です。サービスのほかの変数は、ビルドに渡されません。
+
+## ビルドが始まるきっかけ [#what-starts-a-build]
+
+| 操作 | 動作 |
+|---|---|
+| [ブランチへのプッシュ](/deploy/github)、`lizard up`、`lizard redeploy` | ビルドしてデプロイする。自動デプロイがオフ、アプリが一時停止中、または変更したファイルが `rootDirectory` にも `watchPatterns` にもない場合、プッシュではビルドしない |
+| リポジトリ、ブランチ、`rootDirectory`、`dockerfilePath`、`buildCommand`、`VITE_` または `NEXT_PUBLIC_` の変数を変更する | 実行中のサービスはすぐにビルドする。動いていない場合や、同じコマンドで CPU かメモリを設定した場合は、`lizard redeploy` を実行する |
+| `startCommand`、`preDeployCommand`、ポートを変更する | 次のデプロイのために保存される。`lizard redeploy` を実行する |
+| CPU、メモリ、その他の変数を変更する | ビルドなしで、アプリが新しい値で再起動する |
+
+新しいデプロイは、まだ実行中のビルドをキャンセルします。
+
+## ビルドから公開まで [#deployment-states]
+
+1. Lizard がイメージをビルドします。ビルドが失敗した場合、実行中のバージョンはそのままです。
+2. 新しいバージョンが起動します。ポートがありボリュームのないアプリでは、古いバージョンが応答し続けます。[ワーカー](/deploy/workers)や[ボリューム](/deploy/volumes)のあるアプリは先に停止するので、短い間止まります。
+3. Lizard が 2 秒ごとにポートに接続します。アプリが接続を受け付けると、トラフィックが新しいバージョンに移ります。
+4. アプリの準備が 30 秒以内に整わないと、デプロイは失敗します。ボリュームのあるアプリは 60 秒、ワーカーは 150 秒です。古いバージョンを残していたアプリは、そのバージョンで応答し続けます。
+
+接続を受け付けても、アプリが正しく応答するとは限りません。デプロイのあとに URL を開いて確認してください。
+
+| 状態 | 意味 |
+|---|---|
+| `pending` | ビルドの開始を待っている |
+| `building` | Lizard がイメージをビルドしている |
+| `deploying` | イメージができ、新しいバージョンが起動している |
+| `done` | 新しいバージョンが公開されている |
+| `failed` | ビルドまたは起動に失敗した |
+| `cancelled` | 新しいデプロイに置き換えられた |
+
+履歴は [`lizard events`](/observability#events) で確認できます。
+
+## 古いバージョンに戻す [#go-back-to-an-older-version]
+
+コミットを取り消してプッシュするか、REST API で GitHub サービスの以前のコミットをビルドします。
+
+```bash tab=rest
+SERVICE_ID=...   # the id that `lizard service show web` prints
+COMMIT_SHA=...   # the full commit ID
+curl -X POST https://lizard.build/api/apps/$SERVICE_ID/redeploy \
+  -H "Authorization: Bearer $LIZARD_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d "{\"commitSha\": \"$COMMIT_SHA\"}"
+```
+
+サービスに Dockerfile もコマンドもない場合、Lizard はこのときもブランチの最新コミットからスタックを検出します。次のプッシュでは、また最新のコミットがビルドされます。アップロードしたアプリの場合は、古いコードから `lizard up` を実行します。
+
+## ビルドのキャッシュと上限 [#build-cache-and-limits]
+
+- ビルドは CPU とメモリを使い、[実行中のアプリと同じ料金](/platform/billing#resource-rates)で課金されます。
+- Lizard は、ダウンロードしたパッケージとイメージのレイヤーを、同じアプリのビルドの間で残します。7 日間使われなかったキャッシュは削除します。使っている容量に料金がかかります。[この期間を短くすることも、キャッシュを削除することもできます](/ci/cache#clear)。
+- ビルドは 30 分で止まります。
+- ビルドログには、最初の 2 MB が残ります。
+
+## 関連ページ [#related]
+
+- [Dockerfile からデプロイ](/deploy/dockerfile): ポート、ビルド引数、公開イメージ
+- [GitHub からデプロイ](/deploy/github): ブランチ、モノレポ、パス
+- [変数](/variables): アプリが起動時に受け取るもの
+- [失敗したデプロイを直す](/deploy/troubleshooting): エラーメッセージから探す

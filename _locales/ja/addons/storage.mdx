@@ -1,120 +1,139 @@
 ---
-title: "Managed Object Storage: S3互換バケット"
-description: "アップロード、アセット、バックアップ向けの S3互換オブジェクトストレージ。lizard add s3 を 1 回実行するだけで、プライベートな default バケットと接続変数を取得できます。"
+title: "Managed Object Storage: S3 互換のバケット"
+description: "Lizard に S3 互換のバケットを作成し、TypeScript、Python、CLI からアップロード。非公開ファイルのリンク共有と公開設定も解説。"
 ---
-
-<span id="managed-object-storage" />
 
 # Managed Object Storage
 
-Lizard (lizard.build) の Managed Object Storage は、アップロード、アセット、バックアップ向けの S3互換ストレージです。`lizard add s3` を実行すると、**`default` という名前のプライベートバケット** と、`S3_ENDPOINT` から `S3_REGION` までの 5 つの変数が作成されます。これらの変数は、パス形式のアドレス指定を使う任意の AWS SDK で利用できます。各 Managed Object Storage アドオンは最大 16 GiB まで保存でき、保存したバイト数に対して料金を支払います。認証なしでファイルを配信するには、ダッシュボードの S3 browser からバケットを公開状態にしてください。概要と料金については、[Managed Object Storage のページ](https://lizard.build/ja/object-storage) を参照してください。
+アップロード、画像、エクスポート、バックアップを S3 互換のバケットに保存します。AWS SDK から使えます。[Lizard CLI](/install) と、アプリのあるプロジェクトが必要です。ここではアプリの名前を `web` とします。
 
-<span id="provision" />
-
-## プロビジョニング
+## 1. ストレージを作成する [#1-create-the-storage]
 
 ```bash
 lizard add s3
 ```
 
-最初の S3 アドオンの名前は `s3` なので、`${{s3.S3_ENDPOINT}}` などもすぐに使えます。
+`s3` という名前のストレージができ、非公開のバケット `default` が 1 つ入っています。
 
-<span id="environment-variables" />
-
-## 環境変数
-
-| 変数 | 説明 |
-|----------|-------------|
-| `S3_ENDPOINT` | S3互換エンドポイント URL |
-| `S3_DEFAULT_BUCKET` | 自動作成されるバケット名 (`default`) |
-| `S3_ACCESS_KEY_ID` | アクセスキー |
-| `S3_SECRET_ACCESS_KEY` | シークレットキー |
-| `S3_REGION` | リージョン |
-
-<span id="connect-a-service" />
-
-## サービスを接続
+## 2. アプリを接続する [#2-connect-your-app]
 
 ```bash
 lizard secrets set \
   S3_ENDPOINT='${{s3.S3_ENDPOINT}}' \
+  S3_REGION='${{s3.S3_REGION}}' \
   S3_DEFAULT_BUCKET='${{s3.S3_DEFAULT_BUCKET}}' \
   S3_ACCESS_KEY_ID='${{s3.S3_ACCESS_KEY_ID}}' \
   S3_SECRET_ACCESS_KEY='${{s3.S3_SECRET_ACCESS_KEY}}' \
-  S3_REGION='${{s3.S3_REGION}}' \
-  --service api
-lizard redeploy --service api
+  --service web
 ```
 
-<span id="using-an-aws-sdk" />
+アプリ `web` が、5 つの変数を受け取って再起動します。
 
-## AWS SDKを使用する
+## 3. ファイルをアップロードする [#3-upload-a-file]
 
-エンドポイントは S3互換です。**path-style** アドレッシングを設定してください:
+Node.js では `@aws-sdk/client-s3`、Python では `boto3` をインストールします。下のように、パス形式のアドレスを有効にします。有効にしないと、Node.js の SDK がバケット名をホスト名に入れ、リクエストが失敗します。サンプルは、現在のフォルダのファイル `june.pdf` をアップロードします。
 
 ```ts
-import { S3Client } from "@aws-sdk/client-s3";
+import { readFile } from 'node:fs/promises';
+import { PutObjectCommand, S3Client } from '@aws-sdk/client-s3';
 
 const s3 = new S3Client({
   endpoint: process.env.S3_ENDPOINT,
   region: process.env.S3_REGION,
-  forcePathStyle: true, // required
+  forcePathStyle: true,
   credentials: {
     accessKeyId: process.env.S3_ACCESS_KEY_ID!,
     secretAccessKey: process.env.S3_SECRET_ACCESS_KEY!,
   },
 });
+
+await s3.send(new PutObjectCommand({
+  Bucket: process.env.S3_DEFAULT_BUCKET,
+  Key: 'reports/june.pdf',
+  Body: await readFile('june.pdf'),
+  ContentType: 'application/pdf',
+}));
 ```
 
-<span id="public-files" />
+```python
+import os
+import boto3
+from botocore.config import Config
 
-## 公開ファイル
+s3 = boto3.client(
+    "s3",
+    endpoint_url=os.environ["S3_ENDPOINT"],
+    region_name=os.environ["S3_REGION"],
+    aws_access_key_id=os.environ["S3_ACCESS_KEY_ID"],
+    aws_secret_access_key=os.environ["S3_SECRET_ACCESS_KEY"],
+    config=Config(s3={"addressing_style": "path"}),
+)
 
-バケットはデフォルトでプライベートです。**公開した** バケット内のオブジェクトは、認証なしで次の 2 つの方法で配信されます:
-
-1. **Gateway URL** (ダッシュボードに表示):
-   ```
-   https://s3-<region>.onlizard.com/<addonId>/<bucket>/<key>
-   ```
-   `<region>` は `S3_REGION` の値 (`eu-west-1` または `us-east-1`) です。
-2. **Platform proxy** (ダッシュボードのホスト。長期間有効な immutable キャッシュヘッダー付き):
-   ```
-   <dashboard-host>/api/s3/<addonId>/public/<bucket>/<key>
-   ```
-
-`default` バケットを公開状態にすると、そのオブジェクトは次の URL で配信されます:
-
+s3.upload_file(
+    "june.pdf",
+    os.environ["S3_DEFAULT_BUCKET"],
+    "reports/june.pdf",
+    ExtraArgs={"ContentType": "application/pdf"},
+)
 ```
-<dashboard-host>/api/s3/<addonId>/public/default/<key>
-```
-
-S3 browser には、バケットごとに 2 つのスイッチがあります。**公開表示** (Public view) をオンにすると、誰でもオブジェクトを読めます。**公開編集** (Public edit) をオンにすると、誰でもオブジェクトをアップロード・削除できます。誰が変更してもよいバケットだけでオンにしてください。
-
-プライベートバケットのオブジェクトを一定期間だけ共有するには、一時リンクを発行します。リンクは期限が切れるまで認証情報なしで使えます (デフォルトは 1 時間、最長 7 日):
 
 ```bash
-lizard s3 url report.pdf --expires 86400
+lizard s3 upload june.pdf --key reports/june.pdf
+lizard s3 list --prefix reports/
 ```
 
-AWS SDK で作成した presigned URL も使えます。
+ダッシュボードでストレージを開くと、ファイルのアップロード、ダウンロード、削除と、バケットの追加ができます。
 
-<span id="browse-objects" />
+## 非公開ファイルを 1 つ共有する [#share-one-private-file]
 
-## オブジェクトの参照
+期限が切れるまでキーなしで使えるリンクを作成します。CLI の場合:
 
-ダッシュボードで **S3 browser** (`lizard open`) を開くと、オブジェクトのアップロードと削除、フォルダーの作成、バケットの public/private の切り替えを行えます。CLI では、`lizard s3 upload <file>` でファイルをアップロードし、`lizard s3 list` でオブジェクトを一覧表示し、`lizard s3 url <key>` で一時リンクを発行できます。[`lizard s3`](/cli/s3) を参照してください。
+```bash
+lizard s3 url reports/june.pdf --expires 86400
+```
 
-> **Bucket ACL の変更** (バケットを public/private にすること) はまだ CLI ではできません：ダッシュボードから管理してください。
+時間は秒で指定します。省略すると 1 時間、最大 7 日です。AWS SDK の署名付き URL も使えます。
 
-<span id="storage-limit" />
+## バケットを公開する [#make-a-bucket-public]
 
-## ストレージの上限
+ダッシュボードでストレージを開き、バケットの**公開表示**をオンにします。すると、誰でも次のアドレスでファイルを読み取れます。
 
-各 Managed Object Storage アドオンは、`default` バケットと作成した他のバケットを合わせて最大 16 GiB のオブジェクトを保存できます。別のアドオン (`lizard add s3`) には別に 16 GiB があります。料金は予約したサイズではなく、保存したバイト数に対して発生します。`lizard scale --storage` ではこの上限は変わりません。
+```text
+https://s3-us-east-1.onlizard.com/<storage-id>/default/reports/june.pdf
+```
 
-<span id="see-also" />
+アドレスは、`S3_ENDPOINT` の値、バケット、キーの順です。Web サイトの画像には、代わりに `https://lizard.build/api/s3/<storage-id>/public/default/<key>` を使います。このアドレスのファイルは、ブラウザが 1 年間保持することがあるので、内容を変えたファイルには新しい名前を付けてください。
 
-## 関連項目
+> **公開編集**をオンにすると、誰でもファイルをアップロードし、削除できます。それが目的でないかぎり、オフのままにしてください。
 
-- [Managed Addons](/addons)：命名、参照、ダッシュボードのブラウザーについて。
-- [サービス間参照](/variables/references)：参照構文と解決方法。
+この操作用の CLI コマンドはありません。REST API では、`acl` に `private`、`public-read`、`public-read-write` のどれかを指定します。`projectId` は[リンクしたフォルダ](/cli/projects#lizard-link)で `lizard status --json` を、ストレージの `id` は `lizard service show s3` を実行すると表示されます。
+
+```bash tab=rest
+curl -X PUT \
+  "https://lizard.build/api/projects/$PROJECT_ID/addons/$S3_ID/s3/buckets/default/acl" \
+  -H "Authorization: Bearer $LIZARD_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{"acl": "public-read"}'
+```
+
+## 上限 [#limits]
+
+- 1 つのストレージには、すべてのバケットの合計で 16 GiB まで保存できます。もう一度 `lizard add s3` を実行すると、さらに 16 GiB 使えます。
+- 料金は、保存した量と送信トラフィックに対して、[公開されている料金](/platform/billing#resource-rates)でかかります。
+- エンドポイントは公開のものだけで、同じプロジェクトのアプリからも公開エンドポイントを使います。一時停止はできません。
+- 削除したファイルはゴミ箱に入りません。
+
+## うまくいかないとき [#if-something-goes-wrong]
+
+| 表示される内容 | 対処 |
+|---|---|
+| SDK が `default.s3-us-east-1.onlizard.com` のようなホストを見つけられない | `forcePathStyle: true` を設定する。Python では `addressing_style: "path"` を設定する。 |
+| HTTP 403 | バケットが非公開か、キーが間違っている。`lizard s3 url` のリンクを使うか、5 つの変数を確認する。 |
+| 変数が空 | [値が空か古い](/variables#reference-not-applied)を参照。 |
+
+## 関連ページ [#related]
+
+- [`lizard s3`](/cli/storage#lizard-s3): すべてのオプション。
+- [アプリのボリューム](/deploy/volumes): 1 つのアプリ専用のディスク。
+- [バックアップと復元](/platform/storage-and-recovery): Lizard が保持するものと期間。
+- [変数](/variables): 参照の仕組み。

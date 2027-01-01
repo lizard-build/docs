@@ -1,115 +1,150 @@
 ---
-description: "Скриптируйте Lizard CLI: --json для каждой команды, построчные события для стриминговых сборок, обнаружение схемы и токеновая авторизация в CI."
+title: "Вывод JSON в Lizard CLI для скриптов и агентов"
+description: "Lizard CLI в скриптах, CI и агентах для кода: когда он выводит JSON, как выглядят ошибки, какие есть коды выхода и коды ошибок, какие команды выводят поток."
 ---
 
-<span id="json--automation" />
+# Вывод JSON
 
-# JSON и автоматизация
-
-CLI создан для скриптинга. Передавайте `--json` для машиночитаемого вывода, управляйте из CI с помощью токена и обнаруживайте схему любой команды в рантайме.
-
-Другой читатель этого вывода — ИИ-агент для кодинга — [деплой из Claude Code](https://lizard.build/ru/blog/deploy-from-claude-code#check-the-result-from-the-outside) показывает JSON-команды для логов, которые он запускает, чтобы проверить деплой.
-
-<span id="--json-everywhere" />
-
-## `--json` везде
-
-Добавляйте `--json` к любой команде для структурированного вывода. CLI также автоматически переключается на JSON, когда stdout не является TTY.
+Большинство команд выводят JSON с флагом `--json` или когда stdout не терминал. Данные идут в stdout. Ход работы, пояснения и предупреждения идут в stderr.
 
 ```bash
-lizard ps --json
-lizard secrets list --json
-lizard metrics --json
+lizard sandbox list --json
+lizard ps | jq '.apps[].name'    # a pipe also gets JSON
 ```
 
-<span id="streaming-commands" />
+Есть исключения:
 
-### Команды со стримингом
+- `lizard run`, `lizard sandbox exec`, `lizard sandbox files cat` и `lizard browser download <id> <name> -o -` выводят результат или файл как есть, даже с `--json`.
+- `lizard service show` и `lizard config apply --dry-run` всегда выводят JSON.
+- `lizard skills get`, `lizard browser cdp`, `lizard browser upload`, `--help` и `--version` выводят JSON только с `--json`, в том числе в пайпе.
 
-Для стриминговых команд (`lizard up` без `--detach`) `--json` выдаёт **один JSON-объект на строку**:
+## Ошибки [#errors]
 
-```json
-{ "event": "log", "line": "Step 1/8 : FROM node:20" }
-{ "event": "log", "line": "..." }
-{ "event": "deployed", "status": "running", "url": "https://app.onlizard.com" }
-```
-
-Поток сборки завершается событием `done` или `error`. После `done` команда `lizard up` без `--ci` выдаёт финальное событие `deployed`, `failed` или `deploying` с `status`. Только `deployed` содержит `url` (который может быть `null`). После `error` финального события нет, и команда завершается с кодом `1`.
-
-<span id="logs---json-is-a-snapshot-not-a-stream" />
-
-### `logs --json` — это снимок, а не поток
-
-`lizard logs --json` возвращает **последние 200 строк** (переопределяется через `--tail N`, максимум 1000) и завершается. Не ждите от него дополнительного вывода. Для конкретного инцидента используйте `--restart latest` или `--restart <id>`.
-
-<span id="errors" />
-
-### Ошибки
-
-В режиме JSON команда, завершившаяся ошибкой, выводит в stdout один объект ошибки и завершается с ненулевым кодом (см. таблицу в разделе «CI / работа без интерфейса»):
+Если команда не удалась, код выхода не равен `0`. Большинство ошибок приходят одним объектом в stdout:
 
 ```json
 {
   "error": {
     "code": "ERROR",
     "status": null,
-    "message": "Project \"my-projet\" not found.",
-    "body": null
+    "message": "No project linked. Run `lizard init` or pass --project <id>.",
+    "body": null,
+    "support": "Lizard bug? Optional: lizard support --help"
   }
 }
 ```
 
-`code` — код ошибки API, код CLI, например `NOT_AUTHENTICATED` или `PROJECT_DELETED`, или `ERROR` для общей ошибки; ошибки во флагах дают коды вроде `commander.unknownOption`. `status` — HTTP-статус или `null`, если CLI упал до ответа API. `body` содержит ответ API или `null`.
+При неудачном `--wait` или неудачной сборке вместо такого объекта может прийти статус или последнее событие. Для неизвестных параметров JSON выводится только с `--json`.
 
-Без входа команды завершаются с `NOT_AUTHENTICATED` и кодом `2`. Вне CI `body.login` содержит ссылки для входа (`authUrl`, `authUrls`) и `instruction`: агент может передать ссылку пользователю, а затем запустить команду снова.
+| Поле | Что в нём |
+|---|---|
+| `code` | Постоянное имя, по которому можно проверять ошибку. `ERROR`, если имени нет |
+| `status` | HTTP-статус от API или `null`, если отказал сам CLI |
+| `message` | Что пошло не так, текст для людей |
+| `body` | Полный ответ API или `null` |
+| `support` | Подсказка, есть в большинстве ошибок. `AGENT_SUPPORT=0` её убирает |
 
-<span id="schema-discovery" />
+## Коды выхода [#exit-codes]
 
-## Обнаружение схемы
+| Код | Значение | Что может сделать скрипт |
+|---|---|---|
+| `0` | Успех | Продолжить |
+| `1` | Любая другая ошибка | Прочитать `error.code` и `error.message` |
+| `2` | Вход не выполнен, нет доступа (`401`, `403`) или неверные параметры (`USAGE`) | Исправить ключ, тариф или команду |
+| `3` | Не найдено (`404`) | Проверить ID |
+| `4` | Таймаут (`408`, `504`, сеть) | Проверить, что произошло, и повторить |
+| `5` | Отменено человеком | Остановиться |
 
-Выведите точные аргументы, опции и коды выхода любой команды:
+`lizard run` и `lizard sandbox exec` завершаются с кодом команды, которую выполнили. Если такой команды нет, `lizard run` завершается с кодом `127`.
+
+При неудачном `--wait`, неудачной сборке или деплое код выхода `1`.
+
+## Коды ошибок, которые стоит обрабатывать [#error-codes-worth-handling]
+
+| `error.code` | Что произошло | Что сделать |
+|---|---|---|
+| `NOT_AUTHENTICATED` | Вход не выполнен | Задайте `LIZARD_TOKEN`. Вне CI в `error.body.login` есть ссылка, которую должен открыть человек |
+| `PAYMENT_REQUIRED` | Нет тарифа, использование пробного периода исчерпано, счёт не оплачен или достигнут лимит расходов | Проверьте [`error.body.status`](/rest-api#payment-required) и откройте ссылку из сообщения |
+| `ACCOUNT_SCOPE_REQUIRED` | Ключ ограничен проектами или рабочими пространствами, а этой команде нужен весь аккаунт | Возьмите ключ без ограничения области доступа или войдите в аккаунт |
+| `PROJECT_DELETED` | Проект в корзине | Возьмите другой проект |
+| `SANDBOX_LIMIT_REACHED` | Этот запуск превысил бы лимит vCPU или числа sandbox | Поставьте на паузу или удалите один sandbox |
+| `SANDBOX_RATE_LIMITED` | Слишком много запусков sandbox | Подождите `error.body.retryAfterS` секунд, если это поле есть |
+| `TRIAL_SIZE_RUNNING` | Этот запуск превысил бы лимит пробного периода в 4 vCPU | Поставьте на паузу или удалите один sandbox |
+| `TRIAL_SANDBOX_LIFETIME` | В пробном периоде sandbox живёт не больше 1 часа | Уменьшите `--timeout`. Проверьте `error.body.maxTimeoutMs` |
+| `WORKSPACE_SANDBOX_LIMIT`, `WORKSPACE_USAGE_LIMIT` | Достигнут [лимит, который задал владелец рабочего пространства](/cli/projects#lizard-workspace) | Освободите ресурсы или обратитесь к владельцу |
+| `region_unavailable` | Регион не принимает новые sandbox | Возьмите регион из `error.body.availableRegions` |
+| `EXEC_TIMEOUT` | `lizard sandbox exec` ждал 150 секунд; команда может ещё выполняться | Запускайте долгие задачи [в фоне](/cli/sandbox#lizard-sandbox-exec) |
+| `UPGRADE_NOT_INSTALLED` | `lizard upgrade` не смог заменить CLI | Выполните команду из сообщения |
+| `USAGE`, `MISSING_SUBCOMMAND`, `UNKNOWN_COMMAND`, `commander.…` | Ошибка в командной строке | Исправьте команду. См. [схему](#find-commands-and-options) |
+
+## Подтверждения [#confirmations]
+
+Без терминала некоторым командам, которые что-то удаляют или списывают деньги, нужен `-y`:
 
 ```bash
-lizard --help --json                 # whole tree + global flags + exit codes
+lizard service delete api -y --json
+```
+
+Другие удаляют без вопроса, в том числе `lizard browser profile delete`, `lizard sandbox rm`, `lizard sandbox snapshot-rm`, `lizard volume rm`, `lizard shared-volume rm`, `lizard keys rm` и `lizard workspace rm`.
+
+## Команды с потоковым выводом [#commands-that-stream]
+
+`lizard logs --json` выводит последние 200 строк, по одному объекту на строку, и завершается. `--tail` принимает до `1000`.
+
+`lizard up --json` во время сборки выводит по одному объекту на строку:
+
+```json
+{"event": "log", "line": "..."}
+{"event": "done"}
+{"event": "deployed", "status": "running", "url": "https://..."}
+```
+
+| `event` | Значение |
+|---|---|
+| `log` | Строка лога сборки |
+| `done` | Сборка и деплой закончились. С `--ci` это последняя строка |
+| `error` | Сборка или деплой не удались, или их сменил более новый деплой. См. `message` |
+| `deployed` | Приложение работает. У воркера `url` равен `null` |
+| `failed` | Приложение не запустилось |
+| `deploying` | Приложение ещё запускалось, когда CLI перестал ждать |
+
+`lizard sandbox prompt --json` так же выводит события агента, до `finished`, `failed` или `interrupted`.
+
+## Дождитесь деплоя [#wait-for-a-deploy]
+
+С `--wait` команды `redeploy` и `restart` завершаются, когда новая версия готова, и результат виден по коду выхода:
+
+```bash
+if lizard redeploy --service api --wait --json > result.json; then
+  jq -r '.domain' result.json
+else
+  jq -r '.status // .error.message' result.json
+fi
+```
+
+Без `--wait` они выводят `"status": "deploying"` или `"restarting"` и сразу завершаются.
+
+## Используйте в CI [#use-it-in-ci]
+
+Сохраните API-ключ как секрет `LIZARD_TOKEN`; [создайте ключ](/cli/account#lizard-keys), у которого есть доступ только к нужному проекту. CLI читает его из окружения:
+
+```bash
+curl -fsSL https://lizard.build/install.sh | bash
+lizard init --name my-project
+lizard up --ci --service api
+```
+
+`up --ci` выводит лог сборки в реальном времени и завершается с кодом `1`, если сборка или деплой не удались. Если долгая сборка ещё идёт, когда CLI перестаёт ждать, код выхода `0`. Само приложение в конце он не проверяет.
+
+Если соединение обрывается, CLI повторяет команды, которые только читают данные, не больше двух раз. Команду, которая что-то меняет, он не повторяет никогда.
+
+## Найдите команды и параметры [#find-commands-and-options]
+
+CLI описывает сам себя, поэтому агенту не нужно гадать:
+
+```bash
+lizard --help --json                 # every command
 lizard service set --help --json     # one command
 ```
 
-Формат ответа — `{ cli, version, agents, command: { arguments, options, subcommands }, globalOptions, exitCodes }`. Поскольку он генерируется из вашего установленного бинарника, он всегда соответствует вашей версии — лучше полагаться на него, чем хардкодить флаги.
-
-<span id="ci--headless-usage" />
-
-## CI / работа без интерфейса
-
-Аутентифицируйтесь токеном и явно укажите проект. Иначе `up` без интерфейса развернёт код в проекте по умолчанию вашего аккаунта:
-
-```bash
-# Set LIZARD_TOKEN through your CI secret store.
-lizard init --name my-project
-lizard up --ci --service api --detach   # creates api on the first run
-```
-
-Проверяйте коды выхода для ветвления пайплайна:
-
-| Код | Значение |
-|------|---------|
-| `0` | успех |
-| `1` | общая ошибка |
-| `2` | авторизация — токен отсутствует / просрочен |
-| `3` | не найдено: в API нет ничего с таким ID |
-| `4` | таймаут |
-| `5` | отменено |
-
-Имя проекта или сервиса, которому ничего не соответствует, даёт код `1`. `lizard run`, `lizard sandbox exec` и `lizard sandbox ssh` завершаются с кодом самой команды (`127`, если `run` не находит команду).
-
-`--wait` заставляет `redeploy` дождаться завершения сборки и готовности нового деплоя. Без него в режиме JSON команда завершается с кодом `0`, как только Lizard принимает запрос на сборку.
-
-```bash
-if lizard redeploy --service api --wait --json; then
-  echo "Deploy succeeded"
-else
-  status=$?
-  echo "Deploy failed with code $status" >&2
-  lizard logs --build --json || true
-  exit "$status"
-fi
-```
+В ответе есть `command` с его `arguments`, `options`, `aliases` и `subcommands`, затем `globalOptions` и `exitCodes`.

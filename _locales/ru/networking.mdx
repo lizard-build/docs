@@ -1,101 +1,133 @@
 ---
-title: "Сетевое взаимодействие: приватная сеть, домены и порты"
-description: "Приватная сеть между сервисами по адресу <name>.lizard.internal, сгенерированные домены onlizard.com с TLS, собственные домены, проверки DNS и порты контейнеров."
+title: "Свои домены, DNS, порты и приватная сеть"
+description: "Подключите свой домен к приложению в Lizard: какие записи DNS добавить, сертификаты HTTPS, порты, редиректы на HTTPS и приватные адреса между сервисами."
 ---
 
-<span id="networking" />
+# Домены и сеть
 
-# Сетевое взаимодействие
-
-В Lizard (lizard.build) сервисы одного проекта и региона обращаются друг к другу по приватной сети по адресу `<service>.lizard.internal`, на любом порту и без публичного домена. Каждый веб-сервис также получает сгенерированный `*.onlizard.com` домен с автоматическим TLS в момент деплоя. Можно также подключить свой хостнейм. Managed Postgres и Managed Redis входят в ту же приватную сеть. Перейти к разделам: [приватная сеть](#private-networking), [собственные домены](#attach-a-custom-domain) или [порты](#change-the-port-your-service-listens-on).
-
-<span id="generated-domains" />
-
-## Сгенерированные домены
-
-Сервису автоматически создается домен по умолчанию в формате `<name>-<suffix>.onlizard.com`. У более старых сервисов остается `<words>.<region>.onlizard.com`. Посмотреть его:
+Каждое веб-приложение при первом деплое получает адрес на `onlizard.com` с HTTPS. К нему можно добавить свои домены, а сервисы одного проекта могут обращаться друг к другу, не выходя в интернет.
 
 ```bash
-lizard domain                    # show the service's current domain
-lizard domain generate           # claim a *.onlizard.com subdomain if the service has none
+lizard domain --service web
 ```
 
-`lizard domain generate` возвращает уже существующий сгенерированный домен, если он есть, и завершается ошибкой, пока у сервиса есть собственный домен. Файлы, обслуживаемые через [Managed Object Storage](/addons/storage), используют шлюз с отдельным хостом: `s3-eu-west-1.onlizard.com` или `s3-us-east-1.onlizard.com`.
+Команда выводит адрес приложения, например `https://web-k3x9.onlizard.com`. Часть после имени случайная.
 
-<span id="attach-a-custom-domain" />
+## Добавьте свой домен [#add-your-own-domain]
 
-## Подключение собственного домена
-
-Передайте хостнейм как **позиционный аргумент**; отдельной подкоманды `add` нет:
+### 1. Подключите домен [#1-attach-the-domain]
 
 ```bash
 lizard domain app.example.com --service web
 ```
 
-Lizard вернет DNS-записи, которые нужно создать (`CNAME` для хостнейма и `TXT` для верификации). Добавьте их у своего DNS-провайдера.
+CLI выводит записи DNS, которые нужно добавить. Если он выводит только `CNAME`, домен уже подтверждён: добавьте эту запись и пропустите шаг 3.
 
-<span id="verify" />
+### 2. Добавьте записи у своего DNS-провайдера [#2-add-the-records-at-your-dns-provider]
 
-## Верификация
+| Тип | Имя | Значение |
+|---|---|---|
+| `TXT` | `_lizard-verify` | `lizard-verify=…`, как вывел CLI |
+| `CNAME` | `app` | `us.cname.onlizard.com` для приложений в `us-east-1`, `eu.cname.onlizard.com` для приложений в `eu-west-lim-a` |
 
-После распространения DNS активируйте домен:
+Большинству провайдеров нужно короткое имя, как здесь и в выводе CLI. Некоторым нужно полное: `_lizard-verify.example.com` и `app.example.com`.
+
+Дашборд показывает те же записи в разделе **Настройки → Сеть** сервиса, с полным именем для `CNAME`:
+
+![Настройки сети: app.example.com ожидает подтверждения, видны его записи TXT и CNAME и кнопка «Проверить подтверждение»](/images/service-domain.webp)
+
+Запись `TXT` доказывает, что домен ваш. Она действует для всех имён в этом домене, поэтому для `example.com` её добавляют один раз. Не удаляйте её: без неё подтверждение истекает через 30 дней.
+
+Для домена без поддомена, `example.com`, большинство DNS-провайдеров не разрешает `CNAME`. Используйте у своего провайдера запись `ALIAS`, `ANAME` или «CNAME flattening» с тем же значением.
+
+### 3. Подтвердите домен [#3-verify]
 
 ```bash
 lizard domain verify app.example.com --service web
 ```
 
-Команда проверяет `TXT` запись и активирует домен. TLS подготавливается автоматически.
+Когда домен получает статус `verified and active`, Lizard выпускает сертификат Let's Encrypt и потом продлевает его. Сертификат появляется только после того, как домен направлен на Lizard, поэтому дайте DNS несколько минут.
 
-<span id="remove-a-domain" />
+В дашборде **Добавить** подключает домен, а **Проверить подтверждение** подтверждает его.
 
-## Удаление домена
+## Удалите или перенесите домен [#remove-or-move-a-domain]
 
 ```bash
-lizard domain delete app.example.com --service web
-lizard domain rm app.example.com --service web --yes   # alias, skip confirmation
+lizard domain rm app.example.com --service web
 ```
 
-<span id="exposing-a-specific-port" />
+Чтобы перенести домен на другой свой сервис, подключите его там с `--force`. Подключённые домены показывает `lizard domain list`. Wildcard-домены, такие как `*.example.com`, не поддерживаются: добавьте каждое имя отдельно.
 
-<span id="change-the-port-your-service-listens-on" />
+## Купите домен в Lizard [#buy-a-domain-on-lizard]
 
-## Смена порта, который слушает сервис
+Найти и купить домен можно на [lizard.build/domains](https://lizard.build/domains). Вы платите картой за один год. Автоматически домен не продлевается.
 
-Домены направляют трафик на порт контейнера сервиса. Если сервис слушает другой порт, измените порт контейнера и сделайте редеплой:
+> После покупки регистратор пришлёт письмо, чтобы вы подтвердили свой адрес. Подтвердите его в течение 15 дней, иначе домен перестанет работать.
+
+DNS купленного домена Lizard настраивает за вас, поэтому подключить домен к приложению можно одной командой:
 
 ```bash
+lizard domain example.com --service web
+```
+
+Она действует для `example.com` и `www.example.com`. Если у домена уже есть другие записи для этих имён, CLI спросит, прежде чем заменить их. `lizard domain owned` выводит ваши домены, а `lizard domain dns` показывает и меняет их записи:
+
+```bash
+lizard domain dns example.com
+lizard domain dns example.com set @ MX mail.example.net --priority 10
+```
+
+Чтобы подключить купленный домен или изменить его DNS, войдите через `lizard login`. API-ключ может только читать записи, и только с полным доступом к аккаунту. Типы записей см. в [`lizard domain`](/cli/domain).
+
+## Какой порт должно слушать приложение? [#which-port-should-my-app-use]
+
+Слушайте `0.0.0.0` и порт из переменной `PORT`, которую Lizard задаёт каждому веб-приложению. Посмотреть или изменить порт:
+
+```bash
+lizard port --service web        # container port: 3000
 lizard port 8080 --service web
-lizard redeploy --service web
+lizard redeploy --service web    # the new port applies on the next deploy
 ```
 
-<span id="worker-services" />
+Правила для образов описаны в разделе [Какой порт использует Lizard](/deploy/dockerfile#which-port-does-lizard-use). Порт `0` превращает сервис в [воркер](/deploy/workers) без публичного адреса.
 
-## Worker-сервисы
+## Как запросы доходят до приложения? [#how-do-requests-reach-the-app]
 
-У [сервисов в режиме worker](/deploy/workers) (`containerPort=0`) может всё равно отображаться сгенерированный домен, но он ничего не обслуживает — слушателя и маршрута балансировщика нет. Не подключайте собственный домен к worker-сервису.
+- HTTPS заканчивается на стороне Lizard, на ваш порт приходит обычный HTTP. Запросы на `http://` получают редирект на `https://`.
+- Адрес посетителя лежит в `X-Forwarded-For` и `X-Real-IP`, исходный хост в `X-Forwarded-Host`.
+- Время запроса не ограничено. WebSocket и потоковые ответы остаются открытыми. Lizard закрывает соединение, если по нему целый час ничего не передают.
+- Lizard отбрасывает заголовки запроса, в имени которых есть подчёркивание.
 
-<span id="private-networking" />
+## Приватная сеть [#private-network]
 
-## Приватная сеть
-
-Сервисы одного проекта обращаются друг к другу по адресу `<service>.lizard.internal` на любом порту, который слушает сервис, без публичного домена. Хостнейм можно указать как `${{api.LIZARD_PRIVATE_DOMAIN}}`. Managed Postgres и Managed Redis в той же сети предоставляют `DATABASE_PRIVATE_URL` и `REDIS_PRIVATE_URL`; см. [строку подключения к Postgres](/addons/postgres#postgres-connection-string). Эти имена разрешаются только внутри проекта, и сервисы из других проектов не могут обратиться по этим адресам. Трафик не выходит из сети Lizard, поэтому между сервисами можно использовать обычный `http://`.
-
-Приватные имена работают только между сервисами и базами данных в одном регионе. Между регионами используйте публичный URL. Lizard задаёт имя один раз: берёт имя сервиса в нижнем регистре, заменяет остальные символы на `-` и при совпадении добавляет `-2`, `-3`. Переименование его не меняет, поэтому ссылайтесь на `${{api.LIZARD_PRIVATE_DOMAIN}}`, а не пишите имя вручную.
+Сервисы и базы данных в одном проекте и регионе доступны друг другу по адресу `<name>.lizard.internal`, на любом порту. Вне проекта эти адреса не работают.
 
 ```bash
-lizard secrets set API_URL='http://${{api.LIZARD_PRIVATE_DOMAIN}}:8080' --service web
+lizard secrets set \
+  API_URL='http://${{api.LIZARD_PRIVATE_DOMAIN}}:8080' \
+  --service web
 ```
 
-<span id="manage-in-the-dashboard" />
+`${{api.LIZARD_PRIVATE_DOMAIN}}` — это приватный адрес сервиса `api`. При переименовании сервиса адрес не меняется, но в [ссылке](/variables#references) после этого нужно новое имя. Указывайте порт: приватная сеть не использует порт 443. Пишите `http://`: трафик остаётся внутри сети Lizard и идёт без сертификата.
 
-## Управление в дашборде
+[Managed Postgres](/addons/postgres) и [Managed Redis](/addons/redis) отдают свой приватный адрес в `DATABASE_PRIVATE_URL` и `REDIS_PRIVATE_URL`. У Managed Object Storage есть только публичный endpoint. Между двумя регионами используйте публичный URL.
 
-Откройте сервис в дашборде (`lizard open`) и перейдите в **Settings → Networking**. Там показан статус верификации и DNS для каждого домена, а также можно добавлять и удалять хостнеймы.
+## Если что-то пошло не так [#if-something-goes-wrong]
 
-<span id="see-also" />
+| Что вы видите | Что сделать |
+|---|---|
+| `Not verified yet.` и `TXT record not found` | Проверьте имя и значение у своего DNS-провайдера и подождите. Некоторые провайдеры сами добавляют домен к имени, тогда введите только `_lizard-verify`. |
+| Дашборд показывает **DNS не настроен** | Домен не направлен на Lizard. Проверьте запись `CNAME` или `ALIAS` и удалите другие записи `A` с этим именем. |
+| Браузер предупреждает о сертификате | Проверьте, что домен направлен на Lizard, и подождите несколько минут. Если перед приложением стоит прокси, например Cloudflare, отключите его на это время. |
+| `This domain is already in use by your app` | Подключите домен ещё раз с `--force`, чтобы перенести его. |
+| `This domain is already in use by another app` | Домен занят в другом аккаунте. Запись `TXT` докажет, что он ваш, и тогда его можно перенести. |
+| `App already has a custom domain` | Удалите свой домен, прежде чем выполнять `lizard domain generate`. |
+| `Cannot add .onlizard.com domains as custom domains` | Такие адреса создаёт Lizard: `lizard domain generate`. |
+| Приватный адрес не отвечает | Проверьте, что оба сервиса в одном проекте и регионе, что приложение слушает `0.0.0.0` и что в URL есть порт. |
 
-## См. также
+## Смотрите также [#related]
 
-- [`lizard domain`](/cli/domain) — полная справка по командам.
-- [Регионы](/deploy/regions) — размещение сервисов и аддонов в одном регионе для низкой задержки.
-- [От прототипа к SaaS, за который платят](https://lizard.build/ru/blog/google-antigravity-how-to-deploy-your-app-to-production#verify-a-real-production-flow) — где собственный домен стоит среди прочих вещей, которые всё ещё нужны сгенерированному приложению.
+- [`lizard domain`](/cli/domain): все команды и параметры.
+- [Переменные](/variables): свяжите сервисы через ссылки.
+- [Масштабирование и регионы](/deploy/scaling#regions): где работает приложение.
+- [Если деплой не удался](/deploy/troubleshooting): когда приложение не отвечает.

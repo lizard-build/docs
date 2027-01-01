@@ -1,0 +1,126 @@
+---
+title: "Деплой приложения на Rust с Dockerfile"
+description: "Хостинг веб-сервера на Rust с axum, Actix или Rocket: короткий Dockerfile, порт, Managed Postgres с миграциями sqlx, переменные и решения для ошибок."
+---
+
+# Rust
+
+Разместите веб-сервер на Rust, например на axum, Actix Web или Rocket. Добавьте в проект Dockerfile, который приведён ниже: Lizard соберёт release-бинарник и запустит его на Debian.
+
+## Разверните приложение [#deploy]
+
+Нужны [Lizard CLI](/install) и аккаунт Lizard на тарифе Pro или в 7-дневном пробном периоде. Положите этот файл рядом с `Cargo.toml` и замените `hello` на имя своего пакета:
+
+```dockerfile filename="Dockerfile"
+FROM rust:1-slim-bookworm AS build
+WORKDIR /app
+COPY . .
+RUN cargo build --release --locked
+
+FROM debian:bookworm-slim
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends ca-certificates \
+ && rm -rf /var/lib/apt/lists/*
+COPY --from=build /app/target/release/hello /usr/local/bin/hello
+EXPOSE 8080
+CMD ["hello"]
+```
+
+Затем разверните приложение. Lizard берёт порт из `EXPOSE`:
+
+```bash
+lizard up --service web
+```
+
+Lizard загружает папку, собирает её и печатает адрес приложения. Если деплой нужен при каждом push в `main`, вместо этого [подключите GitHub](/deploy/github) и добавьте репозиторий:
+
+```bash
+lizard git connect
+lizard add -r your-org/your-app -n web
+```
+
+## Что нужно проекту [#what-the-project-needs]
+
+Приложение должно слушать `0.0.0.0` и порт из `PORT`, который задаёт Lizard. Вот полное приложение:
+
+```rust filename="src/main.rs"
+use axum::{Router, routing::get};
+
+#[tokio::main]
+async fn main() {
+    let port = std::env::var("PORT").unwrap_or_else(|_| "8080".to_string());
+    let app = Router::new().route("/", get(|| async { "Hello from Lizard\n" }));
+
+    let listener = tokio::net::TcpListener::bind(format!("0.0.0.0:{port}"))
+        .await
+        .unwrap();
+    println!("Listening on {port}");
+    axum::serve(listener, app).await.unwrap();
+}
+```
+
+```toml filename="Cargo.toml"
+[package]
+name = "hello"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+axum = "0.8"
+tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
+```
+
+- **Lock-файл:** закоммитьте `Cargo.lock`. Если его нет или он устарел, `--locked` останавливает сборку.
+- **Папка сборки:** добавьте `target` в `.gitignore` и в `.dockerignore`, иначе объём загрузки станет очень большим.
+- **Версия Rust:** последняя стабильная. Чтобы зафиксировать версию, укажите, например, `rust:1.101-slim-bookworm` в первой строке.
+- **Файлы:** в образе есть только программа. Встройте в неё шаблоны и ассеты через `include_str!` или добавьте строку `COPY` во вторую стадию.
+- **Workspace:** положите Dockerfile в корень и добавьте `-p hello` к `cargo build`.
+- **Rocket:** он не читает `PORT`. Задайте `ROCKET_ADDRESS=0.0.0.0` и `ROCKET_PORT=8080` как [переменные](/variables).
+
+## Добавьте базу данных [#add-a-database]
+
+Добавьте в проект Managed Postgres. Когда `lizard ps` покажет для него `running`, передайте сервису его адрес:
+
+```bash
+lizard add postgres
+lizard secrets set DATABASE_URL='${{postgres.DATABASE_PRIVATE_URL}}' --service web
+```
+
+Одинарные кавычки обязательны: [ссылку](/variables#references) подставляет Lizard, а не ваш shell. Если `lizard add` вывел не `postgres`, а другое имя, используйте его. С sqlx подключайтесь к базе и выполняйте файлы из `migrations/` при запуске приложения:
+
+```bash
+cargo add sqlx --features runtime-tokio,postgres
+```
+
+```rust
+let url = std::env::var("DATABASE_URL").expect("DATABASE_URL is not set");
+let pool = sqlx::PgPool::connect(&url).await.unwrap();
+sqlx::migrate!().run(&pool).await.unwrap();
+```
+
+`migrate!` встраивает файлы в программу во время сборки. Если реплик несколько, sqlx ставит блокировку, поэтому миграции выполняет только одна из них.
+
+## Задайте переменные [#set-variables]
+
+```bash
+lizard secrets set RUST_LOG=info API_KEY=... --service web
+```
+
+Читайте [переменные](/variables) через `std::env::var`. После изменения сервис перезапускается без новой сборки. Сборка их не получает, поэтому `env!("API_KEY")` не работает.
+
+## Если что-то пошло не так [#if-something-goes-wrong]
+
+| Что вы видите | Что сделать |
+|---|---|
+| `"/app/target/release/hello": not found` | Укажите в Dockerfile имя своего пакета или своего `[[bin]]` |
+| Сборка останавливается на `openssl-sys` | Добавьте `RUN apt-get update && apt-get install -y pkg-config libssl-dev` перед `cargo build`, а в пакеты второй стадии добавьте `libssl3` |
+| `sqlx::query!` требует `DATABASE_URL` во время сборки | Выполните `cargo sqlx prepare` на своём компьютере и закоммитьте папку `.sqlx` |
+| `/app/hello: no such file or directory` | Lizard не нашёл Dockerfile. Положите его рядом с `Cargo.toml` |
+| Приложение не проходит проверку готовности | Слушайте `0.0.0.0` и `PORT`. См. [Проверка готовности не проходит](/deploy/troubleshooting#never-healthy) |
+
+## Смотрите также [#related]
+
+- [Деплой из Dockerfile](/deploy/dockerfile): порты, кеш сборки и монорепозитории
+- [Воркеры](/deploy/workers): процесс на Rust без порта
+- [Managed Postgres](/addons/postgres)
+- [Проверенные версии](/framework-guides/validation)

@@ -1,75 +1,111 @@
 ---
-title: "Managed Redis: connection URL and durability"
-description: "Add a Redis 8 instance on Lizard for caching, queues, rate limiting and pub/sub, connect it by reference, and learn what happens when memory runs out."
+title: "Managed Redis: cache, queue and sessions"
+description: "Create a Redis instance on Lizard, connect an app from Node.js or Python by reference, use it as a cache or a queue and learn when it can lose data."
 ---
 
 # Managed Redis
 
-Managed Redis on Lizard is a Redis server for caching, queues, rate limiting and pub/sub. New instances run Redis 8 by default. Add one with `lizard add redis`; your services read `REDIS_PRIVATE_URL` or `REDIS_URL` through a reference such as `${{redis.REDIS_PRIVATE_URL}}`. It has no eviction policy and no append-only file, so keep only data you can rebuild in it. For an overview and prices, see the [Managed Redis page](https://lizard.build/redis).
+Create a Redis instance in your project for a cache, a queue, rate limits or sessions. You need [Lizard CLI](/install) and a project with an app, here called `web`.
 
-## Provision
+> Redis can lose the newest writes when it restarts or runs out of memory. Keep data you cannot lose in [Managed Postgres](/addons/postgres).
+
+## 1. Create it
 
 ```bash
 lizard add redis
 ```
 
-The first Redis addon is named `redis`, so `${{redis.REDIS_URL}}` works immediately.
+The first one is named `redis` and runs Redis 8, in `us-east-1` unless you pass `--region`.
 
-## Environment variables
-
-| Variable | Description |
-|----------|-------------|
-| `REDIS_URL` | Full connection string over the public endpoint (`redis://…`) |
-| `REDIS_PRIVATE_URL` | Connection string over the project's private network (`<name>.lizard.internal:6379`) |
-
-Both strings use the form `redis://default:<password>@<host>:<port>`. The private one works only from services in the same project and the same region; see [private networking](/networking#private-networking). A service in another region must use `REDIS_URL`; to give it the private URL, create Redis in its region with `lizard add redis --region <code>`. `<name>` is the name the addon had when it got its private address, `redis` for the first one; a rename does not change it.
-
-## Connect a service
+## 2. Connect your app
 
 ```bash
-lizard secrets set REDIS_URL='${{redis.REDIS_PRIVATE_URL}}' --service api
-lizard redeploy --service api
+lizard secrets set REDIS_URL='${{redis.REDIS_PRIVATE_URL}}' --service web
 ```
 
-The reference resolves at deploy time; consumers pick up the addon's current values on their next deploy. Use `REDIS_URL` for clients outside the project or in another region. Every service in the project also gets the addon's public `REDIS_URL` at the lowest precedence; an explicit reference overrides it.
+This gives the app `web` the private address and restarts it. Read it in your code. The package is called `redis` for Node.js and for Python:
 
-## Does Managed Redis keep data?
+```ts
+import { createClient } from 'redis';
 
-Managed Redis can lose recent writes. It has no eviction policy and no append-only file. If it runs out of memory, the instance restarts and may lose those writes. Use it for data you can rebuild, and keep data you cannot lose in [Managed Postgres](/addons/postgres).
+const redis = createClient({ url: process.env.REDIS_URL });
+await redis.connect();
+await redis.set('greeting', 'hello', { EX: 60 });
+console.log(await redis.get('greeting'));
+```
 
-## Common uses
+```python
+import os
+import redis
 
-- **Cache**: store computed results keyed by request.
-- **Queue / worker**: pair Redis with a [worker-mode service](/deploy/workers) that consumes jobs. [Run a queue consumer](/deploy/workers#run-a-queue-consumer) walks through the redis-worker example.
-- **Rate limiting / sessions**: fast shared state across [replicas](/deploy/scaling).
+r = redis.from_url(os.environ["REDIS_URL"], decode_responses=True)
+r.set("greeting", "hello", ex=60)
+print(r.get("greeting"))
+```
+
+## 3. Open it from your computer
 
 ```bash
-# A worker that drains a Redis queue
-lizard add -r your-org/worker -n jobs --no-deploy
-lizard service set jobs --set containerPort=0
+lizard run --service redis -- sh -c 'redis-cli -u "$REDIS_URL"'
+```
+
+This needs `redis-cli` on your computer. In the dashboard, open the database to browse its keys.
+
+## Which address do I use?
+
+| Variable | Works from | Form |
+|---|---|---|
+| `REDIS_PRIVATE_URL` | Services in the same project and region | `redis://default:…@redis.lizard.internal:6379` |
+| `REDIS_URL` | Anywhere | `redis://default:…@<host>:<port>` |
+
+Redis on Lizard does not use TLS, so a URL that starts with `rediss://` does not work. Prefer the private address: its traffic stays inside Lizard's network.
+
+## Use it as a queue
+
+Run the consumer as a [worker](/deploy/workers), a service with no port:
+
+```bash
+lizard add --service jobs
 lizard secrets set REDIS_URL='${{redis.REDIS_PRIVATE_URL}}' --service jobs
-lizard redeploy --service jobs
+lizard up --service jobs --port 0
 ```
 
-## Browse keys
+The [queue example](/deploy/workers#example-a-redis-queue) has the code of a small consumer.
 
-Open the **Redis browser** in the dashboard (`lizard open`) to inspect keys and values. For local access with the addon's connection values:
+## What happens when memory is full?
 
-```bash
-lizard run --service redis -- sh -c 'exec redis-cli -u "$REDIS_URL"'
+Redis has no eviction policy: it does not drop old keys to make room. When it goes over its memory limit, 4 GB at first, it restarts from its last snapshot on disk, and writes after that snapshot are lost. Two habits prevent this:
+
+- Give every cache key a lifetime, as `EX: 60` does above.
+- Watch the memory with `lizard metrics --service redis`. On a paid plan, you can raise it with `lizard scale --service redis --memory 8192`.
+
+Redis saves snapshots by its default rules and keeps no append-only file, so a restart can lose the newest writes at any time.
+
+## Choose the version
+
+The CLI creates Redis 8. For 7 or 7.4, use the REST API. `PROJECT_ID` is the `projectId` that `lizard status --json` prints in a [linked folder](/cli/projects#lizard-link).
+
+```bash tab=rest
+curl -X POST https://lizard.build/api/projects/$PROJECT_ID/addons \
+  -H "Authorization: Bearer $LIZARD_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{"type": "redis", "config": {"version": "7.4"}}'
 ```
 
-## Grow storage
+The dashboard creates Redis 7.
 
-```bash
-lizard scale --service redis --storage 4096
-```
+## If something goes wrong
 
-Storage is grow-only. Sizes are 512, 1024, 2048, 4096, 8192 or 16384 MB. Growing the volume stops Redis while Lizard copies its data to a bigger volume, then starts it again, so expect a short outage. Resume a paused instance with [`lizard resume`](/cli/pause) before you resize it.
+| You see | Do this |
+|---|---|
+| `ENOTFOUND redis.lizard.internal` | The private address works only from services in the same project and region. Use `REDIS_URL`. |
+| `NOAUTH Authentication required` | The password is missing. Use the whole URL from the variable. |
+| Keys are gone | They expired, or Redis restarted. Look for a restart in `lizard logs --service redis`, and check the memory. |
+| `Storage resize must grow the volume` | The disk already has 1 GB. Choose 2048 or more. |
 
-## See also
+## Related
 
-- [Managed Addons](/addons): naming, references, and the dashboard browsers.
-- [Background Workers](/deploy/workers): pairing Redis with a queue-consuming worker.
-
-`lizard run --service redis` starts the command on your machine with the addon's public connection values. Install `redis-cli` locally.
+- [Workers](/deploy/workers): run a queue consumer.
+- [Databases](/addons): names, sizes and addresses.
+- [Variables](/variables): how references work.
+- [Scaling and regions](/deploy/scaling): sleep, pause and memory.

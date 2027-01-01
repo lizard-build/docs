@@ -1,0 +1,194 @@
+---
+title: "Job de GitHub Actions que espera o se detiene en Lizard"
+description: "Averigua por qué un job de GitHub Actions espera un runner, no empieza, se queda sin memoria o disco, o se cancela en los runners de Lizard, y qué hacer."
+---
+
+# Arreglar un job atascado
+
+Empieza con dos comprobaciones. Encuentran la mayoría de los problemas de un job en un runner de Lizard.
+
+1. Ejecuta `lizard gha` dentro del repositorio. Comprueba la app, la conexión y tus archivos de workflow, e imprime lo primero que falta.
+2. Abre **GitHub Actions → Run history** en el [panel](/dashboard) y busca el job:
+
+| Run history muestra | Qué significa |
+| --- | --- |
+| Nada | El repositorio está en otro proyecto, o GitHub nunca avisó a Lizard del job. Revisa [la etiqueta](#wrong-label) y [la app](#app-not-installed) |
+| **Queued** | Lizard tiene el job. [Mira qué está esperando](#job-waits) |
+| **Cancelled** | Abre el job. Si dice [**Not started**](#not-started), el motivo está en **Runner console**. Si no, consulta [jobs detenidos](#cancelled) |
+| **Failed** | Abre el job. Si dice [**No runner**](#no-runner), el runner no se inició. Si no, lee **Logs** y luego revisa la [memoria](#out-of-memory) y el [disco](#disk-full) |
+
+Haz clic en un job para ver su log, paso a paso:
+
+![Un job Unit tests fallido: el log del paso Run unit tests está abierto y muestra un AssertionError y el código de salida 1](/images/ci-run.webp)
+
+## Un job espera un runner [#job-waits]
+
+Ves `Waiting for a runner to pick up this job` en GitHub.
+
+Si el job aparece como **Queued** en **Run history**, llegaste al [límite de tu plan](/ci/limits) o no hay ningún runner libre de su tamaño. Espera, termina una ejecución que no necesites o usa un tamaño menor. `concurrency` y `max-parallel` en el workflow también pueden retenerlo.
+
+Si el job no está en **Run history**, comprueba que tienes abierto el proyecto correcto y luego revisa la etiqueta y la app en las dos secciones siguientes. GitHub desiste después de 24 horas.
+
+Si GitHub dice que el job espera otro job o una aprobación, revisa `needs` y las reglas del entorno en el workflow.
+
+## La etiqueta es incorrecta [#wrong-label]
+
+Ves que el job espera en GitHub y no hay nada en **Run history**. `lizard gha` imprime `isn't a Lizard runner` para una etiqueta incorrecta que empieza con `lizard-`. No detecta otros errores de escritura.
+
+Pon a mano en `runs-on` una de estas:
+
+- `lizard-small-ubuntu-2404`
+- `lizard-medium-ubuntu-2404`
+- `lizard-large-ubuntu-2404`
+- `lizard-big-ubuntu-2404`
+
+Una segunda etiqueta también lo rompe. Junto a una etiqueta de Lizard solo pueden ir `self-hosted`, `linux` y `x64`. Consulta [Cómo escribir la etiqueta](/ci/runners#label-forms).
+
+Cancela en GitHub la ejecución que espera y haz push de la corrección. Si solo la vuelves a ejecutar, usa el archivo de workflow anterior y espera otra vez.
+
+## La app no está instalada o conectada [#app-not-installed]
+
+Ves que el job espera en GitHub con una etiqueta correcta. `lizard gha` indica la causa:
+
+| Estado de `lizard gha` | Qué hacer |
+| --- | --- |
+| `APP_NOT_INSTALLED`, `PERSONAL_APP_NOT_INSTALLED` | Abre el enlace que imprime e instala la app |
+| `REPO_NOT_IN_INSTALLATION` | Agrega el repositorio a la app en GitHub, en **Repository access** |
+| `PERMISSIONS_PENDING` | Un propietario de la organización acepta en GitHub los permisos nuevos de la app |
+| `INSTALLATION_SUSPENDED` | Reactiva la app en GitHub |
+| `NOT_CONNECTED` | Ejecuta `lizard gha connect` |
+| `NOT_ORG_OWNER` | Pídele a un propietario de la organización que la conecte |
+| `CONNECTED_TO_OTHER_ACCOUNT` | Otra cuenta de Lizard paga esta organización. Usa esa cuenta |
+
+`lizard gha` describe el estado con palabras. Agrega `--json` para ver su nombre. Los jobs que esperan en GitHub empiezan por su cuenta en cuanto existe la conexión.
+
+Un repositorio público puede esperar por otro motivo. En una organización con GitHub Free, los runners entran en el grupo de runners **Default**, y ese grupo debe permitir repositorios públicos. Un propietario lo cambia en la configuración de la organización, en **Actions → Runner groups → Default**.
+
+## Lizard no inició el job [#not-started]
+
+Ves **Not started** al abrir el job, o el job falla en GitHub antes de su primer paso.
+
+| Motivo | Qué hacer |
+| --- | --- |
+| `Not run: trial limit.` o `Lizard trial limit reached` | Se agotaron los jobs de ese tamaño en la prueba. Activa Pro, o usa Small mientras queden jobs Small |
+| `Big runners are not part of the trial` | Usa Large o activa Pro |
+| `Not run: start your free trial or Pro on lizard.build` | Inicia la prueba o activa Pro en la página **Facturación** |
+| El espacio de trabajo está en `grace` o `frozen` | Paga la factura pendiente en la página **Facturación** |
+| `the installation was disconnected` | Instala la app otra vez y luego vuelve a ejecutar el job |
+| No hay un espacio de trabajo con un proyecto al que cobrar | Crea un proyecto y luego vuelve a ejecutar el job |
+
+Cuando activas Pro, los jobs rechazados por el límite de la prueba empiezan por su cuenta si todavía esperan en GitHub. Vuelve a ejecutar todos los demás. Si uno sigue esperando, cancélalo primero.
+
+## Un runner no llega a iniciarse [#no-runner]
+
+Ves **No runner** al abrir el job. Busca ese job en `lizard gha jobs --json` y mira su campo `error`.
+
+En este punto Lizard ya probó varias máquinas. Vuelve a ejecutar el job en GitHub. Si pasa otra vez, [escribe a soporte](/platform/support) con el enlace al job.
+
+## Sin memoria [#out-of-memory]
+
+Ves algo de esto:
+
+- `Killed` en el log
+- el código de salida `137`
+- `JavaScript heap out of memory`
+- un job que se detiene sin error, y GitHub dice que perdió el contacto con el runner
+- `the runner stopped during the job` en **Runner console**
+
+Usa el tamaño siguiente: cada uno tiene el doble de memoria. Un runner de Lizard tiene la mitad de memoria que el de GitHub con las mismas vCPU, así que un job que ahí llenaba 16 GB necesita `lizard-large-ubuntu-2404`.
+
+También puedes usar menos memoria. Ejecuta menos pruebas a la vez o compila menos cosas en paralelo:
+
+```yaml filename=".github/workflows/ci.yml"
+name: CI
+on: push
+
+jobs:
+  test:
+    runs-on: lizard-large-ubuntu-2404
+    steps:
+      - uses: actions/checkout@v6
+      - run: npm ci
+      - run: npx jest --maxWorkers=4
+```
+
+`JavaScript heap out of memory` viene del propio límite de Node.js. Súbelo con `NODE_OPTIONS: --max-old-space-size=6144` cuando el runner tenga esa memoria.
+
+## Disco lleno [#disk-full]
+
+Ves `No space left on device`. Un runner tiene dos discos, así que primero averigua cuál está lleno. Agrega este paso antes del que falla:
+
+```yaml filename=".github/workflows/ci.yml"
+name: CI
+on: push
+
+jobs:
+  image:
+    runs-on: lizard-medium-ubuntu-2404
+    steps:
+      - uses: actions/checkout@v6
+      - run: |
+          df -h
+          docker system df
+      - run: docker build .
+```
+
+| Disco lleno | Qué hacer |
+| --- | --- |
+| El disco principal: tu código, paquetes, resultado de la compilación | Usa un tamaño mayor. El disco va de 20 GB en Small a 120 GB en Big |
+| El disco de Docker: imágenes, capas, herramientas de las acciones `setup-*` | Ejecuta `docker system prune -af` antes de compilar, o usa Big, que tiene 64 GB en lugar de 24 GB |
+
+Una limpieza que se ejecuta en la rama predeterminada también reduce la [caché](/ci/cache) para los jobs siguientes.
+
+## Un job se cancela o se detiene a medias [#cancelled]
+
+Ves **Cancelled**, o un job que termina en medio de un paso.
+
+| Causa | Cómo saberlo | Qué hacer |
+| --- | --- | --- |
+| Lo canceló un push más nuevo | El workflow tiene `concurrency` con `cancel-in-progress: true` | Nada, o quita ese ajuste |
+| Falló otro job de la matriz | El otro job falló primero | Pon `fail-fast: false` en `strategy` |
+| Se superó `timeout-minutes` | GitHub dice que el job superó su tiempo | Sube el valor |
+| Se superó el tiempo límite de Lizard | **Runner console** dice `the job ran over 120 minutes` en la prueba o `360 minutes` en un plan de pago | Divide el job o activa Pro |
+| Se alcanzó tu límite de gasto | La página **Facturación** lo muestra | Sube el límite y luego vuelve a ejecutar el job |
+| El código viene de un fork | El log dice `this job's code comes from a fork` | Vuelve a ejecutarlo una vez. Recibe un runner sin la caché |
+
+Cuando un runner se detiene, GitHub puede tardar varios minutos en notarlo. Pagas el tiempo que el runner estuvo encendido, no los minutos posteriores. Un job cancelado mientras esperaba no cuesta nada.
+
+## Falta una herramienta o un servicio [#missing-tool]
+
+Ves `command not found`, o `systemctl` falla.
+
+La imagen de Lizard tiene menos herramientas que la de GitHub. Agrega la acción `setup-*` de un lenguaje, o instala un paquete con `sudo apt-get update && sudo apt-get install -y`. [Qué hay en la imagen](/ci/runners#image) enumera lo que incluye.
+
+No hay systemd en un runner, así que `systemctl` y la mayoría de los archivos `service` no funcionan. Docker ya está en marcha. Inicia una base de datos como contenedor:
+
+```yaml filename=".github/workflows/ci.yml"
+name: CI
+on: push
+
+jobs:
+  test:
+    runs-on: lizard-medium-ubuntu-2404
+    steps:
+      - uses: actions/checkout@v6
+      - run: |
+          docker run -d --name db -p 5432:5432 \
+            -e POSTGRES_PASSWORD=postgres postgres:16
+          until docker exec db pg_isready -U postgres; do sleep 1; done
+      - run: npm ci
+      - run: npm test
+        env:
+          DATABASE_URL: postgres://postgres:postgres@localhost:5432/postgres
+```
+
+## ¿Sigue sin funcionar? [#still-stuck]
+
+[Escribe a soporte](/platform/support) con el enlace al job en GitHub y lo que muestra **Runner console**. Para seguir trabajando mientras tanto, vuelve a poner `runs-on` en `ubuntu-latest`.
+
+## Consulta también [#related]
+
+- [Límites y cola](/ci/limits): jobs a la vez y la prueba.
+- [Tamaños y precios de los runners](/ci/runners): memoria y disco de cada tamaño.
+- [`lizard gha`](/cli/gha): todos los estados y códigos de error.
+- [Mueve tu primer workflow](/ci/quickstart): la configuración desde el principio.

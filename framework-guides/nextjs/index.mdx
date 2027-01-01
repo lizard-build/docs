@@ -1,81 +1,131 @@
 ---
-description: "Deploy Next.js on Lizard as a Node.js server. Configure next build, next start, port 3000 and environment variables, then check pages, APIs and Server Actions."
+title: "Deploy a Next.js app to a Node.js server"
+description: "Deploy Next.js with one command: Server Actions, API routes, Postgres, NEXT_PUBLIC variables at build time, and a static export served by nginx."
 ---
 
-# Deploy Next.js on Lizard
+# Next.js
 
-Run Next.js on Lizard as a Node.js server with `next build` and `next start`. The server handles request-time rendering, Route Handlers, and Server Actions. If every route can be built ahead of time, follow [Next.js static export](/framework-guides/nextjs/static-export) instead.
+Run a Next.js app as a Node.js server, with pages rendered on request, Route Handlers and Server Actions. Lizard finds `next` in `package.json`, runs your `build` script and starts the app with your `start` script. A project from `create-next-app` needs no changes.
 
-## Build settings
+## Deploy
 
-| Setting | Value |
-|---|---|
-| Project root | Directory containing `package.json` and the Next.js configuration |
-| Build script | `next build` |
-| Start script | `next start --hostname 0.0.0.0 --port 3000` |
-| Build output | `.next/` |
-| Service port | `3000` |
-| Runtime | Node.js |
+You need [Lizard CLI](/install) and a Lizard account on Pro or the 7-day trial. Run this in the folder with `package.json`:
 
-## Prepare the app
+```bash
+lizard up --service web
+```
 
-Keep `next`, `react`, and `react-dom` in your dependencies and commit your lockfile. Merge these scripts into `package.json`:
+Lizard uploads the folder, builds it and prints the address of the app. To deploy on every push to `main` instead, [connect GitHub](/deploy/github) and add the repository:
 
-```json
+```bash
+lizard git connect
+lizard add -r your-org/your-app -n web
+```
+
+## What the project needs
+
+```json filename="package.json"
 {
   "scripts": {
-    "dev": "next dev",
     "build": "next build",
-    "start": "next start --hostname 0.0.0.0 --port 3000"
+    "start": "next start"
   }
 }
 ```
 
-Use the standard Next.js output for this guide. `output: 'export'` needs a static server, and `output: 'standalone'` needs its own `server.js` launch and asset layout. Neither uses this `next start` recipe unchanged.
+- **Port:** `next start` listens on `0.0.0.0` and on the port in `PORT`, which Lizard sets. Do not pass another port with `-p`.
+- **Lock file:** commit `package-lock.json` or `yarn.lock`. For pnpm and Bun, see [package managers](/framework-guides/nodejs#package-managers).
+- **Node.js:** version 22, or the major version in `.nvmrc`.
+- **Output:** leave `output: 'standalone'` out, because that server starts with another command. For `output: 'export'`, see [Static export](#static-export).
 
-Select a supported Node major version in `.nvmrc`, such as `22`. Exclude `.next/`, `node_modules/`, and `.env*` from the uploaded source; keep a sample environment file free of secrets if needed.
+## Add a database
 
-## Test the production build locally
-
-```bash
-npm ci
-npm run build
-npm run start
-```
-
-In another terminal, open `http://localhost:3000` and test an inner route. If the app has an API or Server Action, test it too. Passing the development server check alone does not prove that the production build works.
-
-## Deploy
-
-After [installing Lizard CLI and signing in](/framework-guides#prepare-the-project), run from the app directory:
+Add Managed Postgres to the project. When `lizard ps` shows it as `running`, give the service its address:
 
 ```bash
-lizard init --name nextjs-app
-lizard add --service web
-lizard up --service web --port 3000
-lizard logs --build --service web --json
-lizard logs --service web --json
-lizard ps --json
+lizard add postgres
+lizard secrets set DATABASE_URL='${{postgres.DATABASE_PRIVATE_URL}}' --service web
 ```
 
-Lizard detects the `next` dependency and runs the build and start scripts. These commands assume the service has no existing build or start overrides. Use the URL in the deploy output to repeat the local checks.
+Keep the single quotes: Lizard, not your shell, fills in the [reference](/variables#references). If `lizard add` printed another name than `postgres`, use that name. The service restarts with the new value.
 
-## Environment variables and data
+Run migrations from your computer, for example with Prisma:
 
-`NEXT_PUBLIC_*` values become part of the browser bundle during the build. With `lizard up`, Lizard passes no variables to the build: commit public values in `.env.production` (the `.gitignore` from `create-next-app` can exclude `.env*`; allow that file). On a [GitHub service](/deploy/github), Lizard writes the service's `NEXT_PUBLIC_*` variables into the build; see [build-time variables](/concepts/build-pipeline#build-time-variables). Keep credentials in server-only variables and configure them for the service through [variables and secrets](/variables). No other service variables reach the build, so code that fetches data while building cannot read them. A runtime restart does not change already generated HTML or JavaScript.
+```bash
+lizard run --service postgres -- npx prisma migrate deploy
+```
 
-Local cache files and uploaded files do not form a shared store across replicas. Review Next.js cache and Server Action requirements before scaling beyond one replica. Put durable app data in a database or object storage, and read [storage and recovery](/platform/storage-and-recovery).
+`lizard run` gives the command a `DATABASE_URL` that works from outside Lizard.
 
-## Troubleshooting
+## Set variables
 
-| Symptom | Check |
+Server code reads a [variable](/variables) with `process.env` on each request:
+
+```bash
+lizard secrets set STRIPE_SECRET_KEY=sk_... --service web
+```
+
+`NEXT_PUBLIC_*` values go into the browser code during the build, so anyone can read them:
+
+- **GitHub service:** set them with `lizard secrets set`. Lizard passes them to the build and builds again when one changes.
+- **`lizard up`:** put them in `.env.production` and commit the file. `create-next-app` ignores `.env*`, so add the line `!.env.production` to `.gitignore`. Outside a git repository, `lizard up` leaves `.env` files out.
+
+The build does not get server variables such as `DATABASE_URL`. A page that needs the database during `next build` fails there; add `export const dynamic = 'force-dynamic'` to render it on request.
+
+## Static export
+
+If every page can be built ahead of time, serve plain files with nginx and run no Node.js server. Server Actions, cookies and other request-time features do not work in an export.
+
+```js filename="next.config.mjs"
+export default {
+  output: 'export',
+  trailingSlash: true,
+  images: { unoptimized: true },
+};
+```
+
+```nginx filename="nginx.conf"
+server {
+  listen 80;
+  root /usr/share/nginx/html;
+  absolute_redirect off;
+  error_page 404 /404.html;
+  location / {
+    try_files $uri $uri/ =404;
+  }
+}
+```
+
+```dockerfile filename="Dockerfile"
+FROM node:22-slim AS build
+WORKDIR /app
+COPY package.json package-lock.json ./
+RUN npm ci
+COPY . .
+RUN npm run build
+
+FROM nginx:alpine
+COPY --from=build /app/out /usr/share/nginx/html
+COPY nginx.conf /etc/nginx/conf.d/default.conf
+EXPOSE 80
+```
+
+The Dockerfile needs a `package-lock.json`. Add `node_modules`, `.next`, `out` and `.git` to `.dockerignore`, then deploy with the same commands as above. Lizard takes port 80 from `EXPOSE`.
+
+## If something goes wrong
+
+| You see | Do this |
 |---|---|
-| `Missing script: start` | Add the production start script above; `next dev` is for local development. |
-| App never becomes healthy | Match `--port 3000` to the start command and bind to `0.0.0.0`. |
-| Public API URL still has its old value | Change it in `.env.production` and upload again, or change the variable on a GitHub service so it rebuilds. |
-| Build cannot reach a database | Check whether a route fetches data at build time and whether that dependency is reachable then. |
-| Static export fails under `next start` | Follow the separate static export guide. |
+| `Missing script: "start"` | Add the `start` script above |
+| The app never becomes healthy | Remove a fixed `-p` or `--port` from the `start` script. See [Never healthy](/deploy/troubleshooting#never-healthy) |
+| A `NEXT_PUBLIC_*` value is empty or old | It is fixed at build time. Change it as described in [Set variables](#set-variables) and deploy again |
+| `pnpm: not found` or `bun: not found` | Follow [package managers](/framework-guides/nodejs#package-managers) |
+| Uploaded files disappear after a deploy | The container's disk starts empty each time. Keep files in [Managed Object Storage](/addons/storage) |
+| Pages differ between replicas | Each replica has its own cache. Read [self-hosting Next.js](https://nextjs.org/docs/app/guides/self-hosting) before you [scale](/deploy/scaling) |
 
-The [Next.js self-hosting guide](https://nextjs.org/docs/app/guides/self-hosting) covers framework-level cache, image, and multi-instance behavior. For deployment errors, see [service never healthy](/deploy/troubleshooting/service-never-healthy).
+## Related
 
-See [tested versions and cloud results](/framework-guides/validation) for the September 9, 2026 deployment checks and their limits.
+- [Managed Postgres](/addons/postgres)
+- [Networking and domains](/networking): put the app on your own domain
+- [Build pipeline](/concepts/build-pipeline): how Lizard picks a build
+- [Tested versions](/framework-guides/validation)

@@ -1,0 +1,133 @@
+---
+title: "Run a Python script in the cloud, once or on a schedule"
+description: "Run a Python script all day in the cloud, start it on a schedule like cron, or serve HTTP from it. Files it needs, pip, uv, Poetry, Pipenv and start rules."
+---
+
+# Python scripts
+
+Run a Python script that works all day: a loop, a bot, or jobs at fixed times. Lizard finds `requirements.txt`, installs the packages on Python 3.13 and keeps the script running. If the script ends, Lizard starts it again.
+
+For a web app, see [FastAPI](/framework-guides/fastapi), [Django](/framework-guides/django), [Flask](/framework-guides/flask) or [Streamlit](/framework-guides/streamlit).
+
+## Deploy
+
+This script does a job every ten minutes and another one every night at 03:00 UTC:
+
+```python filename="main.py"
+import signal
+import sys
+
+from apscheduler.schedulers.blocking import BlockingScheduler
+
+scheduler = BlockingScheduler(timezone="UTC")
+
+
+@scheduler.scheduled_job("interval", minutes=10)
+def check():
+    print("Checking")
+
+
+@scheduler.scheduled_job("cron", hour=3)
+def nightly():
+    print("Running the nightly job")
+
+
+# Lizard sends this signal before it starts a new version.
+signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
+print("Scheduler started")
+scheduler.start()
+```
+
+```text filename="requirements.txt"
+apscheduler<4
+```
+
+```text filename="Procfile"
+web: exec python main.py
+```
+
+You need [Lizard CLI](/install) and a Lizard account on Pro or the 7-day trial. Run this in the folder with the three files:
+
+```bash
+lizard up --service jobs --port 0
+```
+
+`--port 0` tells Lizard that the script serves no web page, so it does not wait for a port. The service still gets an address, but nothing answers there. `lizard logs --service jobs` shows what it prints. To deploy on every push to `main` instead, [connect GitHub](/deploy/github) and add the repository:
+
+```bash
+lizard git connect
+lizard add -r your-org/your-app -n jobs --no-deploy
+lizard port 0 --service jobs
+lizard redeploy jobs
+```
+
+## Which way fits?
+
+| You want to | Use |
+|---|---|
+| Run a loop, a bot or many small jobs | A worker, as above. Keep it at one replica, or each job runs twice |
+| Run one job now and then, and pay only while it runs | A sandbox with a [schedule](/sandboxes/schedules) |
+| Run a script once, with files and packages of its own | A [sandbox](/sandboxes/quickstart) |
+| Run a script on your computer against a database on Lizard | `lizard run --service postgres -- python script.py` |
+
+On each deploy Lizard stops the old script before it starts the new one. `exec` in the `Procfile` passes the stop signal to Python; without it, stopping takes up to 30 seconds. A job that falls into a restart does not run. If that matters, save the time of the last run in [Managed Postgres](/addons/postgres) and check it at the start.
+
+## Serve HTTP from a script
+
+A script with its own server must listen on `0.0.0.0` and on the port in `PORT`, which Lizard sets:
+
+```python filename="server.py"
+import os
+from http.server import BaseHTTPRequestHandler, HTTPServer
+
+
+class Handler(BaseHTTPRequestHandler):
+    def do_GET(self):
+        self.send_response(200)
+        self.end_headers()
+        self.wfile.write(b"Hello from Lizard\n")
+
+
+HTTPServer(("0.0.0.0", int(os.environ["PORT"])), Handler).serve_forever()
+```
+
+Put it in a folder of its own with an empty `requirements.txt`, and deploy it as a new service without `--port 0`: `lizard up --service web`.
+
+## Package managers [#package-managers]
+
+Lizard uses the first match. The project needs one of these files, even if the script uses only the standard library. An empty `requirements.txt` is enough.
+
+| Your project has | What Lizard does |
+|---|---|
+| `uv.lock` or `[tool.uv]` | `uv sync --no-dev`. Set `package = false` under `[tool.uv]` |
+| `Pipfile` | `pipenv install --deploy --system`. Commit an up-to-date `Pipfile.lock` |
+| `poetry.lock` or `[tool.poetry]` | `poetry install --only=main`. Set `package-mode = false` under `[tool.poetry]` |
+| `requirements.txt` | `pip install -r requirements.txt` |
+| Only a `pyproject.toml` or `setup.py` | The build stops. Add a `requirements.txt` |
+
+With uv or Poetry, start your `Procfile` command with `uv run --no-sync` or `poetry run`. For example: `web: uv run --no-sync python main.py`.
+
+## Start command and Python version
+
+Lizard takes the `web:` line of a `Procfile` first, for workers too. It ignores other names such as `worker:`. Use single quotes in the line, because double quotes break it.
+
+Without a `web:` line, Lizard starts Django if there is a `manage.py`, or else the first of `app.py`, `main.py`, `server.py`, `wsgi.py`, `asgi.py` and `run.py`. A file that mentions FastAPI starts with Uvicorn and one that mentions Flask with Gunicorn, both on port 8000. If `main.py`, `server.py` or `run.py` starts its own server under `if __name__`, Lizard runs the file itself.
+
+The Python version comes from `.python-version`, `.tool-versions` or `requires-python`, for example `3.12`. A `package.json` or a `go.mod` in the same folder makes Lizard build that language instead.
+
+## If something goes wrong
+
+| You see | Do this |
+|---|---|
+| The script starts again and again | It ends after its work. Put the work in a loop or a scheduler, or use a sandbox |
+| `pip install --no-cache-dir -e .` stops the build | Add a `requirements.txt` |
+| `ModuleNotFoundError` | Add the package to `requirements.txt`. With uv or Poetry, start with `uv run --no-sync` or `poetry run` |
+| Waits for a port and never becomes healthy | Run `lizard port 0 --service jobs`, then `lizard redeploy jobs` |
+| `Syntax error: "(" unexpected` | Use single quotes in the `Procfile` |
+
+## Related
+
+- [Workers](/deploy/workers): queues, replicas and restarts
+- [Variables](/variables): API keys and database addresses
+- [Logs, metrics, events](/observability)
+- [Telegram bot](/guides/telegram-bot): a complete Python worker

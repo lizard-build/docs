@@ -1,0 +1,628 @@
+---
+title: "Lizard SDK: приложения, базы данных, браузеры, оплата"
+description: "Все методы Lizard SDK, кроме sandbox, на TypeScript и Python: проекты, приложения, базы данных, переменные, домены, браузеры, API-ключи, метрики, оплата."
+---
+
+# Методы платформы
+
+Клиент `lizard` управляет не только sandbox, но и проектами, приложениями, базами данных, браузерами, API-ключами и оплатой. Нужны SDK и ключ: см. [Установите SDK и задайте ключ](/sandboxes/sdk-reference#install).
+
+```ts
+import { Lizard } from '@lizard-build/sdk';
+
+const lizard = new Lizard({ project: 'my-project' });
+const projectId = await lizard.projectId();
+```
+
+```python
+from lizard import Lizard
+
+lizard = Lizard(project="my-project")
+project_id = lizard.project_id()
+```
+
+Примеры ниже используют этот клиент и этот ID. Методы, кроме методов браузеров, не используют проект клиента: они принимают ID.
+
+| Группа | Чем управляет |
+|---|---|
+| [`projects`](#projects) | Проекты, настройки, логи |
+| [`services`](#apps) | Приложения |
+| [`addons`](#databases), [`storage`](#object-storage) | Базы данных и бакеты |
+| [`secrets`](#variables), [`domains`](#domains) | Переменные и домены |
+| [`metrics`](#metrics), [`regions`](#regions) | Использование и регионы |
+| [`browsers`](#browsers) | Chrome в облаке |
+| [`workspaces`](#workspaces), [`apiKeys`](#api-keys), [`billing`](#billing) | Аккаунт |
+| [`github`, `githubActions`](#github) | Репозитории и раннеры |
+| [`platform`](#raw-http) | Любой другой endpoint |
+
+## Проекты [#projects]
+
+| TypeScript | Python | Что делает |
+|---|---|---|
+| `projects.list({ workspaceId })` | `projects.list(workspace_id=None)` | Выводит проекты |
+| `projects.get(id)` | `projects.get(id)` | Читает один проект |
+| `projects.create({ workspaceId, name })` | `projects.create(workspace_id=..., name=...)` | Создаёт проект. Оба параметра обязательны |
+| `projects.update(id, { name })` | `projects.update(id, name=...)` | Переименовывает проект |
+| `projects.delete(id)` | `projects.delete(id)` | Перемещает проект в корзину на 3 дня |
+| `projects.pause(id)`, `projects.resume(id)` | то же | Ставит на паузу или возобновляет все приложения, базы данных и sandbox. Sandbox, которые вы сами поставили на паузу, остаются на паузе. Возвращает `done` и `skipped` |
+| `projects.services(id)` | `projects.services(id)` | Выводит `apps` и `addons` |
+| `projects.apply(id, config)` | `projects.apply(id, config)` | Меняет приложения, базы данных и переменные одним вызовом. `config` — это тело запроса из раздела [Измените настройки](/rest-api/platform#change-settings) |
+| `projects.logs(id, { service, level, limit, since, until })` | `projects.logs(id, service=None, level=None, limit=200, since=None, until=None)` | Читает последние строки лога, до 1000 |
+| `projects.streamLogs(id)` | `projects.stream_logs(id)` | Читает логи в реальном времени |
+| `projects.volumeLimits(id)` | `projects.volume_limits(id)` | Размеры и цена нового [Persistent Volume](/sandboxes/volumes) |
+
+```ts
+const logs = await lizard.projects.logs(projectId, {
+  service: 'web',
+  level: 'error',
+});
+for (const line of logs) console.log(line.message);
+```
+
+```python
+logs = lizard.projects.logs(project_id, service="web", level="error")
+for line in logs:
+    print(line)
+```
+
+## Приложения [#apps]
+
+В SDK приложение называется service.
+
+| TypeScript | Python | Что делает |
+|---|---|---|
+| `services.list({ projectId })` | `services.list(project_id=...)` | Выводит приложения проекта |
+| `services.get(id)` | `services.get(id)` | Читает одно приложение, с полями `status` и `deployStatus` (в Python `deploy_status`) |
+| `services.deploy(options)` | `services.deploy(...)` | [Разворачивает репозиторий](#deploy-an-app) |
+| `services.upload(options)` | `services.upload(...)` | [Разворачивает архив](#deploy-an-app) |
+| `services.redeploy(id)` | `services.redeploy(id)` | Заново собирает и разворачивает приложение |
+| `services.restart(id)` | `services.restart(id)` | Перезапускает без сборки |
+| `services.update(id, changes, { revision, force })` | `services.update(id, changes, revision=None, force=False)` | Меняет [настройки](/rest-api/platform#fields-of-an-app), например `startCommand`. Python принимает словарь с теми же именами |
+| `services.scale(id, { replicas, cpuMillis, memoryMi })` | `services.scale(id, replicas=None, cpu_millis=None, memory_mi=None)` | Задаёт число копий, CPU и память. 1000 — это один vCPU |
+| `services.pause(id)`, `services.resume(id)` | то же | Останавливает приложение и запускает его снова. Домен, переменные и том сохраняются |
+| `services.getSleep(id)` | `services.get_sleep(id)` | Читает настройку сна |
+| `services.setSleep(id, { enabled, idleMinutes })` | `services.set_sleep(id, enabled=..., idle_minutes=None)` | [Сон при простое](/deploy/scaling#sleep-when-idle) через 5–1440 минут, по умолчанию 10. Нужны одна реплика и порт |
+| `services.logs(id, { limit, since })` | `services.logs(id, limit=200, since=None)` | Читает последние строки лога, до 1000 |
+| `services.history(id, { limit, before, level })` | `services.history(id, limit=None, before=None, level=None)` | Читает более старые строки по страницам: `entries` и `oldest` |
+| `services.streamLogs(id)` | `services.stream_logs(id)` | Читает логи в реальном времени |
+| `services.buildLogs(buildId)` | `services.build_logs(build_id)` | Читает лог сборки в реальном времени |
+| `services.events(id, buildId)` | `services.events(id, build_id=None)` | Выводит последние 10 сборок или одну по ID, вместе с их сбоями |
+| `services.pods(id)` | `services.pods(id)` | Показывает каждую работающую копию |
+| `services.delete(id)` | `services.delete(id)` | Удаляет приложение. Приложение из GitHub пропадает сразу |
+
+`update` выбрасывает `ConflictError`, если кто-то меняет проект в тот же момент. `force` пропускает эту проверку.
+
+### Деплой приложения [#deploy-an-app]
+
+| TypeScript | Python | По умолчанию | Что делает |
+|---|---|---|---|
+| `projectId` | `project_id` | обязателен | Куда попадёт приложение |
+| `name` | `name` | обязателен | Если приложение с этим именем уже есть, оно обновляется и разворачивается заново |
+| `repoUrl` | `repo_url` | нет | `https://github.com/your-org/your-app`. Без него вы получите пустое приложение |
+| `branch` | `branch` | `main` | Ветка для сборки |
+| `rootDirectory` | `root_directory` | корень | Папка репозитория для сборки |
+| `dockerfilePath` | `dockerfile_path` | находит Lizard | Dockerfile для сборки |
+| `buildCommand` | `build_command` | находит Lizard | Собирает приложение |
+| `startCommand` | `start_command` | находит Lizard | Запускает приложение |
+| `preDeployCommand` | `pre_deploy_command` | нет | Выполняется перед командой запуска при каждом запуске контейнера. Без команды запуска не работает |
+| `port` | `port` | `3000` | Порт, который слушает приложение. `0` = воркер |
+| `envVars` | `env_vars` | нет | Переменные |
+| `cpuLimit`, `memoryLimit` | `cpu_limit`, `memory_limit` | `4000m`, `4Gi` | Лимиты. В пробном периоде `2000m` CPU |
+| `region` | `region` | `us-east-1` | Где работает приложение |
+| `skipInitialDeploy` | `skip_initial_deploy` | `false` | Создаёт приложение без деплоя |
+| `waitForDeploy` | `wait_for_deploy` | `false` | Возвращает результат, только когда приложение работает |
+
+`sourceType` (в Python `source_type`) равен `github`, менять его не нужно. `upload` принимает `source`, байты файла `.tar.gz`, а также `projectId`, `name`, три команды, `port` и `region` из этой таблицы. Чтобы выбрать существующее приложение, вместо `name` передайте `serviceId` (в Python `service_id`).
+
+```ts
+const deploy = await lizard.services.deploy({
+  projectId,
+  name: 'web',
+  repoUrl: 'https://github.com/your-org/your-app',
+});
+for await (const line of deploy.logs()) process.stdout.write(line);
+const { url } = await deploy.wait();
+console.log(url);
+```
+
+```python
+deploy = lizard.services.deploy(
+    project_id=project_id,
+    name="web",
+    repo_url="https://github.com/your-org/your-app",
+)
+for line in deploy.logs():
+    print(line, end="")
+print(deploy.wait()["url"])
+```
+
+`deploy`, `upload` и `redeploy` сразу возвращают `DeployHandle`:
+
+| TypeScript | Python | Что делает |
+|---|---|---|
+| `deploy.serviceId` | `deploy.service_id` | ID приложения |
+| `deploy.logs()` | `deploy.logs()` | Читает лог сборки до конца |
+| `deploy.wait({ timeoutMs, pollMs })` | `deploy.wait(timeout_ms=600000, poll_ms=3000)` | Ждёт, пока приложение заработает. Возвращает `url` и `status` |
+
+`wait` выбрасывает `LizardError`, если сборка не удалась или приложение упало, и `TimeoutError` через 10 минут.
+
+## Базы данных [#databases]
+
+В SDK база данных или объектное хранилище называется addon. `type` — это `postgres`, `redis` или `s3`. См. [Базы данных](/addons).
+
+| TypeScript | Python | Что делает |
+|---|---|---|
+| `addons.list({ projectId })` | `addons.list(project_id=...)` | Выводит базы, в TypeScript вместе с `connection` |
+| `addons.get(projectId, addonId)` | `addons.get(project_id, addon_id)` | Читает одну базу |
+| `addons.create(options)` | `addons.create(...)` | Создаёт базу. Параметры приведены ниже |
+| `addons.resize(projectId, addonId, { vcpu, memoryMb, storageGb })` | `addons.resize(project_id, addon_id, cpu_millis=None, memory_mi=None, storage_mi=None)` | Меняет CPU, память или диск. Диск можно только увеличить. В пробном периоде увеличить ничего нельзя |
+| `addons.rename(projectId, addonId, name)` | `addons.rename(project_id, addon_id, name)` | Переименовывает базу. Исправьте и ссылки со старым именем |
+| `addons.secrets(projectId, addonId)` | `addons.secrets(project_id, addon_id)` | Выводит её переменные, например `DATABASE_URL` |
+| `addons.pause(projectId, addonId)`, `addons.resume(...)` | то же | Останавливает Postgres или Redis и запускает снова |
+| `addons.getSleep(projectId, addonId)` | `addons.get_sleep(project_id, addon_id)` | Читает настройку сна |
+| `addons.setSleep(projectId, addonId, { enabled, idleMinutes })` | `addons.set_sleep(project_id, addon_id, enabled=..., idle_minutes=None)` | Сон при простое: Postgres 14 или новее и Redis |
+| `addons.redeploy(projectId, addonId)` | `addons.redeploy(project_id, addon_id)` | Снова запускает базу, у которой `status` равен `failed` |
+| `addons.logs(projectId, addonId)` | `addons.logs(project_id, addon_id)` | Читает её логи в реальном времени. Цикл сам не завершается |
+| `addons.delete(projectId, addonId)` | `addons.delete(project_id, addon_id)` | Перемещает базу в корзину на 3 дня |
+
+| `create` в TypeScript | Python | По умолчанию | Что делает |
+|---|---|---|---|
+| `projectId` | `project_id` | обязателен | Куда попадёт база |
+| `type` | `type` | обязателен | `postgres`, `redis` или `s3` |
+| `name` | `name` | тип | Имя базы. Если имя по умолчанию занято, к нему добавляется суффикс |
+| `version` | `version` | Postgres 18, Redis 8 | Мажорная версия |
+| `region` | `region` | `us-east-1` | Где работает приложение |
+| `vcpu` | `cpu_millis` | зависит от типа | CPU в целых vCPU. В Python один vCPU — это 1000 |
+| `memoryMb` | `memory_mi` | `4096` | Память в MB. Для `s3` не указывайте CPU и память |
+| `storageGb` | `storage_mi` | Postgres и Redis 1 GB, `s3` 16 GB | Диск, до 16 GB. В TypeScript в GB, в Python в MB |
+
+```ts
+const db = await lizard.addons.create({ projectId, type: 'postgres' });
+await lizard.secrets.set(projectId, {
+  serviceId: deploy.serviceId,
+  key: 'DATABASE_URL',
+  value: '${{' + db.name + '.DATABASE_URL}}',
+});
+```
+
+```python
+db = lizard.addons.create(project_id=project_id, type="postgres")
+lizard.secrets.set(
+    project_id,
+    {"DATABASE_URL": "${{" + db.name + ".DATABASE_URL}}"},
+    service_id=deploy.service_id,
+)
+```
+
+## Объектное хранилище [#object-storage]
+
+Для большинства задач используйте клиент S3 с переменными из `addons.secrets`. Этим двум методам он не нужен:
+
+| TypeScript | Python | Что делает |
+|---|---|---|
+| `storage.list(projectId, addonId, { bucket, prefix })` | `storage.list(project_id, addon_id, bucket="default", prefix=None)` | Выводит объекты, не больше первых 1 000 |
+| `storage.upload(projectId, addonId, { key, source, bucket, contentType })` | `storage.upload(project_id, addon_id, key=..., source=..., bucket="default", content_type=...)` | Загружает объект. Возвращает `key`, `etag`, `size` и `url` |
+
+```ts
+import { readFile } from 'node:fs/promises';
+
+await lizard.storage.upload(projectId, addonId, {
+  key: 'images/logo.png',
+  source: await readFile('logo.png'),
+  contentType: 'image/png',
+});
+```
+
+```python
+from pathlib import Path
+
+lizard.storage.upload(
+    project_id,
+    addon_id,
+    key="images/logo.png",
+    source=Path("logo.png").read_bytes(),
+    content_type="image/png",
+)
+```
+
+## Переменные [#variables]
+
+Если сервис не указан, переменную получают все приложения проекта. Работающие приложения перезапускаются с новыми значениями. Ссылки описаны на странице [Переменные](/variables).
+
+| TypeScript | Python | Что делает |
+|---|---|---|
+| `secrets.list(projectId, { serviceId })` | `secrets.list(project_id, service_id=None)` | Выводит `key` и `value` |
+| `secrets.set(projectId, { key, value, serviceId })` | `secrets.set(project_id, {"KEY": "value"}, service_id=None)` | Задаёт переменную. TypeScript принимает и массив, Python несколько ключей |
+| `secrets.delete(projectId, { key, serviceId })` | `secrets.delete(project_id, key, service_id=None)` | Удаляет переменную |
+| `secrets.refs(projectId, serviceId)` | `secrets.refs(project_id, service_id=None)` | Выводит ссылки, которые можно использовать |
+
+```ts
+await lizard.secrets.set(projectId, [
+  { key: 'LOG_LEVEL', value: 'info' },
+  { key: 'REGION', value: 'us' },
+]);
+```
+
+```python
+lizard.secrets.set(project_id, {"LOG_LEVEL": "info", "REGION": "us"})
+```
+
+## Домены [#domains]
+
+| TypeScript | Python | Что делает |
+|---|---|---|
+| `domains.list(serviceId)` | `domains.list(service_id)` | Выводит домены приложения, у каждого есть `verified` |
+| `domains.info(serviceId)` | `domains.info(service_id)` | Всё сразу: домены, домены без подтверждения, состояние DNS |
+| `domains.add(serviceId, domain, { force })` | `domains.add(service_id, domain, force=False)` | Добавляет ваш домен. Возвращает записи DNS, которые нужно создать. `force` забирает домен у другого вашего приложения |
+| `domains.verify(serviceId, domain)` | `domains.verify(service_id, domain)` | Проверяет запись TXT домена, который ждёт подтверждения, и включает его |
+| `domains.generate(serviceId)` | `domains.generate(service_id)` | Даёт приложению домен на `onlizard.com` |
+| `domains.delete(serviceId, hostname)` | `domains.delete(service_id, hostname)` | Удаляет домен |
+
+```ts
+const serviceId = deploy.serviceId;
+const records = await lizard.domains.add(serviceId, 'app.example.com');
+console.log(records); // create these at your DNS provider
+```
+
+```python
+service_id = deploy.service_id
+records = lizard.domains.add(service_id, "app.example.com")
+print(records)  # create these at your DNS provider
+```
+
+Когда записи созданы, проверьте домен:
+
+```ts
+if (!records.verified) {
+  const check = await lizard.domains.verify(serviceId, records.domain);
+  console.log(check.verified);
+}
+```
+
+```python
+if not records.verified:
+    check = lizard.domains.verify(service_id, records.domain)
+    print(check.verified)
+```
+
+Записи описаны на странице [Домены и сеть](/networking).
+
+## Метрики [#metrics]
+
+`range` — это `1h` (по умолчанию), `6h`, `24h`, `7d`, `14d` или `30d`.
+
+| TypeScript | Python | Что делает |
+|---|---|---|
+| `metrics.cpu(id, range)` | `metrics.cpu(id, range="1h")` | vCPU приложения по времени |
+| `metrics.memory(id, range)` | `metrics.memory(id, range="1h")` | Память в байтах |
+| `metrics.network(id, range)` | `metrics.network(id, range="1h")` | `rx` и `tx` |
+| `metrics.disk(id, range)` | `metrics.disk(id, range="1h")` | `read` и `write` |
+| `metrics.all(id, range)` | `metrics.all(id, range="1h")` | Всё это одним вызовом |
+| `metrics.service(id, range)` | `metrics.service(id, range="1h")` | Ответ REST API для приложения |
+| `metrics.addon(projectId, addonId, range)` | `metrics.addon(project_id, addon_id, range="1h")` | То же для базы данных |
+| `metrics.project(id, { range, live })` | `metrics.project(id, range="1h", live=False)` | То же для всего проекта |
+| `metrics.cost(projectId, range)` | `metrics.cost(project_id, range="30d")` | Сколько стоил проект, в `costUsd`. По умолчанию за 30 дней |
+
+```ts
+const cpu = await lizard.metrics.cpu(serviceId, '24h');
+console.log(cpu.length ? Math.max(...cpu.map(p => p.value)) : 'No samples');
+```
+
+```python
+cpu = lizard.metrics.cpu(service_id, range="24h")
+print(max((p.value for p in cpu), default="No samples"))
+```
+
+У точки есть `value` и время в секундах Unix: `t` в TypeScript, `ts` в Python.
+
+## Регионы [#regions]
+
+`lizard.regions.list()` выводит регионы. Передавайте `id` нужного как `region`. Какие регионы принимают новые sandbox, показывает [REST API](/rest-api/sandboxes#list-sandbox-regions).
+
+## Браузеры [#browsers]
+
+`lizard.browsers` запускает Chrome в облаке для Playwright, Puppeteer или другого клиента CDP. Руководство: [Lizard Browsers](/browsers). Браузеры пока есть не в каждом аккаунте: [запишитесь в список ожидания](https://lizard.build/browsers). Без доступа вызовы выбрасывают `NotFoundError`.
+
+```ts
+const browser = await lizard.browsers.create({
+  country: 'us',
+  metadata: { job: 'crawl-42' },
+});
+console.log(browser.id, browser.status);
+await browser.stop();
+```
+
+```python
+browser = lizard.browsers.create(
+    country="us", metadata={"job": "crawl-42"}
+)
+print(browser.id, browser.status)
+browser.stop()
+```
+
+В Python `with lizard.browsers.create() as browser:` останавливает браузер в конце блока.
+
+### Методы браузеров [#browser-methods]
+
+| TypeScript | Python | Что делает |
+|---|---|---|
+| `browsers.create(options)` | `browsers.create(...)` | Запускает браузер. Возвращает результат, когда Chrome работает |
+| `browsers.get(id)` | `browsers.get(id)` | Читает один браузер |
+| `browsers.stop(id)` | `browsers.stop(id)` | Останавливает браузер и сохраняет его профиль, примерно за 10 секунд |
+| `browsers.list(filters)` | `browsers.list(...)` | Одна страница браузеров, остановленные и сбойные в конце |
+| `browsers.listPage(filters)` | `browsers.list_page(...)` | Одна страница и курсор следующей: `{ browsers, nextCursor }`, в Python кортеж |
+| `browsers.iterate(filters)` | `browsers.iterate(...)` | Все браузеры, страница за страницей |
+| `browsers.limits({ projectId })` | `browsers.limits(project_id=None)` | Сколько браузеров работает: `running`, `runningLimit`, `unit`, `vcpuLimit` |
+| `browsers.countries()` | `browsers.countries()` | `countries` с `code` и `name`, `proxyPricePerGb` и `proxiesAvailable` |
+
+Фильтры: `projectId`, `status` (`running`, `stopped` или `all`, это значение по умолчанию), `metadata`, `limit` (от 1 до 100, по умолчанию 50) и `cursor`. В `metadata` текст должен совпадать, а `true` означает, что метка есть.
+
+`create`, `get`, `list` и `iterate` возвращают объекты `Browser` с этими методами. Каждый метод есть и у `browsers`, с ID первым аргументом, например `browsers.getProxy(id)`.
+
+| TypeScript | Python | Что делает |
+|---|---|---|
+| `browser.stop()` | `browser.stop()` | Останавливает браузер и сохраняет его профиль |
+| `browser.getProxy()` | `browser.get_proxy()` | Как браузер выходит в сеть: `mode`, `country`, `proxy` и `exitIp`, адрес, который видят сайты |
+| `browser.setProxy(change)` | `browser.set_proxy(...)` | [Меняет прокси](/browsers/proxies#change-the-proxy-while-it-runs): `{ country }`, `{ proxy }`, `{ rotate: true }` или `{ mode: 'direct' }`. Python: `country`, `proxy`, `rotate=True` или `direct=True` |
+| `browser.rotateProxy()` | `browser.rotate_proxy()` | Получает новый адрес в той же стране. Нужен резидентный прокси Lizard |
+| `browser.downloads()` | `browser.downloads()` | Выводит скачанные файлы, сначала новые: `name`, `size`, `modifiedAt` |
+| `browser.download(name)` | `browser.download(name)` | Байты одного файла |
+| `browser.upload(name, data)` | `browser.upload(name, data)` | Отправляет файл до 25 MB. Возвращает `path`, `name` и `size` |
+
+### Параметры браузера [#browser-options]
+
+| TypeScript | Python | По умолчанию | Что делает |
+|---|---|---|---|
+| `projectId` | `project_id` | проект клиента | Какому проекту принадлежит браузер |
+| `country` | `country` | из профиля | Выход в сеть через [резидентный прокси](/browsers/proxies) в этой стране, например `us`. `null` (в Python `None`) означает без прокси |
+| `proxy` | `proxy` | нет | URL вашего собственного прокси |
+| `profile` | `profile` | нет | Имя или ID [профиля](#browser-profiles) либо `new` |
+| `size` | `size` | `medium` | `small`, `medium`, `large` или `big`. В пробном периоде `small` или `medium` |
+| `timeoutMinutes` | `timeout_minutes` | `60` | Останавливает браузер через это время, до 10 080. `0` означает без ограничения. В пробном периоде не больше 60 |
+| `solveCaptchas` | `solve_captchas` | `true` | Решает reCAPTCHA v2 и Cloudflare Turnstile |
+| `viewport` | `viewport` | 1920 на 1080 | Размер страницы: `{ width, height }`, от 640 на 480 до 3840 на 2160 |
+| `fixedViewport` | `fixed_viewport` | `true` | Сохраняет этот размер страниц, что бы ни запрашивал ваш код |
+| `allowResizing` | `allow_resizing` | `false` | Разрешает коду менять размер окна. Сайты могут это заметить |
+| `metadata` | `metadata` | нет | До 10 меток: имена до 64 символов, значения до 256 |
+| `idempotencyKey` | `idempotency_key` | нет | Такой же запрос с тем же ключом в течение 24 часов возвращает первый браузер |
+
+### Поля браузера [#browser-fields]
+
+| TypeScript | Python | Что в нём |
+|---|---|---|
+| `id`, `region`, `size` | то же | Что это за браузер |
+| `status` | `status` | `starting`, `running`, `pausing`, `paused`, `resuming`, `stopped` или `failed` |
+| `error` | `error` | Почему произошёл сбой |
+| `cdpUrl` | `cdp_url` | Адрес для Playwright и Puppeteer |
+| `liveUrl` | `live_url` | Страница, которая показывает браузер |
+| `desktopUrl` | `desktop_url` | Рабочий стол, на котором он работает |
+| `country`, `proxy` | то же | Как он выходит в сеть. Пароля в прокси нет |
+| `profileId`, `profileName` | `profile_id`, `profile_name` | Его профиль |
+| `solveCaptchas`, `viewport`, `fixedViewport`, `allowResizing`, `metadata` | в snake_case | Его параметры |
+| `createdAt`, `stoppedAt`, `expiresAt` | `created_at`, `stopped_at`, `expires_at` | Время в формате ISO |
+| `durationSeconds` | `duration_seconds` | Сколько он работает |
+| `pricePerHour`, `browserCost` | `price_per_hour`, `browser_cost` | Доллары США в час и всего на данный момент |
+| `proxyBytes`, `proxyCost` | `proxy_bytes`, `proxy_cost` | Трафик резидентного прокси и его стоимость |
+
+В этих трёх URL есть токен доступа, поэтому обращайтесь с ними как с паролями. Когда вы выводите браузер, `console.log` и `print` в Python их скрывают.
+
+### Профили браузеров [#browser-profiles]
+
+[Профиль](/browsers/profiles) хранит cookie и входы на сайты между браузерами. `ref` — это его имя или ID.
+
+| TypeScript | Python | Что делает |
+|---|---|---|
+| `browsers.profiles.create({ name, country, projectId })` | `browsers.profiles.create(name=None, country=None, project_id=None)` | Создаёт профиль. Если имя не задано, оно будет случайным |
+| `browsers.profiles.get(ref)` | `browsers.profiles.get(ref)` | Читает один профиль |
+| `browsers.profiles.list({ query, projectId, limit, cursor })` | `browsers.profiles.list(query=None, project_id=None, limit=None, cursor=None)` | Одна страница, сначала новые. `query` — это часть имени |
+| `browsers.profiles.listPage(filters)` | `browsers.profiles.list_page(...)` | Одна страница и курсор следующей: `{ profiles, nextCursor }`, в Python кортеж |
+| `browsers.profiles.iterate(filters)` | `browsers.profiles.iterate(...)` | Все профили, страница за страницей |
+| `browsers.profiles.rename(ref, name)` | `browsers.profiles.rename(ref, name)` | Переименовывает профиль |
+| `browsers.profiles.update(ref, { name, country })` | `browsers.profiles.update(ref, name=None, country=...)` | Меняет имя или страну. `null` (в Python `None`) убирает страну |
+| `browsers.profiles.delete(ref)` | `browsers.profiles.delete(ref)` | Удаляет профиль вместе с cookie и входами на сайты |
+
+`get`, `rename`, `update` и `delete` ищут имя в проекте клиента. Чтобы искать в другом, добавьте последним аргументом `{ projectId }`, в Python `project_id`.
+
+```ts
+await lizard.browsers.profiles.create({ name: 'shop', country: 'us' });
+const browser = await lizard.browsers.create({ profile: 'shop' });
+```
+
+```python
+lizard.browsers.profiles.create(name="shop", country="us")
+browser = lizard.browsers.create(profile="shop")
+```
+
+У профиля есть `id`, `name`, `projectId`, `region`, `country`, `createdAt`, `lastUsedAt`, `inUseBy` (ID браузера, который использует его сейчас) и `lastLocation` (`mode` и `country` его последнего браузера). В Python эти имена в snake_case.
+
+## Рабочие пространства [#workspaces]
+
+В рабочем пространстве лежат проекты. Создайте каждому своему пользователю отдельное рабочее пространство и ключ, который даёт доступ только к нему:
+
+```ts
+const workspace = await lizard.workspaces.create({ name: 'user-42' });
+const project = await lizard.projects.create({
+  workspaceId: workspace.id,
+  name: 'default',
+});
+const key = await lizard.apiKeys.create({
+  name: 'user-42',
+  workspaces: [workspace.id],
+});
+console.log(key.key); // shown only now
+```
+
+```python
+workspace = lizard.workspaces.create(name="user-42")
+project = lizard.projects.create(
+    workspace_id=workspace.id, name="default"
+)
+key = lizard.api_keys.create(name="user-42", workspaces=[workspace.id])
+print(key.key)  # shown only now
+```
+
+За то, что использует рабочее пространство, платите вы. Выполняйте этот код с ключом, не ограниченным областями доступа.
+
+| TypeScript | Python | Что делает |
+|---|---|---|
+| `workspaces.list()` | `workspaces.list()` | Выводит рабочие пространства, доступные ключу |
+| `workspaces.find(nameOrSlugOrId)` | `workspaces.find(name_or_slug_or_id)` | Находит рабочее пространство. `null` (в Python `None`), если такого нет |
+| `workspaces.create({ name })` | `workspaces.create(name=...)` | Создаёт рабочее пространство |
+| `workspaces.pause(id)`, `workspaces.resume(id)` | то же | То же, что для проекта, но для всех проектов в нём. Только для владельца |
+| `workspaces.getLimits(id)` | `workspaces.get_limits(id)` | Его лимиты и текущее использование. Ключ для отдельных проектов не получает данные об использовании |
+| `workspaces.setLimits(id, limits)` | `workspaces.set_limits(id, ...)` | Задаёт [лимиты](/platform/limits#workspace-limits): `maxRunningSandboxes`, `maxCpuVcpus`, `maxMemoryMb`, `maxDiskGb` (в Python в snake_case). `null` (в Python `None`) снимает лимит. Только для владельца |
+| `workspaces.delete(id, { force })` | `workspaces.delete(id, force=False)` | Удаляет пустое рабочее пространство. `force` удаляет и его проекты. Только для владельца |
+
+> Вместе с рабочим пространством навсегда удаляются и проекты из его корзины. С `force` вы теряете все проекты с их sandbox, томами и снимками.
+
+## API-ключи [#api-keys]
+
+Этим методам нужен ключ, не ограниченный областями доступа. Что может ограниченный ключ, описано на странице [API-ключи](/api-keys#scopes).
+
+| TypeScript | Python | Что делает |
+|---|---|---|
+| `apiKeys.list()` | `api_keys.list()` | Выводит список ключей без самих ключей |
+| `apiKeys.create({ name, projects, workspaces })` | `api_keys.create(name=..., projects=None, workspaces=None)` | Создаёт ключ для этих проектов и рабочих пространств. Если не указать ни то ни другое, он даёт доступ ко всему аккаунту |
+| `apiKeys.delete(id)` | `api_keys.delete(id)` | Удаляет ключ |
+
+Вместо `projects` и `workspaces` метод `create` принимает и `scopes`: список, который использует [REST API](/rest-api/platform#create-an-api-key). В Python импортируйте `ApiKeyScope` из `lizard` и передайте `type="project"` или `type="workspace"` с нужным `id`.
+
+## Оплата [#billing]
+
+Этим методам, кроме `summary` и `live`, нужен ключ, не ограниченный областями доступа. Некоторые списывают деньги с карты, поэтому вызывайте их, только когда об этом просит владелец аккаунта. См. [Тарифы и оплата](/platform/billing).
+
+| TypeScript | Python | Что делает |
+|---|---|---|
+| `billing.subscription({ workspaceId })` | `billing.subscription(workspace_id=None)` | Тариф, пробный период, использование за этот период, следующее списание |
+| `billing.summary({ workspaceId, range })` | `billing.summary(workspace_id=..., range=None)` | Что использовал каждый проект и сколько это стоило |
+| `billing.live({ workspaceId })` | `billing.live(workspace_id=...)` | Что работает сейчас и сколько это стоит в час. Только для владельца |
+| `billing.transactions({ limit, cursor, includeUsage })` | `billing.transactions(limit=None, cursor=None, include_usage=False)` | Изменения баланса, по страницам, без платежей за Pro |
+| `billing.balance()` | `billing.balance()` | Баланс и стоимость в час, для Enterprise |
+| `billing.startCheckout({ returnUrl, tier })` | `billing.start_checkout(return_url=None, tier=None)` | `url` страницы, на которой можно начать пробный период или подключить тариф |
+| `billing.startProNow()` | `billing.start_pro_now()` | Завершает пробный период и включает Pro. Списывает $19 |
+| `billing.changeTier(tier)` | `billing.change_tier(tier)` | Переводит на `pro`, `pro_99`, `pro_199` или `pro_499`. При повышении деньги списываются с карты |
+| `billing.cancel()` | `billing.cancel()` | Отменяет тариф в конце периода. Возвращает, когда это произойдёт: `{ cancelAt }`, в Python само число |
+| `billing.resume()` | `billing.resume()` | Отзывает отмену |
+| `billing.redeemPromo(code)` | `billing.redeem_promo(code)` | Применяет промокод |
+| `billing.paymentMethods()` | `billing.payment_methods()` | Выводит карты |
+| `billing.removePaymentMethod(id)` | `billing.remove_payment_method(id)` | Удаляет карту. На Pro и в пробном периоде это невозможно |
+
+`startProNow` и `changeTier` могут вернуть статус `requires_action`. Тогда человек должен открыть `invoiceUrl` (в Python `invoice_url`) и подтвердить платёж. Переход на меньший тариф получает статус `scheduled` и произойдёт в следующем периоде. В пробном периоде `changeTier` выбрасывает `ConflictError` с `TRIAL_ACTIVE`.
+
+```ts
+const { period } = await lizard.billing.subscription();
+if (period) console.log(period.usedCents / 100, 'dollars used');
+```
+
+```python
+period = lizard.billing.subscription().period
+if period:
+    print(period.used_cents / 100, "dollars used")
+```
+
+## GitHub [#github]
+
+| TypeScript | Python | Что делает |
+|---|---|---|
+| `github.status()` | `github.status()` | Подключён ли GitHub к аккаунту |
+| `github.installUrl()` | `github.install_url()` | Страница, которая устанавливает Lizard GitHub App. Откройте её в браузере |
+| `github.checkout(serviceId, branch)` | `github.checkout(service_id, branch)` | Переводит приложение на другую ветку и разворачивает его. Возвращает `DeployHandle` |
+| `githubActions.capacity()` | `github_actions.capacity()` | Сколько job запустилось бы сейчас на [раннерах Lizard](/ci/runners), для каждого размера |
+
+`capacity()` нужен ключ, не ограниченный областями доступа, и этот метод есть не в каждом аккаунте: без доступа он выбрасывает `NotFoundError`. Его поля перечислены на [странице REST](/rest-api/platform#get-runner-capacity). В Python `capacity().size("medium")` возвращает один размер.
+
+## Прямые HTTP-запросы [#raw-http]
+
+`lizard.platform` вызывает любой путь [REST API](/rest-api) с вашим ключом. Он выбрасывает те же ошибки, что и другие методы.
+
+```ts
+const usage = await lizard.platform.get(
+  '/api/billing/summary?workspaceId=ws_123&range=7d',
+);
+```
+
+```python
+usage = lizard.platform.get(
+    "/api/billing/summary?workspaceId=ws_123&range=7d"
+)
+```
+
+| TypeScript | Python | Что делает |
+|---|---|---|
+| `get(path)`, `delete(path, body)` | то же | Отправляет запрос, читает JSON |
+| `post(path, body)`, `put(path, body)`, `patch(path, body)` | то же | Отправляет JSON, читает JSON |
+| `request(method, path, body)` | нет | То же с любым методом |
+| `bytes(path)` | `get_bytes(path)` | Читает файл |
+| `sendBytes(method, path, data, contentType)` | `send_bytes(method, path, data, content_type=...)` | Отправляет файл |
+| `postForm(path, form)` | `post_file(path, filename, data, extra=None)` | Отправляет форму с файлом |
+| `events(path, { method, body })` | `events(path, method="GET", body=None)` | Читает [поток](/rest-api#streaming): у каждого элемента есть `event`, `data` и `id` |
+| `streamSse(path)` | `stream_sse(path)` | Читает из потока только `data` |
+| `applyConfig(projectId, body)` | `apply_config(project_id, body)` | [Меняет настройки](/rest-api/platform#change-settings) и выбрасывает `ConfigApplyError`, если один из следующих шагов не удался |
+| нет | `close()` | Закрывает соединения |
+
+Без клиента создайте такой же объект сами. TypeScript: `new PlatformClient({ apiKey })`. Python: `PlatformClient(ConnectionConfig(api_key="liz_..."))`, из `lizard.platform` и `lizard.config`.
+
+## Ошибки [#errors]
+
+Эти методы выбрасывают ошибки, описанные на странице [Методы SDK](/sandboxes/sdk-reference#errors), и ещё одну. `ConfigApplyError` означает, что изменение сохранено, но деплой или перезапуск после него не удался. Её могут выбросить `projects.apply`, `services.update`, `services.scale`, `addons.create`, `addons.resize`, `secrets.set`, `secrets.delete` и `github.checkout`. Прочитайте `result`, прежде чем пробовать снова:
+
+```ts
+import { ConfigApplyError } from '@lizard-build/sdk';
+
+try {
+  await lizard.secrets.set(projectId, { key: 'LOG_LEVEL', value: 'info' });
+} catch (err) {
+  if (!(err instanceof ConfigApplyError)) throw err;
+  console.error(err.result);
+}
+```
+
+```python
+from lizard import ConfigApplyError
+
+try:
+    lizard.secrets.set(project_id, {"LOG_LEVEL": "info"})
+except ConfigApplyError as err:
+    print(err.result)
+```
+
+`sideEffectFailures` в результате перечисляет, что не удалось. В TypeScript у `result` тип `unknown`, поэтому приведите его к нужному типу, прежде чем читать поле.
+
+## Запуск Lizard CLI из кода [#cli]
+
+`LizardCLI` запускает команду `lizard` на этом компьютере, без shell, и читает её [вывод JSON](/cli/json). [Lizard CLI](/cli) должен быть установлен.
+
+| TypeScript | Python | По умолчанию | Что делает |
+|---|---|---|---|
+| `executable` | `executable` | `lizard` | Команда |
+| `cwd` | `cwd` | текущая папка | Где она выполняется |
+| `apiKey` | `api_key` | вход CLI | Ключ |
+| `apiUrl` | `api_url` | нет | Другой адрес API |
+| `timeoutMs` | `timeout_ms` | `600000` | Сколько она может работать |
+
+```ts
+import { LizardCLI } from '@lizard-build/sdk';
+
+const cli = new LizardCLI({ cwd: './my-app' });
+const result = await cli.run(['status']);
+if (result.code !== 0) throw new Error(result.stderr);
+console.log(result.events);
+```
+
+```python
+from lizard import LizardCLI
+
+cli = LizardCLI(cwd="./my-app")
+result = cli.run(["status"])
+if result.code != 0:
+    raise RuntimeError(result.stderr)
+print(result.events)
+```
+
+`run` принимает и `stdin`. Он возвращает `code`, `stdout`, `stderr` и `events`, объекты JSON, которые вывела команда. Неудачная команда не выбрасывает ошибку: проверяйте `code`. Таймаут или отсутствие `lizard` может вызвать исключение.
+
+## Смотрите также [#related]
+
+- [Методы SDK](/sandboxes/sdk-reference): sandbox, тома и расписания.
+- [Запросы платформы](/rest-api/platform): то же через HTTP.
+- [API-ключи](/api-keys): создайте ключ и ограничьте его.

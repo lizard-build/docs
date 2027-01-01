@@ -1,0 +1,247 @@
+---
+title: "Sandbox pausieren, Snapshot erstellen und forken"
+description: "Lizard-Sandbox pausieren und fortsetzen, ihre Dateien als Snapshot für neue Sandboxes speichern oder sie in bis zu 100 Kopien forken. Was bleibt und was es kostet."
+---
+
+# Pause, Snapshot, Fork
+
+Pausieren Sie eine Sandbox, um nicht weiter für CPU und Arbeitsspeicher zu zahlen. Erstellen Sie einen Snapshot, um neue Sandboxes mit ihren Dateien zu starten. Oder forken Sie sie, um sofort Kopien zu bekommen. Bei allen dreien bleiben die Dateien auf der Festplatte erhalten, Arbeitsspeicher und laufende Programme dagegen nie. Lassen Sie keine Arbeitsergebnisse in `/tmp` liegen: Einige Vorlagen, zum Beispiel `claude`, leeren den Ordner bei jedem Start.
+
+## Was davon brauchen Sie? [#which-one-do-you-need]
+
+| | Pause | Snapshot | Fork |
+|---|---|---|---|
+| Sie bekommen | Dieselbe Sandbox später | Eine gespeicherte Kopie der Dateien | Sofort 1 bis 100 neue Sandboxes |
+| Die erste Sandbox | Stoppt | Läuft weiter | Läuft weiter |
+| Sandbox-ID | Bleibt | Neu bei jeder Wiederherstellung | Neu für jede Kopie |
+| Variablen und Netzwerkregeln | Bleiben | Nicht gespeichert | Kopiert |
+| Vorschau-URLs | Bleiben | Erneut öffnen | Erneut öffnen |
+| Geht mit angehängtem Persistent Volume | Ja | Ja, ohne die Dateien des Volumes | Nein |
+| Kosten | $0.14 pro GB-Monat | $0.14 pro GB-Monat | Jede Kopie kostet so viel wie die erste Sandbox |
+
+Speicher wird nach belegtem Speicherplatz abgerechnet, nicht nach der Größe der Festplatte. Für eine laufende Sandbox gilt der [Stundenpreis ihrer Größe](/sandboxes/templates#sizes).
+
+## Pausieren und fortsetzen [#pause]
+
+Das Pausieren dauert etwa eine Sekunde. Die ID, die Dateien und die restliche Zeit der [Lebensdauer](/sandboxes#lifetime) bleiben erhalten.
+
+```ts
+await sandbox.pause();
+await sandbox.waitForStatus('paused');
+
+await sandbox.resume();
+await sandbox.waitForStatus('running');
+```
+
+```python
+sandbox.pause()
+sandbox.wait_for_status("paused")
+
+sandbox.resume()
+sandbox.wait_for_status("running")
+```
+
+```bash
+lizard sandbox pause $SB
+lizard sandbox resume $SB
+```
+
+```bash tab=rest
+curl -X POST https://lizard.build/api/sandboxes/$SB/pause \
+  -H "Authorization: Bearer $LIZARD_API_KEY"
+curl -X POST https://lizard.build/api/sandboxes/$SB/resume \
+  -H "Authorization: Bearer $LIZARD_API_KEY"
+```
+
+Die Lizard CLI wartet, bis die Sandbox pausiert ist oder läuft. Mit der REST-API lesen Sie `status` aus `GET /api/sandboxes/$SB`.
+
+Starten Sie Ihre Server nach dem Fortsetzen neu. Eine pausierte Sandbox zählt nicht zu den vCPU Ihres Plans, aber zum Fortsetzen muss dort Platz sein. Um sie aus einem anderen Programm fortzusetzen, verbinden Sie sich zuerst über die ID:
+
+```ts
+const sandbox = await Sandbox.connect('brave-otter-k3f9');
+await sandbox.resume();
+```
+
+```python
+sandbox = Sandbox.connect("brave-otter-k3f9")
+sandbox.resume()
+```
+
+Eine Sandbox kann nach [einer Leerlaufzeit](/sandboxes#pause-when-idle) von selbst pausieren. Nach Ihrer ersten Zahlung kann sie auch am Ende ihrer Lebensdauer pausieren.
+
+## Snapshot erstellen [#snapshot]
+
+Installieren Sie einmal, was Sie brauchen, erstellen Sie einen Snapshot, und starten Sie jede weitere Sandbox daraus. Die Sandbox muss laufen, und sie läuft danach weiter. Diese hier stammt aus der Vorlage `interpreter`, die `pip` enthält.
+
+```ts
+await sandbox.process.exec('pip install polars');
+const snapshot = await sandbox.snapshot('ready-env');
+console.log(snapshot.id);
+```
+
+```python
+sandbox.process.exec_("pip install polars")
+snapshot = sandbox.snapshot("ready-env")
+print(snapshot["id"])
+```
+
+```bash
+lizard sandbox exec $SB -- pip install polars
+lizard sandbox snapshot $SB --name ready-env
+SNAP=snap-...   # the ID it prints
+```
+
+```bash tab=rest
+curl -X POST https://lizard.build/api/sandboxes/$SB/snapshot \
+  -H "Authorization: Bearer $LIZARD_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{"name": "ready-env"}'
+```
+
+> Lassen Sie keine Schlüssel oder Anmeldungen auf der Festplatte, wenn Sie einen Snapshot erstellen. Wer ihn wiederherstellen kann, kann sie lesen.
+
+## Sandbox aus einem Snapshot starten [#restore]
+
+Die neue Sandbox hat die Größe der ersten, außer Sie wählen eine andere. Aus dem SDK und der CLI lebt sie standardmäßig fünf Minuten.
+
+```ts
+const copy = await Sandbox.restore(snapshot.id, {
+  size: 'small',
+  timeoutMs: 600_000,
+});
+```
+
+```python
+copy = Sandbox.restore(
+    snapshot["id"],
+    size="small",
+    timeout_ms=600_000,
+)
+```
+
+```bash
+lizard sandbox restore $SNAP -s small --timeout 10m
+```
+
+```bash tab=rest
+curl -X POST https://lizard.build/api/sandboxes \
+  -H "Authorization: Bearer $LIZARD_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{"snapshotId": "snap-...", "projectId": "proj_123",
+       "size": "small", "timeoutMs": 600000}'
+```
+
+Ein Snapshot aus der Zeit vor dem 11. November 2026 startet nur in seiner eigenen Größe.
+
+Die neue Sandbox bekommt die [Standardumgebung](/sandboxes/environments) des Projekts und vollen Internetzugriff. Um ohne Internet wiederherzustellen, nutzen Sie `lizard sandbox create --snapshot $SNAP -p my-project --no-internet`.
+
+### Wer kann einen Snapshot wiederherstellen? [#who-can-restore-a-snapshot]
+
+Jedes Mitglied des Workspace kann dessen Snapshots auflisten, wiederherstellen und löschen. Wer nur zu einem Projekt hinzugefügt wurde, kann sie nur auflisten. Ein Snapshot funktioniert in seinem eigenen Projekt und seiner eigenen Region.
+
+Ein kontoweiter Snapshot funktioniert in jedem Projekt jedes Workspace mit demselben Inhaber, in derselben Region. Nur die Person, die ihn erstellt hat, oder der Inhaber des Workspace kann das ein- oder ausschalten.
+
+```ts
+await Sandbox.setSnapshotAccountWide(snapshot.id, true);
+```
+
+```python
+Sandbox.set_snapshot_account_wide(snapshot["id"], True)
+```
+
+```bash
+lizard sandbox snapshot-update $SNAP --account-wide
+```
+
+```bash tab=rest
+curl -X PATCH https://lizard.build/api/sandbox-snapshots/snap-... \
+  -H "Authorization: Bearer $LIZARD_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{"accountWide": true}'
+```
+
+### Snapshots auflisten und löschen [#list-and-delete-snapshots]
+
+Ein Snapshot kostet Geld, bis Sie ihn löschen. Sandboxes, die Sie daraus gestartet haben, bleiben bestehen.
+
+```ts
+const mine = await Sandbox.mySnapshots();
+await Sandbox.deleteSnapshot(snapshot.id);
+```
+
+```python
+mine = Sandbox.my_snapshots()
+Sandbox.delete_snapshot(snapshot["id"])
+```
+
+```bash
+lizard sandbox snapshots -p my-project
+lizard sandbox snapshot-rm $SNAP
+```
+
+```bash tab=rest
+curl https://lizard.build/api/projects/proj_123/snapshots \
+  -H "Authorization: Bearer $LIZARD_API_KEY"
+curl -X DELETE https://lizard.build/api/sandbox-snapshots/snap-... \
+  -H "Authorization: Bearer $LIZARD_API_KEY"
+```
+
+### Was ist mit einem Volume? [#what-about-a-volume]
+
+Ein Snapshot speichert die Dateien auf einem [Persistent Volume](/sandboxes/volumes) nicht. Kopieren Sie vorher alles, was Sie brauchen, aus `/workspace` auf die eigene Festplatte der Sandbox, zum Beispiel nach `/root`. Wenn die Sandbox kein Volume hatte, können Sie beim Wiederherstellen eines anhängen, mit `volumeId` (Python: `volume_id`) oder `--volume`.
+
+## Laufende Sandbox forken [#fork]
+
+Ein Fork kopiert eine laufende Sandbox in neue Sandboxes. Nutzen Sie ihn, um von einem vorbereiteten Zustand aus mehrere Lösungen zu testen.
+
+```ts
+const forks = await sandbox.fork({ count: 4, timeoutMs: 600_000 });
+for (const fork of forks) {
+  if (fork.sandbox) console.log(fork.sandbox.sandboxId);
+  else console.error(fork.error);
+}
+```
+
+```python
+for fork in sandbox.fork(count=4, timeout_ms=600_000):
+    if fork.sandbox:
+        print(fork.sandbox.sandbox_id)
+    else:
+        print(fork.error)
+```
+
+```bash
+lizard sandbox fork $SB -n 4 --timeout 600000   # milliseconds
+```
+
+```bash tab=rest
+curl -X POST https://lizard.build/api/sandboxes/$SB/fork \
+  -H "Authorization: Bearer $LIZARD_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{"count": 4, "timeoutMs": 600000}'
+```
+
+- **Kopiert:** Dateien, Größe, Variablen, Netzwerkregeln und die Leerlaufzeit.
+- **Nicht kopiert:** laufende Programme und die Pause am Ende der Lebensdauer. Eine Kopie wird gelöscht, wenn ihre Lebensdauer endet.
+- **Lebensdauer:** Ohne eigene Angabe bekommt jede Kopie die Lebensdauer, die Sie für die erste Sandbox gesetzt haben, gezählt ab ihrem eigenen Start.
+- **Limits:** Jede Kopie zählt als Start und zu den vCPU Ihres Plans. Ist nur für einige Platz, bekommen Sie diese, und für jede andere einen Fehler. In der Testphase schlägt stattdessen der ganze Fork fehl.
+
+## Wenn etwas nicht klappt [#if-something-goes-wrong]
+
+| Was Sie sehen | Was Sie tun |
+|---|---|
+| 409 `Sandbox is paused; resume it first` | Befehle und Dateien brauchen eine laufende Sandbox. Setzen Sie sie fort. |
+| 409 `The source sandbox must be running` | Setzen Sie die Sandbox fort, und erstellen Sie dann den Snapshot. |
+| 409 `SNAPSHOT_IN_PROGRESS` oder 429 `This project already has 2 snapshots being captured` | Warten Sie, bis der laufende Snapshot fertig ist. Lizard erstellt gleichzeitig einen Snapshot pro Sandbox und zwei pro Projekt. |
+| 409 `Only a running sandbox can be forked` | Setzen Sie die Sandbox fort, und forken Sie sie dann. |
+| 409 `A sandbox with a volume attached cannot be forked` | [Kopieren Sie die Dateien](#what-about-a-volume), die Sie brauchen, vom Volume. Erstellen Sie dann einen Snapshot, und stellen Sie ihn so oft wieder her, wie Sie ihn brauchen. |
+| 403 `SNAPSHOT_SCOPE` | Stellen Sie den Snapshot in seinem eigenen Projekt wieder her, oder machen Sie ihn kontoweit. |
+| 403 `ACCOUNT_SNAPSHOTS_NOT_ALLOWED` | Nehmen Sie einen Schlüssel ohne Scopes. Nur die Person, die den Snapshot erstellt hat, oder der Inhaber des Workspace kann ihn kontoweit machen. |
+| 429 `SANDBOX_LIMIT_REACHED` | Pausieren oder löschen Sie eine Sandbox, um vCPU freizugeben. Siehe [Limits](/platform/limits). |
+
+## Siehe auch [#related]
+
+- [Persistent Volumes](/sandboxes/volumes): Dateien, die nach dem Ende jeder Sandbox bleiben.
+- [Zeitpläne](/sandboxes/schedules): eine pausierte Sandbox nach Zeitplan aufwecken.
+- [Vorlagen und Größen](/sandboxes/templates): womit Sie starten können.
+- [SDK-Referenz](/sandboxes/sdk-reference) und [CLI-Referenz](/cli/sandbox).

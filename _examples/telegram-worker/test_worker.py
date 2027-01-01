@@ -10,6 +10,11 @@ class WorkerTests(unittest.TestCase):
         send.assert_called_once_with("sendMessage", {"chat_id": 12, "text": "Echo: hello"})
         self.assertEqual(offset, 9)
 
+    def test_long_reply_goes_out_in_parts(self):
+        send = Mock()
+        process_updates([{"update_id": 8, "message": {"text": "x" * 4096, "chat": {"id": 12}}}], send)
+        self.assertEqual([len(call.args[1]["text"]) for call in send.call_args_list], [4096, 6])
+
     def test_ignores_non_text_but_advances(self):
         send = Mock()
         self.assertEqual(process_updates([{"update_id": 9, "message": {"photo": []}}], send), 10)

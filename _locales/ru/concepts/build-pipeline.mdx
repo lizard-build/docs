@@ -1,102 +1,166 @@
 ---
-description: "Как Lizard превращает исходный код в образ контейнера: синтезированный Dockerfile, Dockerfile из репозитория, автоопределение lizardpack, и что запускает пересборку."
+title: "Как работает сборка: Dockerfile, команды, автоопределение"
+description: "Как Lizard превращает код в работающее приложение: какой Dockerfile берёт, что определяет сам, версии языков, переменные сборки, кеш и состояния деплоя."
 ---
 
-<span id="build-pipeline" />
+# Как работает сборка
 
-# Конвейер сборки
+Lizard собирает образ контейнера из вашего кода на своих машинах, затем запускает его. Если настроек нет совсем, он смотрит на ваши файлы и пишет Dockerfile за вас.
 
-Сборки выполняются на узлах сборки Lizard — **вам не нужен Docker локально**. При развёртывании платформа по заданному порядку решает, как превратить ваш исходный код в образ контейнера, а затем запускает этот образ в изолированном поде. Не каждый [контейнер как сервис](https://lizard.build/ru/blog/container-as-a-service) собирает образ за вас; в блоге сравниваются три формы, в которых встречается эта категория.
+## Какую сборку использует Lizard? [#which-build-does-lizard-use]
 
-<span id="build-decision-order" />
+Действует первое совпадение:
 
-## Порядок выбора стратегии сборки
+| Порядок | Что у вас есть | Что собирает Lizard |
+|---|---|---|
+| 1 | `dockerfilePath` задан в сервисе | Этот Dockerfile |
+| 2 | Команда сборки или команда запуска в сервисе | Dockerfile, написанный по этим командам |
+| 3 | `Dockerfile` в корне папки сборки | Этот Dockerfile. В сервисах из GitHub [неполный Dockerfile](/deploy/dockerfile#incomplete-dockerfile) заменяется |
+| 4 | Ничего из этого | Dockerfile, который пишет `lizardpack`: он определяет стек |
 
-Платформа выбирает ровно одну стратегию сборки, в таком порядке:
+`lizard logs --build` показывает, какой вариант сработал.
 
-1. **Dockerfile из репозитория по пути `dockerfilePath`**: если на сервисе задан `dockerfilePath`, этот Dockerfile используется без изменений, даже если заданы также команды сборки или запуска. Заданный `startCommand` по-прежнему заменяет `ENTRYPOINT` и `CMD` из Dockerfile во время выполнения. См. [Развёртывание с Dockerfile](/deploy/dockerfile).
-2. **Синтезированный Dockerfile** — иначе, если на сервисе заданы `buildCommand` и/или `startCommand` (или переданы через `lizard up --build-command` / `--start-command`), Lizard генерирует Dockerfile из этих команд. lizardpack не вызывается.
-3. **Dockerfile в исходном коде** — иначе используется `Dockerfile` в корне директории сборки (см. исключение для GitHub ниже).
-4. **Автоопределение lizardpack** — иначе платформа запускает **lizardpack**, свой генератор Dockerfile / buildpack.
+## Что определяет lizardpack? [#what-does-lizardpack-detect]
 
-<span id="lizardpack-auto-detect" />
+`lizardpack` проверяет в этом порядке и берёт первое совпадение, поэтому репозиторий, где есть и `go.mod`, и `package.json`, собирается как Go.
 
-### Автоопределение lizardpack
+| Стек | По чему определяется | Что запускается | Порт |
+|---|---|---|---|
+| Hugo | Конфигурация Hugo и `content/` | nginx | 80 |
+| Go | `go.mod` или файлы `.go` | Бинарный файл из `./cmd` или из корня | 8080 |
+| Node.js | `package.json` без `deno.json` и `deno.jsonc` | Скрипт `start`, затем `main`, затем `server.js`, `index.js`, `app.js`, `main.js` или `dist/index.js` | 3000 |
+| Python | `requirements.txt`, `pyproject.toml`, `Pipfile` или файлы `.py` | Строка `web:` из `Procfile`, затем Django, затем `app.py`, `main.py` или `server.py` | 8000 |
+| Rust | `Cargo.toml` | Смотрите [руководство по Rust](/framework-guides/rust) | 8080 |
+| Ruby | `Gemfile` | Строка `web:` из `Procfile`, затем Rails или Puma, если есть `config.ru`, затем `app.rb` или `main.rb` | 3000 |
+| PHP | `composer.json` или файлы `.php` | Apache | 80 |
+| Java | `pom.xml`, `build.gradle`, `build.gradle.kts`, `mvnw` или `gradlew` | Собранный `.jar` | 8080 |
+| Статические файлы | `index.html` | nginx | 80 |
 
-lizardpack анализирует ваш репозиторий и собирает оптимизированный многостадийный образ. Поддерживаемые стеки, проверяемые в таком порядке:
+- **Фреймворки Node.js:** Lizard знает Next.js, Nuxt, Remix, Astro, SvelteKit, Docusaurus, VitePress, Vite и Create React App. Статическую сборку отдаёт nginx.
+- **Менеджеры пакетов Node.js:** npm и Yarn 1 работают без настройки. Для pnpm со скриптом `build` задайте команды сборки и запуска. Для Bun со скриптом `build` или для Yarn 2 и новее добавьте [Dockerfile](/deploy/dockerfile).
+- **Пакеты Python:** Lizard устанавливает их из `requirements.txt`, через uv, Poetry или Pipenv. Проекту, в котором есть только обычный `pyproject.toml`, нужен `requirements.txt` или `uv.lock`.
+- **Java:** добавьте в репозиторий wrapper Maven или Gradle (`mvnw` или `gradlew`).
 
-**Hugo → Go → Node → Python → Rust → Ruby → PHP → Java → static**
+Настройки для каждого стека есть в [руководствах по фреймворкам](/deploy#frameworks). Если ничего не подходит, напишите [Dockerfile](/deploy/dockerfile).
 
-См. [Руководства по фреймворкам](/framework-guides) для продакшн-скриптов, адаптеров, путей вывода и портов: [Hugo](/framework-guides/hugo), [Go](/framework-guides/go), Node ([Node.js](/framework-guides/nodejs), [Next.js](/framework-guides/nextjs), [Nuxt](/framework-guides/nuxt), [SvelteKit](/framework-guides/sveltekit), [Astro](/framework-guides/astro), [React](/framework-guides/react), [Vue](/framework-guides/vue), [Docusaurus](/framework-guides/docusaurus), [VitePress](/framework-guides/vitepress)), Python ([Django](/framework-guides/django), [FastAPI](/framework-guides/fastapi), [Streamlit](/framework-guides/streamlit)) и Ruby ([Rails](/framework-guides/rails)). lizardpack определяет стек по файлам проекта и зависимостям. Если подходят несколько провайдеров, он выбирает их в указанном порядке. Как закрепить версию Node.js или Python, см. в разделе [версии runtime](/deploy/runtime-versions).
+## Какую версию языка я получу? [#runtime-versions]
 
-На этом пути:
+Lizard читает версию из вашего проекта. Чтобы изменить её, отредактируйте файл и разверните приложение заново.
 
-- Загруженный исходный код (`lizard up`) всегда использует корневой `Dockerfile` как есть.
-- Исходный код из GitHub использует корневой `Dockerfile` как есть, если он не выглядит неполным: в нём есть `COPY` для `build`, `dist`, `out`, `.next` или `public`, записанный без завершающего слеша (`COPY dist /usr/share/nginx/html`), и нет строки `RUN`, начинающейся с `npm`, `yarn`, `pnpm`, `bun`, `pip`, `pip3`, `bundle`, `cargo`, `go build`, `mvn` или `gradle`. Тогда lizardpack генерирует замену.
-- Если Dockerfile нет, lizardpack генерирует его за вас.
-- **Команда запуска** определяется автоматически: строка `Procfile` `web:` (Python/Ruby) или `package.json` `scripts.start` (Node) подхватывается автоматически. Для точной строки, которую хотят Django, Flask и FastAPI, см. [Хостинг Python-приложений](https://lizard.build/ru/blog/python-app-hosting).
-- **Порт** выводится из `EXPOSE`, значений фреймворка по умолчанию или явной переменной окружения `PORT`.
+| Язык | Файлы, действует первое совпадение | Без файла |
+|---|---|---|
+| Node.js | `.nvmrc`, `.node-version`, `.tool-versions`, `engines.node` в `package.json` | 22 |
+| Python | `.python-version`, `.tool-versions`, `requires-python` в `pyproject.toml` | 3.13 |
+| Go | строка `go` в `go.mod` | 1.24 |
+| Ruby | `.ruby-version`, строка `ruby` в `Gemfile` | 3.4 |
 
-> **Подвох:** Для исходного кода из GitHub Dockerfile, который копирует предварительно собранный результат (`COPY dist /dest`) и не содержит шага `RUN` с менеджером пакетов, считается неполным и регенерируется lizardpack. Добавьте реальный шаг сборки или задайте `dockerfilePath` для принудительного использования как есть. См. [Изменения Dockerfile не применяются](/deploy/troubleshooting/incomplete-dockerfile).
-
-<span id="what-triggers-a-rebuild" />
-
-## Что вызывает пересборку
-
-| Действие | Пересобирает? |
-|----------|---------------|
-| `git push` в отслеживаемую ветку | ✅ через вебхук GitHub |
-| `lizard redeploy` / `lizard up` | ✅ явно |
-| Изменение переменных `VITE_*` или `NEXT_PUBLIC_*` | ✅ пересобирает запущенный сервис; о том, когда значения попадают в сборку, см. [переменные времени сборки](#build-time-variables) |
-| `service set` полей сборки (`repoUrl`, `branch`, `sourceType`, `buildCommand`, `dockerfilePath`, `rootDirectory`) | ✅ автопересборка запущенного сервиса; иначе запустите `lizard redeploy` |
-| `service set` полей только времени выполнения (`startCommand`, `preDeployCommand`, `containerPort`, `watchPatterns`) | ❌ запустите `lizard redeploy` для применения |
-| Любое другое изменение переменной окружения / секрета | ❌ применяется при быстром перезапуске (без пересборки) |
-
-> **Не дублируйте сборку.** После `service set`, меняющего поле сборки на запущенном сервисе, пересборка запускается автоматически. Не запускайте после этого `lizard redeploy`: он отменит эту сборку и начнёт её заново ([почему](/deploy/troubleshooting/double-build)). Упавший или ни разу не развёрнутый сервис сам не пересобирается; запустите `lizard redeploy`.
-
-<span id="build-time-variables" />
-
-## Переменные времени сборки
-
-Lizard записывает переменные `VITE_*` и `NEXT_PUBLIC_*` в Dockerfile в виде строк `ENV` в двух случаях:
-
-- Сервисы из GitHub без `dockerfilePath`: их получает Dockerfile от lizardpack или корневой `Dockerfile` репозитория.
-- Сервисы с `buildCommand` или `startCommand`, для которых сгенерированный Dockerfile собирает Node.
-
-Сервисы, развёрнутые через `lizard up` без команды сборки или запуска, не получают переменных Lizard во время сборки. Ни один сервис не получает аргументов сборки, кроме `COMMIT_SHA`, поэтому `ARG` в вашем Dockerfile остаётся пустым. Для публичных значений при `lizard up` закоммитьте их в `.env.production` (проверьте, что `.gitignore` его не исключает), впишите их в свой Dockerfile или, для серверного приложения на Node, задайте и `buildCommand`, и `startCommand`.
-
-<span id="watching-a-build" />
-
-## Наблюдение за сборкой
-
-Логи сборки стримятся во время `lizard up`. Для любого сервиса:
+Версия PHP 8.4, версия Java 21.
 
 ```bash
-lizard logs --build            # the most recent build's logs
-lizard events                  # deploy history + replica status
+echo 24 > .nvmrc              # Node.js 24
+echo 3.12 > .python-version   # Python 3.12
 ```
 
-Если сборка упала, прочитайте `lizard logs --build`, устраните причину (в репозитории или скорректировав `buildCommand` / `startCommand` через `lizard service set`), затем `lizard redeploy`.
+Пишите просто число. Для Node.js Lizard использует мажорную версию, для остальных мажорную и минорную, с самым новым патчем. С такими записями сборка завершается ошибкой, потому что образа с таким именем нет:
 
-<span id="runtime-notes" />
+- `lts/iron` в `.nvmrc`
+- `ruby-3.4.1` в `.ruby-version`: пишите `3.4.1`
+- диапазон с верхней границей, например `requires-python = ">=3.11,<3.14"` или `>=18 <23` в `engines.node`: добавьте файл `.python-version` или `.nvmrc`, он важнее
 
-## Примечания к рантайму
+Файлы версий не действуют для вашего собственного Dockerfile, где всё решает `FROM`, и для сборки по командам.
 
-- **Нет Docker `HEALTHCHECK`.** Рантайм не запускает цикл healthcheck Docker, поэтому директивы `HEALTHCHECK` игнорируются. Lizard выполняет TCP-пробирование вашего порта вместо этого (пропускается в [режиме воркера](/deploy/workers)).
-- **Не пишите Dockerfile без нужды.** lizardpack автоопределяет большинство стеков — попробуйте сначала задеплоить, и добавляйте Dockerfile (или задавайте `dockerfilePath`) только если автосборка не подходит.
+## Команды сборки, запуска и pre-deploy [#build-start-and-pre-deploy-commands]
 
-<span id="build-configuration-reference" />
+```bash
+lizard service set web \
+  --set buildCommand="pnpm run build" \
+  --set startCommand="pnpm start"
+```
 
-## Справочник по конфигурации сборки
+Если задана любая из первых двух, Lizard пишет Dockerfile по командам. Образ выбирается по первому слову:
 
-| Поле | Описание |
-|------|----------|
-| `buildCommand` | Команда сборки вашего приложения → выбирает путь **синтезированного Dockerfile**, если не задан `dockerfilePath` |
-| `startCommand` | Команда запуска приложения во время выполнения; заменяет `ENTRYPOINT` и `CMD` образа |
-| `preDeployCommand` | Выполняется в начале каждого контейнера (каждая реплика, каждый перезапуск) перед `startCommand`; выполняется, только если задан `startCommand`. Сделайте её безопасной для многократного и одновременного запуска |
-| `dockerfilePath` | Путь к Dockerfile в репозитории для использования **как есть**; при сборке образа имеет приоритет над `buildCommand` / `startCommand` |
-| `rootDirectory` | Поддиректория для сборки (монорепозитории) |
-| `watchPatterns` | Передеплой только при изменении соответствующих путей |
-| `containerPort` | TCP-порт, который слушает приложение (по умолчанию `3000`; `0` = [воркер](/deploy/workers)) |
+| Первое слово команды | Образ | Что устанавливается |
+|---|---|---|
+| `go` | Go 1.24 | Модули Go |
+| `python`, `python3`, `uv`, `gunicorn`, `uvicorn` | Python 3.13 | `requirements.txt` или `pyproject.toml` |
+| любое другое | Node.js 22 с pnpm 9 | По lock-файлу: pnpm, Yarn или npm |
 
-Любое из этих полей можно задать через `lizard service set <svc> --set <field>=<value>`. Очистить поле можно пустым значением, например `--set buildCommand=`. См. [`lizard service`](/cli/service).
+В образе Python есть `pip`, но нет `uv`.
+
+| Настройка | Что она делает |
+|---|---|
+| `buildCommand` | Собирает приложение. |
+| `startCommand` | Запускает приложение. Заменяет команду запуска самого образа, в том числе с вашим Dockerfile. |
+| `preDeployCommand` | Выполняется перед `startCommand` при каждом запуске контейнера, на каждой реплике. Ей нужен `startCommand`. Сделайте так, чтобы её можно было безопасно выполнить два раза одновременно, например миграцию, которая берёт блокировку. |
+| `rootDirectory` | Папка, из которой идёт сборка, для [монорепозиториев](/deploy/github#monorepos). |
+
+Чтобы очистить настройку, задайте пустое значение: `--set buildCommand=`.
+
+## Переменные во время сборки [#build-time-variables]
+
+Переменные, которые начинаются с `VITE_` или `NEXT_PUBLIC_`, попадают в код для браузера, поэтому они нужны во время сборки. Если `dockerfilePath` не задан, Lizard передаёт их в сборку в двух случаях:
+
+- сервис развёрнут из GitHub, и у него нет ни команды сборки, ни команды запуска
+- у сервиса есть команда сборки или запуска, и он собирается на Node.js
+
+Для `lizard up` без команд запишите эти значения в `.env.production` и закоммитьте файл: они всё равно публичные. Никакие другие переменные сервиса в сборку не попадают.
+
+## Что запускает сборку? [#what-starts-a-build]
+
+| Что вы делаете | Что происходит |
+|---|---|
+| [Push в ветку](/deploy/github), `lizard up`, `lizard redeploy` | Сборка и деплой. Push ничего не собирает, если автодеплой выключен, приложение на паузе или ни один изменённый файл не входит в `rootDirectory` или `watchPatterns` |
+| Меняете репозиторий, ветку, `rootDirectory`, `dockerfilePath`, `buildCommand` либо переменную `VITE_` или `NEXT_PUBLIC_` | Работающий сервис сразу собирается. Если он не работает или в той же команде вы задаёте CPU или память, выполните `lizard redeploy` |
+| Меняете `startCommand`, `preDeployCommand` или порт | Сохраняется для следующего деплоя. Выполните `lizard redeploy` |
+| Меняете CPU, память или любую другую переменную | Приложение перезапускается с новыми значениями, без сборки |
+
+Новый деплой отменяет сборку, которая ещё идёт.
+
+## От сборки до запуска [#deployment-states]
+
+1. Lizard собирает образ. Если сборка завершается ошибкой, работающая версия остаётся как есть.
+2. Запускается новая версия. Если у приложения есть порт и нет тома, старая версия продолжает отвечать на запросы. [Воркер](/deploy/workers) или приложение с [томом](/deploy/volumes) сначала останавливается, поэтому недолго недоступно.
+3. Lizard подключается к порту каждые две секунды. Когда приложение принимает соединение, трафик переходит на него.
+4. Если приложение не готово за 30 секунд, деплой завершается ошибкой. У приложения с томом есть 60 секунд, у воркера 150. Если старая версия приложения ещё работает, она продолжает отвечать на запросы.
+
+Принятое соединение не доказывает, что приложение отвечает правильно, поэтому после деплоя откройте URL.
+
+| Состояние | Что оно значит |
+|---|---|
+| `pending` | Сборка ждёт запуска. |
+| `building` | Lizard собирает образ. |
+| `deploying` | Образ готов, новая версия запускается. |
+| `done` | Новая версия работает. |
+| `failed` | Сборка или запуск завершились ошибкой. |
+| `cancelled` | Этот деплой заменён более новым. |
+
+Историю смотрите через [`lizard events`](/observability#events).
+
+## Вернитесь к старой версии [#go-back-to-an-older-version]
+
+Сделайте revert коммита и push или соберите более ранний коммит сервиса из GitHub через REST API:
+
+```bash tab=rest
+SERVICE_ID=...   # the id that `lizard service show web` prints
+COMMIT_SHA=...   # the full commit ID
+curl -X POST https://lizard.build/api/apps/$SERVICE_ID/redeploy \
+  -H "Authorization: Bearer $LIZARD_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d "{\"commitSha\": \"$COMMIT_SHA\"}"
+```
+
+Если у вашего сервиса нет Dockerfile и команд, Lizard всё равно определяет стек по самому новому коммиту ветки. Следующий push снова собирает самый новый коммит. Для загруженного приложения выполните `lizard up` из более старого кода.
+
+## Кеш сборки и лимиты [#build-cache-and-limits]
+
+- Сборка использует CPU и память, они оплачиваются по [тем же ставкам, что и работающее приложение](/platform/billing#resource-rates).
+- Lizard хранит скачанные пакеты и слои образа между сборками одного приложения и удаляет кеш, которым никто не пользовался 7 дней. Вы платите за место, которое он занимает. Можно [сократить этот срок или очистить кеш](/ci/cache#clear).
+- Сборка останавливается через 30 минут.
+- Лог сборки хранит первые 2 MB.
+
+## Смотрите также [#related]
+
+- [Деплой из Dockerfile](/deploy/dockerfile): порты, аргументы сборки и публичные образы.
+- [Деплой из GitHub](/deploy/github): ветки, монорепозитории и пути.
+- [Переменные](/variables): что получает приложение при запуске.
+- [Если деплой не удался](/deploy/troubleshooting): найдите своё сообщение об ошибке.

@@ -1,0 +1,146 @@
+---
+title: "Despliega Docusaurus, VitePress, Hugo o HTML estático"
+description: "Aloja un sitio estático en nginx con HTTPS: configuración de Docusaurus, VitePress, Hugo y HTML, URL limpias, páginas 404 reales y ajustes propios de nginx."
+---
+
+# Docusaurus, VitePress, Hugo
+
+Aloja un sitio estático: Lizard lo compila y sirve las páginas generadas con nginx por HTTPS. Detecta Docusaurus y VitePress en `package.json`, Hugo por su archivo de configuración y HTML puro por `index.html`.
+
+## Despliega [#deploy]
+
+Necesitas [Lizard CLI](/install) y una cuenta de Lizard con Pro o con la prueba de 7 días. Ejecuta esto en la carpeta raíz del sitio:
+
+```bash
+lizard up --service web --port 80
+```
+
+Lizard sube la carpeta, la compila e imprime la dirección del sitio. Deja `--port 80`: nginx agrega cualquier otro puerto a sus redirecciones, y esos enlaces no se abren.
+
+Si prefieres desplegar en cada push a `main`, [conecta GitHub](/deploy/github) y agrega el repositorio:
+
+```bash
+lizard git connect
+lizard add -r your-org/your-app -n web --no-deploy
+lizard port 80 --service web
+lizard redeploy web
+```
+
+Una página solo cambia con una compilación nueva. El sitio conoce su dirección pública solo por su propia configuración, así que ponla ahí y vuelve a desplegar. La usan los enlaces canónicos y el sitemap.
+
+## Docusaurus [#docusaurus]
+
+Lizard ejecuta el script `build` y sirve la carpeta `build`. Pon la dirección pública en la configuración:
+
+```js filename="docusaurus.config.js"
+module.exports = {
+  title: 'My docs',
+  url: 'https://docs.example.com',
+  baseUrl: '/',
+  trailingSlash: true,
+  presets: [['classic', { docs: {}, blog: false }]],
+};
+```
+
+Haz commit de `package-lock.json` o `yarn.lock`. Para pnpm y Bun, consulta [gestores de paquetes](/framework-guides/nodejs#package-managers). Hay un [ejemplo completo](https://github.com/lizard-build/docs/tree/main/_examples/docusaurus) en GitHub.
+
+## VitePress [#vitepress]
+
+Lizard busca el script que contiene `vitepress build` y toma de él la carpeta de la documentación. Ejecuta `lizard up` junto a `package.json`, no dentro de `docs`:
+
+```json filename="package.json"
+{
+  "scripts": {
+    "docs:build": "vitepress build docs"
+  },
+  "devDependencies": {
+    "vitepress": "^1.6.4"
+  }
+}
+```
+
+Con este script, Lizard sirve `docs/.vitepress/dist`. Deja `outDir` con su valor predeterminado. `cleanUrls: true` funciona: `/guide` abre `guide.html`. Hay un [ejemplo completo](https://github.com/lizard-build/docs/tree/main/_examples/vitepress) en GitHub.
+
+## Hugo [#hugo]
+
+Lizard necesita una configuración como `hugo.toml` y una carpeta `content`. Ejecuta `hugo --minify` y sirve `public`:
+
+```toml filename="hugo.toml"
+baseURL = "https://www.example.com/"
+title = "My site"
+```
+
+- **Tema:** sube sus archivos. Un submódulo de git sin inicializar es una carpeta vacía. Hugo Modules funciona cuando `go.mod` está en la raíz.
+- **Versión de Hugo:** Lizard usa una reciente y no puedes elegirla. Para una versión fija, escribe un [Dockerfile](/deploy/dockerfile).
+- **`package.json`:** un sitio que también necesita paquetes de Node.js, por ejemplo para Tailwind CSS, también necesita un Dockerfile.
+
+Hay un [ejemplo completo](https://github.com/lizard-build/docs/tree/main/_examples/hugo) en GitHub.
+
+## HTML puro [#html]
+
+Una carpeta con `index.html` y sin `package.json` no necesita configuración. Lizard sirve todos los archivos que contiene, así que no dejes ahí archivos privados.
+
+## Rutas y 404 [#routes]
+
+| Sitio | `/guide` abre | Una dirección desconocida devuelve |
+|---|---|---|
+| Docusaurus, VitePress, Hugo, Astro estático y SvelteKit estático | `guide.html` o `guide/index.html` | El estado 404 y la página propia de nginx |
+| HTML puro | `guide/index.html` | `index.html` con estado 200 |
+| React y Vue con Vite | `index.html` | `index.html` con estado 200 |
+
+Para mostrar tu propio `404.html` o cambiar cualquier otra regla de nginx, agrega dos archivos a la raíz del sitio. El Dockerfile es para un sitio que se compila con npm y necesita un `package-lock.json`:
+
+```nginx filename="nginx.conf"
+server {
+  listen 80;
+  root /usr/share/nginx/html;
+  absolute_redirect off;
+  error_page 404 /404.html;
+  location / {
+    try_files $uri $uri.html $uri/ =404;
+  }
+}
+```
+
+```dockerfile filename="Dockerfile"
+FROM node:22-slim AS build
+WORKDIR /app
+COPY package.json package-lock.json ./
+RUN npm ci
+COPY . .
+RUN npm run build
+
+FROM nginx:alpine
+COPY --from=build /app/build /usr/share/nginx/html
+COPY nginx.conf /etc/nginx/conf.d/default.conf
+EXPOSE 80
+```
+
+Con Yarn 1, copia `yarn.lock` en su lugar y ejecuta `yarn install --frozen-lockfile`. Pon el comando de compilación y la carpeta de tu herramienta:
+
+| Herramienta | Comando de compilación | Carpeta que se copia |
+|---|---|---|
+| Docusaurus, SvelteKit con `adapter-static` | `npm run build` | `/app/build` |
+| VitePress | `npm run docs:build` | `/app/docs/.vitepress/dist` |
+| Astro | `npm run build` | `/app/dist` |
+| Nuxt con `nuxt generate` | `npm run build` | `/app/.output/public` |
+
+Agrega `node_modules`, `.git` y la carpeta de salida a `.dockerignore`. A partir del siguiente despliegue, Lizard usa el Dockerfile en lugar de su propia compilación y toma el puerto de `EXPOSE`.
+
+## Si algo sale mal [#if-something-goes-wrong]
+
+| Qué ves | Qué hacer |
+|---|---|
+| Un enlace sin barra al final lleva a `:3000` | Ejecuta `lizard port 80 --service web` y luego `lizard redeploy web` |
+| `Welcome to nginx!` | La compilación escribió en otra carpeta. Vuelve a la carpeta de salida predeterminada |
+| Páginas sin estilos | `baseUrl`, `base` o `baseURL` no coincide con la dirección del sitio |
+| `Hugo with package.json needs a Dockerfile` | Escribe un Dockerfile que instale los paquetes y luego ejecute `hugo --minify` |
+| El sitemap tiene una dirección equivocada | Define `url` o `baseURL` y vuelve a desplegar |
+| Hugo genera un sitio sin páginas | La carpeta del tema está vacía. Ejecuta `git submodule update --init` y vuelve a desplegar |
+
+## Consulta también [#related]
+
+- [Exportación estática de Next.js](/framework-guides/nextjs#static-export)
+- [Astro](/framework-guides/astro) y [SvelteKit](/framework-guides/sveltekit)
+- [Dominios y redes](/networking): usa tu propio dominio
+- [Versiones probadas](/framework-guides/validation)

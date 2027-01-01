@@ -1,0 +1,181 @@
+---
+title: "क्लाउड सैंडबॉक्स में बैकग्राउंड कोडिंग एजेंट बनाएँ"
+description: "अपना Codex cloud या Devin बनाएँ: issue से सैंडबॉक्स शुरू होता है, Claude Code या Codex वहाँ आपकी रिपॉज़िटरी पर काम करता है, और आपका कोड पुल रिक्वेस्ट खोलता है।"
+---
+
+# बैकग्राउंड कोडिंग एजेंट
+
+Codex cloud या Devin जैसा बैकग्राउंड कोडिंग एजेंट बनाने के लिए हर टास्क का अलग सैंडबॉक्स शुरू करें। उसमें रिपॉज़िटरी क्लोन करें, Claude Code या Codex को टास्क भेजें, उसके इवेंट देखते रहें, फिर ब्रांच पुश करें और पुल रिक्वेस्ट खोलें। ट्रिगर और एक वर्कर आप लिखते हैं। मशीन, एजेंट और एक रिपॉज़िटरी का GitHub टोकन Lizard देता है।
+
+## कौन-सा इंफ़्रास्ट्रक्चर चाहिए? [#what-infrastructure-do-you-need]
+
+| हिस्सा | यहाँ |
+|---|---|
+| ट्रिगर: API रूट या GitHub वेबहुक | आपका सर्वर |
+| कतार, और हर रन के लिए डेटाबेस में एक रो | आपका सर्वर |
+| हर रन के लिए अपनी मशीन | सैंडबॉक्स |
+| कोडिंग एजेंट और मॉडल का अकाउंट | Claude Code या Codex, आपकी API की के साथ |
+| एक रिपॉज़िटरी का एक्सेस | GitHub टोकन, जिसे Lizard बनाता और रिन्यू करता है |
+
+## 1. एजेंट और GitHub कनेक्ट करें [#1-connect-the-agent-and-github]
+
+```bash
+lizard link --project my-project
+lizard agents add anthropic   # or: openai, for Codex
+npm install @lizard-build/sdk
+export LIZARD_API_KEY="liz_..."
+```
+
+बिना स्कोप वाली [API की](/api-keys) इस्तेमाल करें। Lizard में GitHub से साइन इन करें, और [Lizard GitHub App](https://github.com/apps/lizardbuild/installations/select_target) को ऐसी रिपॉज़िटरी पर इंस्टॉल करें जिसमें आप पुश कर सकते हैं। ऐप को contents और pull requests में लिखने का एक्सेस चाहिए। ऐप के बिना काम करना हो, तो [अपना टोकन इस्तेमाल करें](#own-token)।
+
+## 2. रन शुरू करें [#2-start-a-run]
+
+`repo` रिपॉज़िटरी को `/workspace/your-app` में क्लोन करता है और `git` और `gh` को साइन इन कर देता है। SDK में इसका विकल्प नहीं है, इसलिए क्लाइंट से REST API कॉल करें।
+
+```ts filename="runs.ts"
+import { Lizard } from '@lizard-build/sdk';
+
+const lizard = new Lizard({ project: 'my-project' });
+
+type Sent = { promptId: string; conversationId: string };
+type Run = { sandboxId: string; dir: string; next: number } & Partial<Sent>;
+type Created = { sandboxId: string; repo: { fullName: string } };
+
+export async function startRun(repo: string, branch: string, task: string) {
+  const { sandboxId, repo: clone } = await lizard.platform.post<Created>(
+    '/api/sandboxes',
+    {
+      projectId: await lizard.projectId(),
+      template: 'claude', // or 'codex'
+      size: 'small',
+      timeoutMs: 2 * 60 * 60 * 1000,
+      repo,
+    },
+  );
+  const dir = `/workspace/${clone.fullName.split('/')[1]}`;
+  const sandbox = await lizard.connect(sandboxId);
+  const ready = await sandbox.process.exec(
+    'until [ -d "$DIR" ]; do sleep 1; done; cd "$DIR" && git switch -c "$BRANCH"',
+    { envs: { DIR: dir, BRANCH: branch } },
+  );
+  if (ready.exitCode !== 0) {
+    await sandbox.kill();
+    throw new Error(ready.stderr || 'Repository setup failed');
+  }
+  return sendPrompt({ sandboxId, dir, next: 0 }, task);
+}
+
+export async function sendPrompt(run: Run, prompt: string): Promise<Run> {
+  const { promptId, conversationId } = await lizard.platform.post<Sent>(
+    `/api/sandboxes/${run.sandboxId}/prompt`,
+    {
+      provider: 'claude', // or 'codex'
+      prompt,
+      cwd: run.dir,
+      conversationId: run.conversationId,
+    },
+  );
+  return { ...run, promptId, conversationId };
+}
+```
+
+`sendPrompt` तुरंत लौट आता है और एजेंट काम करता रहता है। `Run` को अपने डेटाबेस में सेव करें: `next` उस आखिरी इवेंट का नंबर है जो आप पढ़ चुके हैं। सैंडबॉक्स दो घंटे बाद डिलीट हो जाता है, इसलिए `timeoutMs` टास्क से लंबा रखें। ट्रायल में यह ज़्यादा से ज़्यादा एक घंटा हो सकता है।
+
+issue से रन शुरू करने के लिए, जब GitHub `labeled` action वाला `issues` इवेंट भेजे, तब `startRun('your-org/your-app', 'agent/issue-12', text)` कॉल करें। GitHub जवाब का 10 सेकंड इंतज़ार करता है, इसलिए जॉब को अपनी कतार में डालें और पहले जवाब दें। सिग्नेचर जाँचें, और ऐसा लेबल इस्तेमाल करें जिसे सिर्फ़ आपकी टीम लगा सके: जो रन शुरू करता है, वह ऐसे एजेंट को निर्देश देता है जो पुश कर सकता है।
+
+## 3. रन पर नज़र रखें [#3-follow-the-run]
+
+रिक्वेस्ट को खुला न रखें। वर्कर हर कुछ सेकंड में नए इवेंट माँगता है, और कोई भी सर्वर `next` से आगे बढ़ सकता है:
+
+```ts
+type AgentEvent = { type: string; promptId: string } & Record<string, string>;
+
+export async function follow(run: Run) {
+  const answer = await lizard.platform.get<{ events: AgentEvent[]; next: number }>(
+    `/api/sandboxes/${run.sandboxId}/events?after=${run.next}`,
+  );
+  run.next = answer.next; // save it
+  for (const e of answer.events) console.log(e.type, e.input ?? e.text ?? '');
+  const ends = ['finished', 'failed', 'interrupted'];
+  return answer.events.find(
+    (e) => e.promptId === run.promptId && ends.includes(e.type),
+  );
+}
+```
+
+एजेंट जब तक काम करता है, `follow` `undefined` लौटाता है, और फिर आखिरी इवेंट: `finished` के साथ `text`, `failed` के साथ `error`, या `interrupted`, जिसमें दोनों नहीं होते।
+
+## 4. पुल रिक्वेस्ट खोलें और सैंडबॉक्स डिलीट करें [#4-open-a-pull-request-and-delete-the-sandbox]
+
+```ts
+export async function openPullRequest(run: Run, title: string, body: string) {
+  const sandbox = await lizard.connect(run.sandboxId);
+  const pr = await sandbox.process.exec(
+    'git add -A && (git diff --cached --quiet || git commit -qm "$TITLE") &&' +
+      ' git push -qu origin HEAD &&' +
+      ' { gh pr view --json url -q .url 2>/dev/null ||' +
+      ' gh pr create --title "$TITLE" --body "$BODY"; }',
+    { workdir: run.dir, envs: { TITLE: title, BODY: body } },
+  );
+  if (pr.exitCode !== 0) throw new Error(pr.stderr);
+  return pr.stdout.trim(); // the address of the pull request
+}
+```
+
+फिर सैंडबॉक्स डिलीट करें: `await (await lizard.connect(run.sandboxId)).kill()`। टाइटल और टेक्स्ट वेरिएबल के रूप में जाते हैं, इसलिए मॉडल या यूज़र का लिखा हुआ कुछ भी शेल में नहीं चलता। जब तक आप `git config user.name` सेट नहीं करते, कमिट पर `Sandbox` नाम रहता है।
+
+## 5. बाद में वही बातचीत जारी रखें [#5-continue-the-same-conversation-later]
+
+अगर एजेंट को रिव्यू कमेंट का जवाब देना है, तो पुल रिक्वेस्ट के बाद `kill()` की जगह `sandbox.pause()` कॉल करें। फ़ाइलें और बातचीत बनी रहती हैं। कमेंट आने पर सैंडबॉक्स फिर से शुरू करें और अगला प्रॉम्प्ट भेजें:
+
+```ts
+const sandbox = await lizard.connect(run.sandboxId);
+await sandbox.resume();
+await sandbox.waitForStatus('running');
+await sandbox.setTimeout(2 * 60 * 60 * 1000); // two hours from now, on Pro
+run = await sendPrompt(run, 'Rename the function as the reviewer asked.');
+```
+
+काम पूरा होने पर `openPullRequest` उसी ब्रांच में पुश करता है और वही एड्रेस लौटाता है।
+
+## GitHub टोकन सुरक्षित तरीके से अंदर कैसे पहुँचता है? [#how-does-the-github-token-get-in-safely]
+
+टोकन से सिर्फ़ `repo` में लिखी रिपॉज़िटरी खुलती है। वह एक घंटा चलता है और सैंडबॉक्स चलने के दौरान रिन्यू होता रहता है। वह `.github/workflows` नहीं बदल सकता, जब तक आप `repoWorkflows: true` न भेजें। एजेंट टोकन पढ़ सकता है, इसलिए GitHub पर अपनी main ब्रांच को protect करें: तब एजेंट सिर्फ़ बदलाव का प्रस्ताव रख सकता है।
+
+### अपना टोकन इस्तेमाल करें [#own-token]
+
+[GitHub टोकन को एनवायरनमेंट में सेव करें](/sandboxes/environments#github), और सैंडबॉक्स उसी `environment` के साथ और `repo` के बिना बनाएँ। तब `git` और `gh` साइन इन रहते हैं, और आपकी चुनी हुई रिपॉज़िटरी `/workspace` में होती हैं। एजेंट यह टोकन भी पढ़ सकता है, इसलिए इसे सिर्फ़ ज़रूरी रिपॉज़िटरी तक सीमित रखें।
+
+टोकन को सैंडबॉक्स की डिस्क से दूर रखना हो, तो उसे कहीं सेव न करें। जिस `git` कमांड को उसकी ज़रूरत है, सिर्फ़ उसी को दें:
+
+```ts
+const helper =
+  '!f() { echo username=x-access-token; echo "password=$GITHUB_TOKEN"; }; f';
+await sandbox.process.exec(
+  `git -c credential.helper='${helper}' clone https://github.com/your-org/your-app`,
+  { workdir: '/workspace', envs: { GITHUB_TOKEN: process.env.GITHUB_TOKEN! } },
+);
+```
+
+पुश भी इसी तरह करें। एजेंट ने सैंडबॉक्स में जो कोड छोड़ा है, वह पुश के दौरान टोकन पढ़ सकता है, इसलिए टोकन को इसी एक रिपॉज़िटरी तक सीमित रखें। पुल रिक्वेस्ट के लिए अपने सर्वर से GitHub API कॉल करें। [आइसोलेशन और सुरक्षा](/sandboxes/security) देखें।
+
+## एक घंटे के इंतज़ार का खर्च कितना है? [#what-does-an-hour-of-waiting-cost]
+
+Small सैंडबॉक्स का खर्च $0.0162 प्रति घंटा है, और एजेंट मॉडल का जितना इंतज़ार करता है वह समय भी गिना जाता है। टोकन का पैसा आप मॉडल प्रोवाइडर को देते हैं। [कीमतें](/sandboxes/pricing) देखें।
+
+## अगर कुछ गड़बड़ हो [#if-something-goes-wrong]
+
+| क्या दिखता है | क्या करें |
+|---|---|
+| 409 `AGENT_NOT_CONNECTED` | इस प्रोजेक्ट में API की कनेक्ट करें: `lizard agents add anthropic`। |
+| 403 `ACCOUNT_SCOPE_REQUIRED` | प्रॉम्प्ट के लिए बिना स्कोप वाली API की चाहिए। |
+| 404 `GITHUB_REPO_NOT_REACHABLE` | रिपॉज़िटरी पर Lizard GitHub App इंस्टॉल करें। |
+| `No commits between main and …` | एजेंट ने कुछ नहीं बदला। उसका आखिरी जवाब पढ़ें। |
+| फिर से शुरू करते ही `git push` रिजेक्ट हो जाता है | Lizard एक मिनट के अंदर टोकन रिन्यू कर देता है। फिर से कोशिश करें। |
+| रन के बीच में 404 | लाइफ़टाइम पूरा हो गया। `timeoutMs` ज़्यादा रखें। |
+
+## ये भी देखें [#related]
+
+- [एक साथ कई एजेंट](/sandboxes/guides/parallel-agents): कई टास्क, या एक ही टास्क की कई कोशिशें।
+- [Claude Code](/sandboxes/guides/claude-code) और [Codex](/sandboxes/guides/codex): यही काम अपने टर्मिनल से।
+- [एजेंट एंडपॉइंट](/rest-api/sandboxes#agents): प्रॉम्प्ट और इवेंट का हर फ़ील्ड।

@@ -1,0 +1,163 @@
+---
+title: "sandbox のネットワーク: 遮断、許可ホスト、プロキシ"
+description: "インターネットなしの Lizard sandbox を作成、指定したホストだけを許可、通信を自分のプロキシ経由に。通信量の上限と閉じているメールポートも説明します。"
+---
+
+# ネットワークアクセス
+
+設定を変えない限り、sandbox はインターネットにアクセスできます。信頼できないコードを動かす場合は、インターネットをオフにするか、必要なホストだけを許可します。Lizard は sandbox の外側で通信をブロックするので、中で `root` として動くコードでも元に戻せません。
+
+この設定は sandbox の作成時に選び、あとから変更できません。一時停止、再開、フォークでは設定が残ります。スナップショットには保存されません。スナップショットから起動した sandbox は、`lizard sandbox create --snapshot <id> --no-internet` でもう一度オフにしない限り、インターネットにアクセスできます。
+
+## インターネットをオフにする [#turn-the-internet-off]
+
+```ts
+import { Sandbox } from '@lizard-build/sdk';
+
+const sandbox = await Sandbox.create('interpreter', {
+  project: 'my-project',
+  internetAccess: false,
+});
+```
+
+```python
+from lizard import Sandbox
+
+sandbox = Sandbox.create(
+    "interpreter",
+    project="my-project",
+    internet_access=False,
+)
+```
+
+```bash
+lizard sandbox create -t interpreter -p my-project --no-internet
+```
+
+```bash tab=rest
+curl -X POST https://lizard.build/api/sandboxes \
+  -H "Authorization: Bearer $LIZARD_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{"template": "interpreter", "projectId": "proj_123",
+       "internetAccess": false}'
+```
+
+この sandbox は、インターネットにアクセスできず、DNS も使えません。コマンド、ファイル、CLI のシェルは引き続き使えます。[プレビュー URL](/sandboxes/preview-urls) と[デスクトップ](/sandboxes/desktop)は使えません。
+
+## 一部のホストだけを許可する [#allow-only-some-hosts]
+
+sandbox がアクセスできるホストを指定すると、名前解決を除いて、ほかはすべて閉じられます。リストを使う場合も、プレビュー URL とデスクトップは使えません。この例では、`pip` でパッケージをインストールできるようにします。
+
+```ts
+import { Sandbox } from '@lizard-build/sdk';
+
+const sandbox = await Sandbox.create('interpreter', {
+  project: 'my-project',
+  allowedHosts: ['pypi.org', 'files.pythonhosted.org'],
+});
+```
+
+```python
+from lizard import Sandbox
+
+sandbox = Sandbox.create(
+    "interpreter",
+    project="my-project",
+    allowed_hosts=["pypi.org", "files.pythonhosted.org"],
+)
+```
+
+```bash
+lizard sandbox create -t interpreter -p my-project \
+  --allow-host pypi.org --allow-host files.pythonhosted.org
+```
+
+```bash tab=rest
+curl -X POST https://lizard.build/api/sandboxes \
+  -H "Authorization: Bearer $LIZARD_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{"template": "interpreter", "projectId": "proj_123",
+       "allowedHosts": ["pypi.org", "files.pythonhosted.org"]}'
+```
+
+| 指定する値 | 許可される範囲 |
+|---|---|
+| `pypi.org` | このホストのポート 80 と 443 |
+| `*.pythonhosted.org` | すべてのサブドメインのポート 80 と 443。`pythonhosted.org` 自体は含まない |
+| `140.82.112.3` | この IPv4 アドレスのすべてのポート |
+| `140.82.112.0/20` | 範囲内のすべてのアドレスのすべてのポート |
+
+- リストには 50 件まで指定できます。
+- ポートと IPv6 アドレスは指定できません。範囲は `/8` より広くできません。
+- `10.0.0.0/8` などのプライベートアドレスは拒否されます。
+- コーディングエージェントには、モデルの API のホストも必要です。
+
+リストにホスト名があると、sandbox は DNS サーバー `8.8.8.8` を使えます。このサーバーはどの名前にも応答するため、sandbox 内のコードが DNS リクエストで少量のデータを外に送れる可能性があります。これが問題になる場合は、IPv4 アドレスだけを指定してください。そうすれば DNS は閉じたままです。
+
+`lizard sandbox create` は `Internet: off`、または `Internet: only` とリストを表示します。コードでは、`getInfo()` の `internetAccess` と `allowedHosts` を読みます（Python: `get_info()` の `internet_access` と `allowed_hosts`）。
+
+## 自分のプロキシを経由させる [#send-the-traffic-through-your-own-proxy]
+
+sandbox にプロキシを設定すると、TCP 接続はそのプロキシを経由します。sandbox 内のプログラムに設定は不要です。Lizard SDK にこのオプションはないので、CLI か REST API を使ってください。
+
+```bash
+lizard sandbox create -p my-project \
+  --proxy http://user:password@proxy.example.com:8080
+```
+
+```bash tab=rest
+curl -X POST https://lizard.build/api/sandboxes \
+  -H "Authorization: Bearer $LIZARD_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{"template": "base", "projectId": "proj_123",
+       "proxy": "http://user:password@proxy.example.com:8080"}'
+```
+
+アドレスは `http://`、`https://`、`socks5://` のいずれかで始め、ポートを必ず付けます。
+
+sandbox の実行中に、プロキシを変更または解除できます。
+
+```bash
+lizard sandbox proxy $SB socks5://user:password@proxy.example.com:1080
+lizard sandbox proxy $SB         # show it, without the password
+lizard sandbox proxy $SB --off
+```
+
+```bash tab=rest
+curl -X PUT https://lizard.build/api/sandboxes/$SB/proxy \
+  -H "Authorization: Bearer $LIZARD_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{"proxy": "socks5://user:password@proxy.example.com:1080"}'
+curl -X DELETE https://lizard.build/api/sandboxes/$SB/proxy \
+  -H "Authorization: Bearer $LIZARD_API_KEY"
+```
+
+- 新しい接続には、変更がすぐに適用されます。開いている接続は元の経路のままです。
+- DNS などの UDP 通信は、プロキシを経由せず直接外に出ます。
+- プロキシに障害が起きると、接続は失敗します。代わりに直接外に出ることはありません。
+- 一時停止やフォークをしても、プロキシの設定は残ります。
+
+## 通信量の上限 [#what-are-the-traffic-limits]
+
+- **外向きの通信:** 全 sandbox の合計で、任意の 30 日間に 2 TB まで追加料金なしで送信できます。これを超えると、合計が 2 TB を下回るまで、sandbox から外のインターネットに出られなくなります。[上限](/platform/limits)を参照してください。
+- **メールポート:** US リージョンでは、ポート 25、465、587、2525 が閉じています。メールは、メールプロバイダーの HTTPS API で送信してください。
+- **接続:** US リージョンでは、1 つの sandbox につき、同時接続 1,024 件、新しい TCP 接続 1 秒あたり 200 件、UDP パケット 1 秒あたり 2,000 個までです。これを超えた分は Lizard が破棄します。
+
+## うまくいかないとき [#if-something-goes-wrong]
+
+| 表示される内容 | 対処 |
+|---|---|
+| 400 `INVALID_ALLOWED_HOSTS` | 誤った値はメッセージに出ている。上の表と照らし合わせる。リストと `internetAccess: true` は一緒に送らない |
+| 400 `INTERNET_ACCESS_UNSUPPORTED` | このボリュームまたはスナップショットを使う sandbox は、常にインターネットに接続する。インターネットを有効にするか、ボリュームまたはスナップショットを外す |
+| 403 `NO_INTERNET_SANDBOX` | プレビュー URL かデスクトップを使おうとしている。インターネットありの sandbox を作成する |
+| 400 `INVALID_PROXY` | アドレスの先頭とポートを確認する |
+| 400 `PROXY_UNSUPPORTED` | この sandbox またはリージョンではプロキシを使えない。別のリージョンで sandbox を作成する |
+| 409 `SANDBOX_NOT_RUNNING` | sandbox を再開してから、プロキシを変更する |
+
+## 関連ページ [#related]
+
+- [分離とセキュリティ](/sandboxes/security): sandbox 内のコードがほかにアクセスできるもの
+- [コードインタープリター](/sandboxes/code-interpreter): モデルが書いたコードを実行する
+- [環境](/sandboxes/environments): sandbox に渡されるシークレット
+- [上限](/platform/limits): アカウントごとの通信量
+- [CLI リファレンス](/cli/sandbox)と [REST API](/rest-api/sandboxes)

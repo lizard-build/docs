@@ -1,0 +1,164 @@
+---
+title: "Как сделать конструктор приложений с превью в sandbox"
+description: "Соберите конструктор приложений вроде Lovable или Bolt: sandbox на каждый проект, dev-сервер Vite с hot reload в iframe, пауза при выходе и готовый снимок."
+---
+
+# Конструктор приложений
+
+Чтобы сделать конструктор приложений вроде Lovable или Bolt, дайте каждому проекту пользователя свой sandbox: запустите его из снимка со стартовым приложением, поднимите в нём dev-сервер и покажите URL предпросмотра в `iframe`. Ваш сервер записывает в sandbox файлы, которые вернула модель, а hot reload показывает изменение. Когда пользователь уходит, поставьте sandbox на паузу. Он сохранит файлы и вернётся по тому же адресу.
+
+Нужны аккаунт на тарифе Pro, пакет `@lizard-build/sdk` и [API-ключ](/api-keys) в `LIZARD_API_KEY`. Запускайте код на своём сервере, а не в браузере, чтобы никто не увидел ключ. В Python [те же методы](/sandboxes/sdk-reference).
+
+## 1. Подготовьте стартовый снимок [#1-prepare-a-starter-snapshot]
+
+Один раз установите стартовое приложение и сохраните машину. Тогда новые проекты запускаются с уже установленными пакетами. В шаблоне `claude` есть Node.js 22 и npm.
+
+```ts filename="prepare.ts"
+import { Lizard } from '@lizard-build/sdk';
+
+const lizard = new Lizard({ project: 'my-project' });
+const machine = await lizard.create('claude', { size: 'small' });
+const setup = await machine.process.exec(
+  'npm create vite@latest app -- --template react-ts --no-interactive' +
+    ' && cd app && npm install',
+  { workdir: '/workspace' },
+);
+if (setup.exitCode !== 0) throw new Error(setup.stderr);
+
+await machine.fs.write(
+  '/workspace/app/vite.config.ts',
+  `import { defineConfig } from 'vite';
+import react from '@vitejs/plugin-react';
+
+export default defineConfig({
+  plugins: [react()],
+  server: { host: '0.0.0.0', port: 5173, allowedHosts: true },
+});`,
+);
+const snapshot = await machine.snapshot('vite-starter');
+console.log(snapshot.id);
+await machine.kill();
+```
+
+Vite отвечает только на имена хостов, которые знает. С `allowedHosts: true` он отвечает и по URL предпросмотра, а Lizard по-прежнему требует токен доступа.
+
+## 2. Запустите sandbox для проекта [#2-start-a-sandbox-for-a-project]
+
+```ts filename="projects.ts"
+import { Lizard, type Sandbox } from '@lizard-build/sdk';
+
+const lizard = new Lizard({ project: 'my-project' });
+const STARTER = process.env.STARTER_SNAPSHOT!; // the ID from step 1
+const APP = '/workspace/app';
+const IDLE = 30 * 60 * 1000;
+
+export async function createProject() {
+  const sandbox = await lizard.create('claude', {
+    snapshotId: STARTER,
+    size: 'small',
+    timeoutMs: IDLE,
+    onTimeout: 'pause',
+  });
+  return { sandboxId: sandbox.sandboxId, url: await startPreview(sandbox) };
+}
+
+async function startPreview(sandbox: Sandbox) {
+  await sandbox.process.exec(
+    'nohup npm run dev >/tmp/dev.log 2>&1 </dev/null &',
+    { workdir: APP },
+  );
+  const ready = await sandbox.process.exec(
+    'for i in $(seq 60); do curl -sf localhost:5173 >/dev/null && exit 0;' +
+      ' sleep 0.5; done; cat /tmp/dev.log; exit 1',
+  );
+  if (ready.exitCode !== 0) throw new Error(ready.stdout);
+  return (await sandbox.exposePort(5173)).url;
+}
+```
+
+Сохраните `sandboxId` вместе с проектом в своей базе данных. Sandbox встаёт на паузу через 30 минут и сохраняет файлы, поэтому, если пользователь закроет ноутбук, вы заплатите не больше чем за полчаса. Пока проект открыт в браузере, вызывайте `sandbox.setTimeout(IDLE)` каждые несколько минут, чтобы отсчёт 30 минут начинался заново.
+
+## 3. Покажите предпросмотр в iframe [#3-show-the-preview-in-an-iframe]
+
+```tsx
+<iframe src={url} sandbox="allow-scripts allow-same-origin allow-forms" />
+```
+
+Страница, её скрипты и WebSocket для hot reload работают во фрейме. Вот за счёт чего это работает:
+
+- **Доступ.** В URL есть токен. Первый запрос превращает его в cookie, который работает только для этого предпросмотра внутри вашего сайта.
+- **`allow-same-origin`.** Если вы задаёте атрибут `sandbox`, оставьте это значение. Без него браузер блокирует скрипты предпросмотра, и фрейм остаётся пустым.
+- **Браузеры.** Фрейм работает в Chrome и Edge 114, Firefox 141, Safari 26.2 и новее. Более старый Safari показывает в нём 401, поэтому добавьте ссылку, которая открывает тот же URL во вкладке.
+- **Правила для фреймов.** Lizard не добавляет `X-Frame-Options`. Если ваш сайт отправляет `Content-Security-Policy`, разрешите `frame-src https://*.onlizard.com`.
+
+Любой, у кого есть этот URL, получает доступ ко всем открытым портам этого sandbox. Отправляйте его только владельцу проекта.
+
+## 4. Запишите файлы, которые вернула модель [#4-write-the-files-the-model-returns]
+
+Просите модель возвращать файлы целиком, с путями вроде `src/App.tsx`, и добавьте в `projects.ts` этот код:
+
+```ts
+type Files = Record<string, string>;
+
+export async function applyFiles(sandboxId: string, files: Files) {
+  const sandbox = await lizard.connect(sandboxId);
+  await sandbox.setTimeout(IDLE); // 30 minutes from now
+  for (const [path, text] of Object.entries(files)) {
+    await sandbox.fs.write(`${APP}/${path}`, text);
+  }
+  const check = await sandbox.process.exec(
+    files['package.json'] ? 'npm install && npx tsc -b' : 'npx tsc -b',
+    { workdir: APP, timeoutMs: 300_000 },
+  );
+  return check.exitCode === 0 ? null : check.stdout + check.stderr;
+}
+```
+
+Vite обновляет предпросмотр сразу после записи файла. Функция возвращает `null`, а если установка или проверка типов не прошла, то её вывод. Отправьте его модели и попросите исправить ошибку.
+
+## 5. Ставьте на паузу, когда пользователь ушёл, и возобновляйте, когда вернулся [#5-pause-when-the-user-leaves-resume-when-they-return]
+
+Когда пользователь закрывает проект, вызовите `sandbox.pause()`. Когда он открывает проект снова, вызовите эту функцию:
+
+```ts
+export async function openProject(sandboxId: string) {
+  const sandbox = await lizard.connect(sandboxId);
+  const { status } = await sandbox.getInfo();
+  if (status === 'running') return (await sandbox.exposePort(5173)).url;
+  if (status === 'pausing') await sandbox.waitForStatus('paused');
+  await sandbox.resume();
+  await sandbox.waitForStatus('running');
+  await sandbox.setTimeout(IDLE);
+  return startPreview(sandbox);
+}
+```
+
+Пауза завершает dev-сервер, поэтому `openProject` запускает его снова. URL остаётся прежним. Если пользователь удаляет проект, вызовите `sandbox.kill()`.
+
+## Сколько это стоит? [#what-does-it-cost]
+
+Sandbox Small стоит $0.0162 в час, пока работает. За проекты на паузе и снимок вы платите $0.14 за GB занятого диска в месяц. Смотрите [Цены](/sandboxes/pricing).
+
+## Используйте Next.js [#use-nextjs]
+
+В шаге 1 создайте приложение командой `npx -y create-next-app@latest app --yes`. Запустите его командой `npm run dev -- -H 0.0.0.0 -p 3000` и откройте порт 3000. Next.js блокирует hot reload с имён хостов, которых не знает, поэтому добавьте `allowedDevOrigins: ['*.sandbox.us-east-1.onlizard.com']` в `next.config.ts` и укажите регион из своего URL предпросмотра.
+
+## Если что-то пошло не так [#if-something-goes-wrong]
+
+| Что вы видите | Что сделать |
+|---|---|
+| 401 во фрейме | Загрузите полный URL из `exposePort` вместе с токеном. В более старом Safari откройте его во вкладке. |
+| Пустой фрейм | Добавьте `allow-same-origin` в атрибут `sandbox`. |
+| `Blocked request. This host (…) is not allowed.` | Задайте `allowedHosts: true` в конфигурации Vite. |
+| Страница Next.js открывается, но не меняется | Задайте `allowedDevOrigins` и запустите dev-сервер снова. |
+| `No running sandbox` во фрейме | Sandbox на паузе. Вызовите `openProject` и загрузите фрейм ещё раз. |
+| `port is not open` | Dev-сервер остановился. Прочитайте `/tmp/dev.log`. |
+| 403 `TRIAL_ON_TIMEOUT_PAUSE` | В пробном периоде sandbox не может встать на паузу в конце срока жизни. Не указывайте `onTimeout`. |
+| 429 `SANDBOX_LIMIT_REACHED` | Открыто слишком много проектов для вашего [тарифа](/platform/limits). Поставьте часть на паузу. |
+
+## Смотрите также [#related]
+
+- [URL предпросмотра](/sandboxes/preview-urls): токены, заголовки и вебхуки.
+- [Пауза, снимок, форк](/sandboxes/pause-snapshot-fork): что сохраняет каждый способ.
+- [Vercel AI SDK](/sandboxes/vercel-ai-sdk): модель записывает файлы через инструменты.
+- [Деплой из папки](/deploy/upload): выложите готовое приложение в интернет.

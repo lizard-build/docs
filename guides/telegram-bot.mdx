@@ -1,85 +1,159 @@
 ---
-description: "Run a Telegram long-polling bot as a Lizard worker. Configure its token, disable HTTP routing, keep one replica, and check messages and retries."
+title: "Host a Telegram bot in Python, always on"
+description: "Run a Telegram bot around the clock on Lizard: a complete Python bot with long polling, a Dockerfile, the token as a secret and a deploy with no open port."
 ---
 
-# Run a Telegram bot
+# Telegram bot
 
-A long-polling bot is a background worker: it asks Telegram for updates and does not need a public HTTP endpoint. Run it with `containerPort=0` and one replica per bot token.
+Put a Telegram bot online that answers text messages, day and night. It asks Telegram for new messages (long polling), so it needs no domain and no port: on Lizard it runs as a [worker](/deploy/workers). You need [Lizard CLI](/install), signed in.
 
-**Test status:** seven local tests with mocked Telegram responses pass. We have not checked this guide with a real bot in the cloud. Use a separate test bot and complete the message and restart checks below before relying on it. See [scenario test results](/guides/validation).
+To deploy a bot you already have, do step 1, skip step 2 and read [Bots with a library](#library).
 
-## Before you start
+## 1. Get a token
 
-Create a bot with BotFather and keep its token private. You need Python 3.13, Lizard CLI, and a project you can deploy to. A bot using long polling must not have an active webhook; check its current configuration before changing how it receives updates.
+In Telegram, open a chat with [@BotFather](https://t.me/BotFather), send `/newbot` and answer its questions. It gives you a token. Anyone with the token controls the bot, so keep it out of your code.
 
-The [example files](https://github.com/lizard-build/docs/tree/23635ba7e162bafce75d3f6206553b3ef2c0c48e/_examples/telegram-worker) include `worker.py`, a Dockerfile, and local unit tests. The tests do not call Telegram. The echo handler stores its offset in memory; it is not an exactly-once processing system.
+## 2. Write the bot
 
-## Check locally
+Make a folder with two files. The bot sends each text back with `Echo:` in front. It uses only Python's own library.
 
-From the example directory:
+```python filename="worker.py"
+import json
+import os
+import signal
+import threading
+import urllib.error
+import urllib.request
 
-```bash
-python3 -m unittest -v
+stopping = threading.Event()
+
+
+def api_call(token, method, payload):
+    request = urllib.request.Request(
+        f"https://api.telegram.org/bot{token}/{method}",
+        data=json.dumps(payload).encode(),
+        headers={"Content-Type": "application/json"},
+    )
+    with urllib.request.urlopen(request, timeout=35) as response:
+        body = json.load(response)
+    if not body.get("ok"):
+        raise RuntimeError("Telegram rejected the request")
+    return body["result"]
+
+
+def process_updates(updates, send):
+    next_offset = None
+    for update in updates:
+        message = update.get("message", {})
+        if "text" in message and "chat" in message:
+            reply = "Echo: " + message["text"]
+            for start in range(0, len(reply), 4096):
+                send("sendMessage", {
+                    "chat_id": message["chat"]["id"],
+                    "text": reply[start:start + 4096],
+                })
+        next_offset = update["update_id"] + 1
+    return next_offset
+
+
+def main():
+    token = os.environ["TELEGRAM_BOT_TOKEN"]
+    offset = None
+    for sig in (signal.SIGTERM, signal.SIGINT):
+        signal.signal(sig, lambda *_: stopping.set())
+    print("Telegram worker started", flush=True)
+    while not stopping.is_set():
+        try:
+            payload = {"timeout": 25, "allowed_updates": ["message"]}
+            if offset is not None:
+                payload["offset"] = offset
+            updates = api_call(token, "getUpdates", payload)
+            next_offset = process_updates(
+                updates,
+                lambda method, data: api_call(token, method, data),
+            )
+            if next_offset is not None:
+                offset = next_offset
+        except Exception:
+            # A request exception may contain the token URL. Do not print it.
+            print("Telegram request failed; retrying in 5 seconds", flush=True)
+            stopping.wait(5)
+
+
+if __name__ == "__main__":
+    main()
 ```
 
-The checks cover text replies, ignored updates, empty polls, and failed sends. Run the bot locally with `TELEGRAM_BOT_TOKEN` set only if you intend to send replies. Stop that local process before starting the hosted worker.
+```dockerfile filename="Dockerfile"
+FROM python:3.13-slim
+WORKDIR /app
+COPY worker.py .
+CMD ["python", "-u", "worker.py"]
+```
 
-## Deploy as a worker
+To change what the bot answers, edit `process_updates`. The [example on GitHub](https://github.com/lizard-build/docs/tree/main/_examples/telegram-worker) has tests for it.
+
+## 3. Deploy it as a worker
+
+In the folder, make a project and an empty service:
 
 ```bash
-lizard init --name telegram-bot
+lizard init --name my-project
 lizard add --service bot
 ```
 
-Sign in with `lizard login` if a command reports that authentication is required. Set `TELEGRAM_BOT_TOKEN` on the **bot service** before deploying. You can use the dashboard's variables editor, or put the value in a local `.env` file and import it:
+Run the next line alone. It waits for the token and does not show it: paste it and press Enter.
 
 ```bash
-lizard secrets import --service bot < .env
-lizard run --service bot -- python3 check_bot.py
+read -rs TELEGRAM_BOT_TOKEN
+```
+
+Store the token on Lizard and deploy:
+
+```bash
+lizard secrets set TELEGRAM_BOT_TOKEN="$TELEGRAM_BOT_TOKEN" --service bot
 lizard up --service bot --port 0
 ```
 
-The preflight checks the token with `getMe` and refuses a bot with an active webhook. It does not remove or change that webhook. A second polling process can still conflict: stop any local copy before deployment.
+`--port 0` tells Lizard that the service has no port. After a change in the code, run `lizard up --service bot` again.
 
-Inside a git repository, the example's `.gitignore` keeps `.env*` out of the upload. Outside git, the CLI uploads `.env`, so run `git init` in the example directory first; its `.dockerignore` keeps the file out of the image either way. Keep the token out of source files and screenshots. Read the final deployment event and logs even if the command exits successfully.
-
-For an existing service, set worker mode explicitly:
+## 4. Send it a message
 
 ```bash
-lizard service set bot --set containerPort=0
+lizard logs --service bot
 ```
 
-After changing worker mode on a running service, apply it with `lizard redeploy --service bot`. Check deployment events before requesting another build. Worker mode skips HTTP port checks and the load-balancer route; do not add a dummy web server just to make this process look like an HTTP app.
+The log says `Telegram worker started`. Write `hello` to your bot in Telegram, and it answers `Echo: hello`.
 
-## Verify the result
+## Run one copy per token
 
-```bash
-lizard ps --json
-lizard logs --service bot --json
-lizard events --json
-```
+Telegram refuses a second reader with the same token. Stop the bot on your computer before you deploy, and keep the service at one replica. On a new deploy, Lizard stops the old copy before it starts the new one, so the bot is away for a moment. Telegram keeps messages for up to 24 hours, and the bot answers them when it is back.
 
-The log should show `Telegram worker started`. Send a message to your bot and check for one echo reply. Then stop and restart the worker during an approved test window and confirm it reconnects. A worker that is marked running still needs this application-level check.
+The bot remembers its place only while it runs. After a crash it can answer the last messages twice. Before a bot takes payments or orders, store the `update_id` of each finished message in [Managed Postgres](/addons/postgres) and skip those you have seen.
 
-## Common failures
+## Bots with a library [#library]
 
-| Symptom | Check |
+A bot built with `python-telegram-bot`, `aiogram`, `grammY` or `Telegraf` deploys with the commands of step 3, as long as it uses polling. Without a Dockerfile, Lizard starts:
+
+- **Python:** `app.py`, `main.py` or `server.py`, with the packages from `requirements.txt`. For another file, add a `Procfile` with the line `web: python bot.py`. Lizard reads only the `web:` line, also for a worker.
+- **Node.js:** the `start` script in `package.json`.
+
+A bot that gets its messages through a webhook is a web app. Deploy it with a port, then give Telegram the address of the service with `setWebhook`.
+
+## If something goes wrong
+
+| You see | Do this |
 |---|---|
-| Process exits immediately | Set `TELEGRAM_BOT_TOKEN` on the consuming service. |
-| HTTP health check never passes | Worker mode must use `containerPort=0`. |
-| Updates stop or conflict errors appear | Only one polling process should use this token; check for a local process, another replica, or an active webhook. |
-| Repeated replies after a failure | The demo does not persist offsets or deduplicate update IDs. Add durable idempotency before handling irreversible actions. |
-| Frequent retries | Check network access, token validity, Telegram limits, and your handler. Do not print request URLs: they contain the token. |
+| `KeyError: 'TELEGRAM_BOT_TOKEN'` | The token is not on this service. Set it with `--service bot`. |
+| `Telegram request failed; retrying in 5 seconds`, again and again | Check the token: `curl "https://api.telegram.org/bot$TELEGRAM_BOT_TOKEN/getMe"`. If it is fine, another copy of the bot runs, the bot has a webhook, or Telegram refused a reply. |
+| The bot had a webhook before | Remove it: `curl "https://api.telegram.org/bot$TELEGRAM_BOT_TOKEN/deleteWebhook"`. |
+| The deploy fails because nothing listens on the port | Run `lizard port 0 --service bot`, then `lizard redeploy --service bot`. |
+| The bot answers an old message again | It stopped, or a reply failed, before it confirmed that message to Telegram. Store the `update_id`, as above. |
 
-## State and cost
+## Related
 
-For durable bot state, connect [Managed Postgres](/addons/postgres). Store processed update IDs and make handlers safe to retry. Long polling can keep the worker active between messages; budget from [pricing](https://lizard.build/pricing) and observed resource use, not from message count alone.
-
-## Related guides
-
-- [Background workers](/deploy/workers)
-- [Logs](/observability/logs)
-- [Limits](/platform/limits)
-- [Telegram getUpdates reference](https://core.telegram.org/bots/api#getupdates)
-
-See [scenario test results](/guides/validation) for checked versions, cloud results and remaining limits.
+- [Workers](/deploy/workers): services without a port.
+- [Discord bot](/guides/discord-bot): the same for Discord.
+- [Variables](/variables): secrets for one service.
+- [Logs and metrics](/observability): follow the bot.
+- [Telegram Bot API](https://core.telegram.org/bots/api#getupdates): what `getUpdates` returns.

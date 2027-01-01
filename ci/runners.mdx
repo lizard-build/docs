@@ -1,0 +1,144 @@
+---
+title: "GitHub Actions runner sizes, runs-on labels and prices"
+description: "Every runs-on label for Lizard's GitHub Actions runners with vCPU, memory, disk and price per minute, next to GitHub's price, plus the image and billing."
+---
+
+# Runner sizes and prices
+
+Lizard has four sizes of GitHub Actions runners, all Linux x64 on Ubuntu 24.04. You choose one with the job's `runs-on` label.
+
+## `runs-on` labels and prices [#sizes]
+
+| Label | vCPU and memory | Disk | Price per minute |
+| --- | --- | --- | --- |
+| `lizard-small-ubuntu-2404` | 2 vCPU, 4 GB | 20 GB | $0.00027 |
+| `lizard-medium-ubuntu-2404` | 4 vCPU, 8 GB | 40 GB | $0.00054 |
+| `lizard-large-ubuntu-2404` | 8 vCPU, 16 GB | 80 GB | $0.00108 |
+| `lizard-big-ubuntu-2404` | 16 vCPU, 32 GB | 120 GB | $0.00216 |
+
+Docker images and the tools that `setup-*` actions install go on a second disk of 24 GB, or 64 GB on Big. The price includes both disks. Big runners start after your first paid invoice, not during the trial.
+
+A workflow can use a different size for each job:
+
+```yaml filename=".github/workflows/ci.yml"
+name: CI
+on: push
+
+jobs:
+  lint:
+    runs-on: lizard-small-ubuntu-2404
+    steps:
+      - uses: actions/checkout@v6
+      - run: npm ci
+      - run: npm run lint
+  build:
+    runs-on: lizard-large-ubuntu-2404
+    steps:
+      - uses: actions/checkout@v6
+      - run: npm ci
+      - run: npm run build
+```
+
+## Which size do I need?
+
+Start with Medium. It is what Lizard picks for `ubuntu-latest` jobs. Go up when a job runs out of memory or keeps every vCPU busy. Each size costs twice the one before it, so a job that takes half the time on the larger size costs the same.
+
+## Compared with GitHub's prices [#github-prices]
+
+GitHub's prices are for its Linux x64 runners in private repositories, on December 21, 2026.
+
+| vCPU | Lizard per minute | GitHub per minute | Memory: Lizard, GitHub |
+| --- | --- | --- | --- |
+| 2 | $0.00027 | $0.006 | 4 GB, 8 GB |
+| 4 | $0.00054 | $0.012 | 8 GB, 16 GB |
+| 8 | $0.00108 | $0.022 | 16 GB, 32 GB |
+| 16 | $0.00216 | $0.042 | 32 GB, 64 GB |
+
+GitHub's runner has twice the memory at the same vCPU, so a job that needs 16 GB takes Large on Lizard and 4 vCPU on GitHub. GitHub's standard runners cost nothing in public repositories. The [cost calculator](https://lizard.build/ci/github-actions-cost-calculator) works out a monthly bill for your jobs.
+
+## How does billing round?
+
+Lizard bills by the second, from the start of the machine until it stops, with no minimum. GitHub rounds each job up to a whole minute.
+
+A job of 3 min 20 s on 4 vCPU:
+
+- **Lizard:** 200 seconds at $0.000009 = $0.0018.
+- **GitHub:** 4 minutes at $0.012 = $0.048.
+
+The price covers the vCPU, memory, disk and traffic. The time a job waits in the queue costs nothing. [Cache kept between jobs](/ci/cache#limits-and-price) is billed on its own. Runner time counts toward your plan's included usage: the $19 in Pro is about 35,000 minutes on Medium. See [Plans and billing](/platform/billing).
+
+The dashboard's **Usage** page shows runners and their cache as one **GitHub Actions** line for each project.
+
+## Which project pays?
+
+The jobs of a repository bill to the project you added it to. The account that connected GitHub has to own that project's workspace. Without such a project, the jobs bill to the oldest project in that account's personal workspace, or, if that has none, in its oldest workspace with a project. Add a repository to a project in **GitHub Actions → Repositories**, or run [`lizard gha project`](/cli/gha#lizard-gha-project).
+
+## How to write the label [#label-forms]
+
+Use one Lizard label. You may add `self-hosted`, `linux` and `x64` to it and nothing else.
+
+| `runs-on` | Result |
+| --- | --- |
+| `lizard-medium-ubuntu-2404` | Works |
+| `[self-hosted, linux, x64, lizard-medium-ubuntu-2404]` | Works |
+| `${{ matrix.runner }}` | Works when the value is a Lizard label |
+| `[lizard-medium-ubuntu-2404, gpu]` | Waits on GitHub: Lizard has no runner with the label `gpu` |
+| `[lizard-small-ubuntu-2404, lizard-large-ubuntu-2404]` | Waits on GitHub: a runner has one size |
+| `lizard-medium` | Waits on GitHub: there is no such label |
+
+Older labels still work: `lizard-2vcpu-ubuntu-2404` is Small, `lizard-4vcpu-ubuntu-2404` Medium, `lizard-8vcpu-ubuntu-2404` Large and `lizard-16vcpu-ubuntu-2404` Big.
+
+## Are there Arm, macOS, Windows or GPU runners?
+
+No. Lizard runners are Linux x64 only. Leave those jobs on GitHub's runners, in the same workflow if you like:
+
+```yaml filename=".github/workflows/ci.yml"
+name: CI
+on: push
+
+jobs:
+  test:
+    strategy:
+      matrix:
+        runner: [lizard-medium-ubuntu-2404, macos-latest]
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v6
+      - run: npm ci
+      - run: npm test
+```
+
+## What is on the image? [#image]
+
+The image is Ubuntu 24.04 with the tools most jobs need. Steps run as the user `runner`, which can use `sudo` without a password and `docker` without `sudo`.
+
+- **Docker:** Docker 29, Compose v5 and Buildx.
+- **Languages:** Node.js 22, Python 3 with pip and venv.
+- **Source control:** git, Git LFS, GitHub CLI, the OpenSSH client.
+- **Building:** `build-essential`, `pkg-config`, and headers for PostgreSQL, OpenSSL, libffi, zlib, libyaml, libxml2 and libxslt.
+- **Files and downloads:** curl, wget, jq, zip, unzip, zstd, rsync.
+- **Databases:** PostgreSQL 16 (server and client) and SQLite. The server is not running when the job starts.
+- **Browser tests:** Xvfb, fonts and the system packages that `playwright install-deps chromium` adds. The browser itself is not there: run `npx playwright install chromium`.
+- **PDF and graphics:** poppler-utils, Pango, HarfBuzz and Cairo.
+
+To see every Ubuntu package with its version, print the list in a job. Node.js and Docker are not on it:
+
+```yaml filename=".github/workflows/packages.yml"
+name: Packages
+on: workflow_dispatch
+
+jobs:
+  list:
+    runs-on: lizard-small-ubuntu-2404
+    steps:
+      - run: cat /etc/lizard-runner-packages
+```
+
+For anything else, use the action you would use on GitHub, such as `actions/setup-go` or `actions/setup-java`, or `sudo apt-get install`. The `setup-*` actions pick their Ubuntu 24.04 builds.
+
+## Related
+
+- [Move your first workflow](/ci/quickstart): connect GitHub and change the label.
+- [Cache](/ci/cache): what stays between jobs and what it costs.
+- [Limits and queue](/ci/limits): vCPU at once, job time and the trial.
+- [Fix a stuck job](/ci/troubleshooting): out of memory, full disk, wrong label.

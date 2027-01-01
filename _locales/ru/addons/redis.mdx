@@ -1,92 +1,111 @@
 ---
-title: "Managed Redis: URL подключения и сохранность данных"
-description: "Добавьте экземпляр Redis 8 на Lizard для кэширования, очередей, ограничения частоты запросов и pub/sub, подключите его по ссылке и узнайте, что будет, когда кончится память."
+title: "Managed Redis: кеш, очередь и сессии"
+description: "Создайте Redis в Lizard, подключите приложение на Node.js или Python через ссылку, используйте его как кеш или очередь и узнайте, когда он может потерять данные."
 ---
 
 # Managed Redis
 
-Managed Redis в Lizard (lizard.build) запускает сервер Redis для кэширования, очередей, ограничения частоты запросов и pub/sub. Новые экземпляры по умолчанию работают на Redis 8. Добавьте его командой `lizard add redis`; ваши сервисы читают `REDIS_PRIVATE_URL` или `REDIS_URL` через ссылку вида `${{redis.REDIS_PRIVATE_URL}}`. В нём нет политики вытеснения и append-only файла, поэтому храните в нём только данные, которые можно восстановить. Обзор и цены смотрите на [странице Managed Redis](https://lizard.build/ru/redis).
+Создайте Redis в своём проекте для кеша, очереди, лимитов запросов или сессий. Нужны [Lizard CLI](/install) и проект с приложением, здесь оно называется `web`.
 
-<span id="provision" />
+> Redis может потерять последние записи, когда перезапускается или когда ему не хватает памяти. Данные, которые нельзя терять, храните в [Managed Postgres](/addons/postgres).
 
-## Создание
+## 1. Создайте Redis [#1-create-it]
 
 ```bash
 lizard add redis
 ```
 
-Первое дополнение Redis называется `redis`, поэтому `${{redis.REDIS_URL}}` работает сразу.
+Первый называется `redis` и работает на Redis 8, в `us-east-1`, если вы не передали `--region`.
 
-<span id="environment-variables" />
-
-## Переменные окружения
-
-| Переменная | Описание |
-|----------|-------------|
-| `REDIS_URL` | Полная строка подключения через публичную конечную точку (`redis://…`) |
-| `REDIS_PRIVATE_URL` | Строка подключения через приватную сеть проекта (`<name>.lizard.internal:6379`) |
-
-Обе строки имеют вид `redis://default:<password>@<host>:<port>`. Приватная работает только из сервисов того же проекта и того же региона; см. [приватную сеть](/networking#private-networking). Сервис в другом регионе должен использовать `REDIS_URL`; чтобы он мог работать через приватный URL, создайте Redis в его регионе командой `lizard add redis --region <code>`. `<name>` — имя, которое было у дополнения, когда оно получило приватный адрес (`redis` у первого); переименование его не меняет.
-
-<span id="connect-a-service" />
-
-## Подключение сервиса
+## 2. Подключите приложение [#2-connect-your-app]
 
 ```bash
-lizard secrets set REDIS_URL='${{redis.REDIS_PRIVATE_URL}}' --service api
-lizard redeploy --service api
+lizard secrets set REDIS_URL='${{redis.REDIS_PRIVATE_URL}}' --service web
 ```
 
-Ссылка разрешается при развёртывании; сервисы получают актуальные значения дополнения при следующем развёртывании. Используйте `REDIS_URL` для клиентов вне проекта или в другом регионе. Каждый сервис в проекте также получает публичный `REDIS_URL` дополнения с самым низким приоритетом; явная ссылка переопределяет его.
+Команда передаёт приложению `web` приватный адрес и перезапускает его. Прочитайте адрес в коде. Пакет называется `redis` и для Node.js, и для Python:
 
-<span id="memory-and-durability" />
-<span id="does-managed-redis-keep-data" />
+```ts
+import { createClient } from 'redis';
 
-## Сохраняет ли Managed Redis данные?
+const redis = createClient({ url: process.env.REDIS_URL });
+await redis.connect();
+await redis.set('greeting', 'hello', { EX: 60 });
+console.log(await redis.get('greeting'));
+```
 
-Managed Redis сохраняет не каждую запись. В Managed Redis нет политики вытеснения и append-only файла. Если память заканчивается, экземпляр перезапускается, и последние записи могут пропасть. Используйте его для данных, которые можно восстановить, а данные, которые нельзя потерять, храните в [Managed Postgres](/addons/postgres).
+```python
+import os
+import redis
 
-<span id="common-uses" />
+r = redis.from_url(os.environ["REDIS_URL"], decode_responses=True)
+r.set("greeting", "hello", ex=60)
+print(r.get("greeting"))
+```
 
-## Типовые варианты использования
-
-- **Кэширование** — сохраняйте вычисленные результаты с ключом запроса.
-- **Очередь / воркер**: используйте Redis вместе с [сервисом в режиме воркера](/deploy/workers), который обрабатывает задания. Пример redis-worker разобран в разделе [Запуск потребителя очереди](/deploy/workers#run-a-queue-consumer).
-- **Ограничение частоты запросов / сессии** — быстрое разделяемое состояние для [реплик](/deploy/scaling).
+## 3. Откройте базу со своего компьютера [#3-open-it-from-your-computer]
 
 ```bash
-# A worker that drains a Redis queue
-lizard add -r your-org/worker -n jobs --no-deploy
-lizard service set jobs --set containerPort=0
+lizard run --service redis -- sh -c 'redis-cli -u "$REDIS_URL"'
+```
+
+Для этого на компьютере нужен `redis-cli`. В дашборде откройте базу данных, чтобы просматривать её ключи.
+
+## Какой адрес использовать? [#which-address-do-i-use]
+
+| Переменная | Откуда работает | Вид |
+|---|---|---|
+| `REDIS_PRIVATE_URL` | Из сервисов в том же проекте и регионе | `redis://default:…@redis.lizard.internal:6379` |
+| `REDIS_URL` | Откуда угодно | `redis://default:…@<host>:<port>` |
+
+Redis в Lizard не использует TLS, поэтому URL, который начинается с `rediss://`, не работает. Лучше берите приватный адрес: его трафик остаётся внутри сети Lizard.
+
+## Используйте Redis как очередь [#use-it-as-a-queue]
+
+Запустите обработчик как [воркер](/deploy/workers), сервис без порта:
+
+```bash
+lizard add --service jobs
 lizard secrets set REDIS_URL='${{redis.REDIS_PRIVATE_URL}}' --service jobs
-lizard redeploy --service jobs
+lizard up --service jobs --port 0
 ```
 
-<span id="browse-keys" />
+Код небольшого обработчика есть в [примере очереди](/deploy/workers#example-a-redis-queue).
 
-## Просмотр ключей
+## Что происходит, когда память заполнена? [#what-happens-when-memory-is-full]
 
-Откройте **Браузер Redis** в панели управления (`lizard open`), чтобы просмотреть ключи и значения. Для локального доступа со значениями подключения дополнения:
+У Redis нет политики вытеснения: он не удаляет старые ключи, чтобы освободить место. Когда он превышает лимит памяти (вначале 4 GB), он перезапускается с последнего снимка на диске, а записи после этого снимка теряются. Чтобы этого не случилось:
 
-```bash
-lizard run --service redis -- sh -c 'exec redis-cli -u "$REDIS_URL"'
+- Задавайте срок жизни каждому ключу кеша, как `EX: 60` выше.
+- Следите за памятью через `lizard metrics --service redis`. На платном тарифе её можно увеличить: `lizard scale --service redis --memory 8192`.
+
+Redis сохраняет снимки по своим правилам по умолчанию и не ведёт append-only файл, поэтому любой перезапуск может привести к потере последних записей.
+
+## Выберите версию [#choose-the-version]
+
+CLI создаёт Redis 8. Для 7 или 7.4 используйте REST API. `PROJECT_ID` — это `projectId`, который выводит `lizard status --json` в [привязанной папке](/cli/projects#lizard-link).
+
+```bash tab=rest
+curl -X POST https://lizard.build/api/projects/$PROJECT_ID/addons \
+  -H "Authorization: Bearer $LIZARD_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{"type": "redis", "config": {"version": "7.4"}}'
 ```
 
-<span id="grow-storage" />
+Дашборд создаёт Redis 7.
 
-## Расширение хранилища
+## Если что-то пошло не так [#if-something-goes-wrong]
 
-```bash
-lizard scale --service redis --storage 4096
-```
+| Что вы видите | Что сделать |
+|---|---|
+| `ENOTFOUND redis.lizard.internal` | Приватный адрес работает только из сервисов в том же проекте и регионе. Используйте `REDIS_URL`. |
+| `NOAUTH Authentication required` | Нет пароля. Используйте URL из переменной целиком. |
+| Ключи пропали | Их срок истёк, или Redis перезапустился. Найдите перезапуск в `lizard logs --service redis` и проверьте память. |
+| `Storage resize must grow the volume` | На диске уже есть 1 GB. Выберите 2048 или больше. |
 
-Хранилище можно только увеличивать. Допустимые размеры: 512, 1024, 2048, 4096, 8192 или 16384 MB. При увеличении Lizard останавливает Redis, копирует данные на том побольше и снова запускает, поэтому Redis ненадолго станет недоступен. Экземпляр на паузе сначала возобновите командой [`lizard resume`](/cli/pause).
+## Смотрите также [#related]
 
-<span id="see-also" />
-
-## См. также
-
-- [Управляемые дополнения](/addons) — соглашения об именах, ссылки и браузеры в панели управления.
-- [Фоновые воркеры](/deploy/workers) — использование Redis вместе с воркером, обрабатывающим очередь.
-
-`lizard run --service redis` запускает команду на вашем компьютере с публичными значениями подключения дополнения. Установите `redis-cli` локально.
+- [Воркеры](/deploy/workers): запустите обработчик очереди.
+- [Базы данных](/addons): имена, размеры и адреса.
+- [Переменные](/variables): как работают ссылки.
+- [Масштабирование и регионы](/deploy/scaling): сон, пауза и память.

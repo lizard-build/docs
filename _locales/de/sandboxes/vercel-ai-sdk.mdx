@@ -1,0 +1,222 @@
+---
+title: "Vercel AI SDK Sandbox: ein Tool, das Modell-Code ausführt"
+description: "Dem Vercel AI SDK eine Lizard-Sandbox geben: ein tool(), das Python ausführt, generateText mit mehreren Schritten, eine Next.js-Route mit Streaming und Aufräumen."
+---
+
+# Vercel AI SDK
+
+Damit ein Agent mit dem Vercel AI SDK Code ausführen kann, geben Sie ihm ein `tool()`, das den Code an eine Lizard-Sandbox sendet. Die Modellaufrufe und die Agenten-Schleife bleiben in Ihrem Node.js-Prozess. Der Code, den das Modell schreibt, läuft in einer eigenen virtuellen Maschine, die Sie löschen, wenn die Anfrage endet.
+
+Ein zusätzliches Paket gibt es nicht: Das Tool ruft Lizard SDK auf und funktioniert mit jedem Modell, das Tool-Aufrufe unterstützt. Diese Seite nutzt AI SDK 7.
+
+Sie brauchen ein Lizard-Konto mit Pro oder der 7-tägigen Testphase, einen [API-Schlüssel](/api-keys), Node.js 22 oder neuer und einen Schlüssel für Ihr Modell.
+
+## 1. Die Pakete installieren [#1-install-the-packages]
+
+```bash
+npm install ai @ai-sdk/anthropic @lizard-build/sdk zod
+```
+
+## 2. Ihre Schlüssel setzen [#2-set-your-keys]
+
+```bash
+export LIZARD_API_KEY="liz_..."
+export ANTHROPIC_API_KEY="sk-ant-..."
+```
+
+Ihr eigener Prozess nutzt beide Schlüssel. Die Sandbox bekommt keinen davon.
+
+Für ein anderes Modell installieren Sie das Paket seines Anbieters. Oder übergeben Sie einen Namen wie `'anthropic/claude-sonnet-5.6'` als `model`, um über das Vercel AI Gateway zu gehen, das `AI_GATEWAY_API_KEY` liest.
+
+## 3. Die Tools schreiben [#3-write-the-tools]
+
+```ts filename="tools.ts"
+import type { CodeSandbox } from '@lizard-build/sdk';
+import { tool } from 'ai';
+import { z } from 'zod';
+
+// Long output costs tokens in every later step
+const cut = (text: string) => text.slice(0, 10_000);
+
+export function sandboxTools(sandbox: CodeSandbox) {
+  return {
+    runPython: tool({
+      description: 'Run Python. Variables stay between calls.',
+      inputSchema: z.object({ code: z.string() }),
+      execute: async ({ code }) => {
+        const { stdout, results, error } = await sandbox.runCode(code, {
+          timeoutMs: 60_000,
+        });
+        const values = results.flatMap((r) =>
+          r.type === 'result' && r.mime.startsWith('text/') ? [r.data] : [],
+        );
+        const failure =
+          error && `${error.name}: ${error.message}\n${error.traceback}`;
+        return cut([failure, stdout, ...values].filter(Boolean).join('\n'));
+      },
+    }),
+    runCommand: tool({
+      description: 'Run a shell command, such as pip install.',
+      inputSchema: z.object({ command: z.string() }),
+      execute: async ({ command }) => {
+        const run = await sandbox.process.exec(command, {
+          workdir: '/home/user', // where runPython works too
+          timeoutMs: 120_000,
+        });
+        return {
+          exitCode: run.exitCode,
+          stdout: cut(run.stdout),
+          stderr: cut(run.stderr),
+        };
+      },
+    }),
+  };
+}
+```
+
+Ein fehlgeschlagener Befehl oder ein Python-Fehler geht als Text an das Modell zurück. So kann es seinen Code im nächsten Schritt korrigieren.
+
+## 4. Einen Agenten ausführen [#4-run-an-agent]
+
+```ts filename="agent.mts"
+import { anthropic } from '@ai-sdk/anthropic';
+import { CodeSandbox } from '@lizard-build/sdk';
+import { generateText, isStepCount } from 'ai';
+import { sandboxTools } from './tools';
+
+const sandbox = await CodeSandbox.create({
+  project: 'my-project',
+  size: 'small',
+  timeoutMs: 600_000,
+  environment: 'none',
+});
+try {
+  const { text, steps } = await generateText({
+    model: anthropic('claude-sonnet-5-6'),
+    tools: sandboxTools(sandbox),
+    stopWhen: isStepCount(10),
+    prompt: 'What is the sum of the first 100 primes? Run code.',
+  });
+  console.log(text, `(${steps.length} steps)`);
+} finally {
+  await sandbox.kill();
+}
+```
+
+```bash
+npx tsx agent.mts
+```
+
+```output
+The sum of the first 100 primes is 24133. (2 steps)
+```
+
+Ein Schritt ist ein Aufruf des Modells mit den Tools, die es verlangt hat. Ohne `stopWhen` endet die Schleife nach dem ersten Schritt, bevor das Modell das Ergebnis gesehen hat.
+
+`finally` löscht die Sandbox, wenn der Lauf endet oder fehlschlägt. Wenn Ihr Prozess vorher abstürzt, löscht Lizard sie nach `timeoutMs`, hier 10 Minuten. `environment: 'none'` hält die Variablen der Standard-[Umgebung](/sandboxes/environments) des Projekts von Code fern, den Sie nicht geschrieben haben.
+
+## Aus einer Next.js-Route streamen [#stream-from-a-nextjs-route]
+
+Dieselben Tools funktionieren mit `streamText`. Jede Anfrage bekommt eine eigene Sandbox:
+
+```ts filename="app/api/chat/route.ts"
+import { anthropic } from '@ai-sdk/anthropic';
+import { CodeSandbox } from '@lizard-build/sdk';
+import {
+  consumeStream,
+  convertToModelMessages,
+  createUIMessageStreamResponse,
+  isStepCount,
+  streamText,
+  toUIMessageStream,
+  type UIMessage,
+} from 'ai';
+import { sandboxTools } from '@/tools';
+
+export const maxDuration = 300;
+
+export async function POST(req: Request) {
+  const body: { messages: UIMessage[] } = await req.json();
+  const messages = await convertToModelMessages(body.messages);
+  const sandbox = await CodeSandbox.create({
+    project: 'my-project',
+    size: 'small',
+    timeoutMs: maxDuration * 1000,
+    environment: 'none',
+  });
+  const result = streamText({
+    model: anthropic('claude-sonnet-5-6'),
+    messages,
+    tools: sandboxTools(sandbox),
+    stopWhen: isStepCount(10),
+    abortSignal: req.signal,
+  });
+  return createUIMessageStreamResponse({
+    stream: toUIMessageStream({
+      stream: result.stream,
+      onEnd: async () => {
+        await sandbox.kill();
+      },
+    }),
+    consumeSseStream: consumeStream,
+  });
+}
+```
+
+`onEnd` von `toUIMessageStream` läuft in jedem Fall: Die Antwort ist fertig, das Modell ist fehlgeschlagen, oder der Nutzer hat die Seite geschlossen. Für den letzten Fall braucht die Route `abortSignal` und `consumeSseStream`. Wenn Ihr Server vor `onEnd` stoppt, endet die Sandbox mit ihrer Lebensdauer, die hier `maxDuration` entspricht.
+
+Auf dem Client gibt Ihnen `useChat` aus dem Paket `@ai-sdk/react` die Nachrichten zum Anzeigen, mit Text und Tool-Aufrufen. Eine Anfrage von einer Minute in einer Sandbox der Größe Small kostet etwa $0.0003.
+
+## Eine Sandbox für einen ganzen Chat behalten [#keep-one-sandbox-for-a-whole-chat]
+
+Damit das Modell seine Dateien bei der nächsten Nachricht wiederfindet, pausieren Sie die Sandbox, statt sie zu löschen. Speichern Sie `sandbox.sandboxId` mit dem Chat und rufen Sie in `onEnd` `sandbox.pause()` statt `sandbox.kill()` auf. Für die nächste Nachricht öffnen Sie dieselbe Sandbox statt `CodeSandbox.create`:
+
+```ts
+const sandbox = await CodeSandbox.connect('brave-otter-k3f9');
+await sandbox.resume();
+await sandbox.waitForStatus('running');
+await sandbox.setTimeout(maxDuration * 1000);
+```
+
+Bei Pro setzen Sie `onTimeout: 'pause'` in `CodeSandbox.create`, dann bleiben die Dateien auch erhalten, wenn Ihr Server vor `onEnd` stoppt. In der Testphase kann `setTimeout` nicht über eine Stunde nach dem Erstellen der Sandbox hinausgehen.
+
+Dateien überstehen eine Pause, außer denen in `/tmp`. Python-Variablen nicht. Löschen Sie die Sandbox, wenn der Nutzer den Chat löscht: Bis dahin zahlen Sie für den [Speicherplatz der pausierten Sandbox](/sandboxes/pause-snapshot-fork).
+
+## Ändern, was die Sandbox kann [#change-what-the-sandbox-can-do]
+
+| Ziel | Was Sie tun |
+|---|---|
+| Mehr CPU und Arbeitsspeicher | Setzen Sie `size`: `medium` hat 4 vCPU und 8 GB. Siehe [Limits](/platform/limits#sandbox-sizes) |
+| JavaScript oder Bash ausführen | Übergeben Sie `{ language: 'javascript' }` oder `'bash'` an `runCode` |
+| Pakete schon beim Start bereithaben | Installieren Sie sie einmal, erstellen Sie einen [Snapshot](/sandboxes/pause-snapshot-fork) und übergeben Sie dessen `snapshotId` an `create` |
+| Das Internet sperren | Fügen Sie `internetAccess: false` hinzu, oder `allowedHosts` mit den Hosts, die Sie erlauben. Siehe [Netzwerkzugriff](/sandboxes/network) |
+| Diagramme anzeigen | Lesen Sie die PNG-Bilder in `results`. Siehe [Code Interpreter](/sandboxes/code-interpreter) |
+
+Die Vorlage `interpreter`, die `CodeSandbox` startet, enthält Python mit pandas, NumPy, SciPy und Matplotlib.
+
+## Limits [#limits]
+
+- **Zeit:** Ein Aufruf von `runCode` oder `exec` läuft höchstens 10 Minuten.
+- **Ausgabe:** Ein Aufruf gibt höchstens 512 KiB zurück. Darüber schlägt `runCode` fehl, und `exec` schneidet den Rest ab.
+- **Sandboxes gleichzeitig:** 30 Small bei Pro, 2 in der Testphase. Eine Anfrage darüber hinaus schlägt fehl. Stellen Sie sie deshalb in eine Warteschlange, oder zeigen Sie dem Nutzer eine Meldung.
+- **Sandbox-Schnittstelle des AI SDK:** Version 7 hat eine experimentelle, `experimental_sandbox`. Lizard hat dafür keinen Adapter.
+
+## Wenn etwas nicht klappt [#if-something-goes-wrong]
+
+| Was Sie sehen | Was Sie tun |
+|---|---|
+| `text` ist nach einem Schritt leer | Fügen Sie `stopWhen: isStepCount(10)` hinzu |
+| `Anthropic API key is missing` | Setzen Sie `ANTHROPIC_API_KEY`, oder übergeben Sie ein Modell von einem anderen Anbieter |
+| `A project is required to create a sandbox` | Übergeben Sie `project` an `CodeSandbox.create` |
+| Das Modell liest `ModuleNotFoundError` | Es kann `runCommand` mit `pip install` aufrufen. Wenn es das nicht tut, nennen Sie das Paket im Prompt, oder nutzen Sie einen Snapshot |
+| Das Modell liest `TimeoutError: execution timed out` | Erhöhen Sie `timeoutMs` von `runCode` |
+| `Sandbox already deleted` in einem Tool-Ergebnis | Die Lebensdauer ist während des Laufs abgelaufen. Erhöhen Sie `timeoutMs` von `create` |
+| `SANDBOX_LIMIT_REACHED` | Es laufen zu viele Sandboxes gleichzeitig. Prüfen Sie, ob jeder Pfad `kill()` aufruft |
+
+## Siehe auch [#related]
+
+- [Code Interpreter](/sandboxes/code-interpreter): Ergebnisse, Diagramme und Sitzungen von `runCode`
+- [Claude Agent SDK](/sandboxes/claude-agent-sdk): den ganzen Agenten in der Sandbox ausführen
+- [App-Builder](/sandboxes/guides/app-builder): Dateien, ein Dev-Server und eine Vorschau-URL für jeden Nutzer
+- [Isolation und Sicherheit](/sandboxes/security): was eine Sandbox von einer anderen trennt
+- [Tool-Aufrufe](https://ai-sdk.dev/docs/ai-sdk-core/tools-and-tool-calling) und [Streams stoppen](https://ai-sdk.dev/docs/advanced/stopping-streams) in der Dokumentation des AI SDK

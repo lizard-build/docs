@@ -1,100 +1,176 @@
 ---
-description: "Host a remote MCP server on Lizard with Streamable HTTP, bearer-token checks, a health endpoint, and a client that verifies a tool call."
+title: "Host a remote MCP server: deploy with a token check"
+description: "Put an MCP server online with Streamable HTTP and a bearer token: the full Node.js code, the deploy commands, a test client and the Claude Code command."
 ---
 
-# Host a remote MCP server
+# Remote MCP server
 
-Deploy an MCP server as an HTTP application when clients need a remote URL. This example serves one arithmetic tool, validates a bearer token, and exposes a health endpoint. It uses Streamable HTTP; a local `stdio` server cannot serve remote clients by itself.
+Deploy an MCP server that agents reach at an HTTPS address, and let in only clients with a token. You need [Lizard CLI](/install), signed in, and Node.js 22.
 
-## Before you start
+The example has one tool, which adds two numbers. If you have a server that already uses Streamable HTTP, read [what your own server needs](#your-own-server) and go to step 4. A server that only uses `stdio` has no address, so remote clients cannot reach it.
 
-You need Node.js 22, Lizard CLI, a project you can deploy to, and an MCP client that accepts a configured bearer token. The example uses `@modelcontextprotocol/sdk` 1.30.0 in stateless mode. It does not provide OAuth login, browser access, or an identity provider.
-
-The runnable files live in [remote-mcp-node](https://github.com/lizard-build/docs/tree/23635ba7e162bafce75d3f6206553b3ef2c0c48e/_examples/remote-mcp-node). Use the checked-in lockfile. The local smoke test checks initialization, tool discovery, a tool call, and rejection without a valid token. A deployment check must also confirm the public proxy and TLS path.
-
-## Run locally
-
-From the example directory:
+## 1. Get the example
 
 ```bash
+git clone --depth 1 https://github.com/lizard-build/docs
+cd docs/_examples/remote-mcp-node
 npm ci
 npm test
-node issue-token.mjs
-export MCP_PUBLIC_KEY="$(cat .mcp-public-key.pem)"
-export MCP_ALLOWED_HOSTS=127.0.0.1,localhost
-npm start
 ```
 
-The generated token expires after one hour. The private signing key is not saved. Use your own token issuer and rotation process for a lasting deployment; keep its private key outside the server.
+The test starts the server on your computer, calls the tool and checks that a wrong token is refused.
 
-In another terminal:
+## 2. Read the server
+
+It uses the official TypeScript SDK, `@modelcontextprotocol/sdk`, and keeps no sessions. To add your own tools, call `registerTool` again below `add`.
+
+```js filename="server.mjs"
+import express from 'express';
+import { importSPKI, jwtVerify } from 'jose';
+import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
+import {
+  StreamableHTTPServerTransport,
+} from '@modelcontextprotocol/sdk/server/streamableHttp.js';
+import { z } from 'zod';
+
+export async function createApp({ publicKey, allowedHosts }) {
+  const key = await importSPKI(publicKey, 'RS256');
+  const hosts = new Set(allowedHosts);
+  const app = express();
+  app.use((req, res, next) => {
+    if (!hosts.has(req.hostname)) return res.status(403).send('Host not allowed');
+    // This example accepts server clients; it does not enable browser origins.
+    if (req.headers.origin) {
+      return res.status(403).send('Browser origin not allowed');
+    }
+    next();
+  });
+  app.get('/health', (_req, res) => res.type('text').send('ok'));
+  app.use('/mcp', async (req, res, next) => {
+    const match = /^Bearer (.+)$/.exec(req.headers.authorization ?? '');
+    if (!match) return res.status(401).send('Bearer token required');
+    try {
+      await jwtVerify(match[1], key, {
+        issuer: 'mcp-example', audience: 'mcp-example',
+        algorithms: ['RS256'], requiredClaims: ['exp', 'iss', 'aud'],
+      });
+      next();
+    } catch {
+      res.status(401).send('Invalid bearer token');
+    }
+  });
+  app.use(express.json({ limit: '64kb' }));
+  app.post('/mcp', async (req, res) => {
+    const server = new McpServer({ name: 'arithmetic', version: '1.0.0' });
+    server.registerTool('add', {
+      description: 'Add two integers',
+      inputSchema: { a: z.number().int(), b: z.number().int() },
+    }, async ({ a, b }) => ({ content: [{ type: 'text', text: String(a + b) }] }));
+    const transport = new StreamableHTTPServerTransport({
+      sessionIdGenerator: undefined,
+    });
+    res.on('close', () => { void transport.close(); void server.close(); });
+    try {
+      await server.connect(transport);
+      await transport.handleRequest(req, res, req.body);
+    } catch {
+      if (!res.headersSent) res.status(500).json({ error: 'MCP request failed' });
+    }
+  });
+  app.all('/mcp', (_req, res) => res.status(405).set('Allow', 'POST').send('Use POST'));
+  return app;
+}
+
+if (process.argv[1] === new URL(import.meta.url).pathname) {
+  const publicKey = process.env.MCP_PUBLIC_KEY;
+  const allowedHosts = process.env.MCP_ALLOWED_HOSTS
+    ?.split(',').map(s => s.trim()).filter(Boolean);
+  if (!publicKey || !allowedHosts?.length) {
+    throw new Error('Set MCP_PUBLIC_KEY and MCP_ALLOWED_HOSTS');
+  }
+  const app = await createApp({ publicKey, allowedHosts });
+  const port = Number(process.env.PORT || 8000);
+  const server = app.listen(port, '0.0.0.0', () => console.log('MCP server ready'));
+  process.on('SIGTERM', () => server.close());
+}
+```
+
+## 3. Make a token
 
 ```bash
-export MCP_URL=http://127.0.0.1:8000/mcp
+node issue-token.mjs
+```
+
+You get two files: `.mcp-public-key.pem` for the server, and `.mcp-token` for the client. The token works for one hour. The script does not save the private key, so later you make a new pair. For real users, sign tokens with your own key and keep it away from the server.
+
+## 4. Deploy
+
+```bash
+lizard init --name my-project
+lizard add --service mcp
+lizard domain --service mcp    # prints the address
+```
+
+Give the server its key and its host name, then upload it:
+
+```bash
+lizard secrets set \
+  MCP_PUBLIC_KEY="$(cat .mcp-public-key.pem)" \
+  MCP_ALLOWED_HOSTS='${{LIZARD_PUBLIC_DOMAIN}}' \
+  --service mcp
+lizard up --service mcp
+```
+
+Keep the single quotes: Lizard puts the service's own domain there. The Dockerfile sets the port, 8000. `.gitignore` keeps the token and the key out of the upload.
+
+## 5. Test it
+
+Use the address from step 4:
+
+```bash
+export MCP_URL=https://mcp-k3x9.onlizard.com/mcp
 export MCP_TOKEN="$(cat .mcp-token)"
 node client.mjs
 ```
 
-The client checks initialization, tool discovery and the result `5`, then prints `MCP initialize, tools/list and tools/call passed: 5`. `/health` returns `ok`; a request to `/mcp` without a valid token returns `401`.
-
-## Deploy the application
-
-Keep the example's Dockerfile and lockfile. From the directory containing them:
-
-```bash
-lizard init --name mcp-example
-lizard add --service mcp
-lizard domain --service mcp --json
+```output
+HTTPS/HTTP health, missing/invalid token, method and origin checks passed
+MCP initialize, tools/list and tools/call passed: 5
 ```
 
-Sign in with `lizard login` if a command reports that authentication is required. `init` links the project; `add` creates the named service. The domain command assigns its hostname before deployment. Use the returned `hostname` below, without `https://` or a path:
+## 6. Connect an agent
+
+In Claude Code:
 
 ```bash
-lizard secrets set MCP_PUBLIC_KEY="$(cat .mcp-public-key.pem)" --service mcp
-lizard secrets set MCP_ALLOWED_HOSTS=YOUR_SERVICE_HOSTNAME --service mcp
+claude mcp add --transport http arithmetic "$MCP_URL" \
+  --header "Authorization: Bearer $MCP_TOKEN"
+claude mcp list
 ```
 
-Set both values before the first deployment. Then run:
+Any Streamable HTTP client that can send a fixed `Authorization` header works the same way, unless it runs in a web page: the example refuses requests with an `Origin` header. A client that wants to sign in through a browser needs an OAuth provider, which this example does not have.
 
-```bash
-lizard up --service mcp --port 8000
-lizard logs --build --service mcp --json
-lizard logs --service mcp --json
-lizard ps --json
-```
+## What your own server needs [#your-own-server]
 
-Check the final deployment event and public endpoint, not only the exit code. `server.mjs` listens on `0.0.0.0` and reads `PORT`, with 8000 as its default. The deploy command sets the service port to 8000. Configure the public key as a multiline environment value; do not upload the private signing key or the token file.
+- **Transport:** Streamable HTTP, on `0.0.0.0` and the port in `PORT`.
+- **A token check** on every request to `/mcp`. The address is public.
+- **No sessions in memory** if you run several replicas: any of them may get the next request. Keep state in [Managed Postgres](/addons/postgres) or [Managed Redis](/addons/redis).
+- **Sleep, if calls are rare:** `lizard sleep --on --service mcp` stops the server after 10 quiet minutes, and the next call wakes it. See [Sleep when idle](/deploy/scaling#sleep-when-idle).
 
-## Verify the public endpoint
+## If something goes wrong
 
-Set `MCP_URL` to `https://YOUR_SERVICE_HOSTNAME/mcp`, keep a valid token in the client environment, and run `node client.mjs`. Verify all three results:
-
-1. `/health` returns `200` over HTTPS.
-2. `/mcp` rejects a client with no valid token.
-3. The authenticated client lists tools and calls `add`, returning `5`.
-
-A healthy process alone does not prove the MCP handshake or streamed response works through the public proxy.
-
-## Troubleshooting
-
-| Result | Check |
+| You see | Do this |
 |---|---|
-| Process exits during startup | `MCP_PUBLIC_KEY` must contain the public PEM key; `MCP_ALLOWED_HOSTS` must contain the service hostname. |
-| `401` | The token must use RS256, match issuer and audience `mcp-example`, and not have expired. |
-| `403` | Match the request hostname to `MCP_ALLOWED_HOSTS`. Browser origins are not enabled by this example. |
-| `405` with a valid token | This stateless MCP endpoint accepts protocol requests through POST. Use an MCP client. A browser GET without a token returns `401` first. |
-| Local test passes but remote call fails | Check port, HTTPS, response streaming, and proxy timeouts. |
+| `Set MCP_PUBLIC_KEY and MCP_ALLOWED_HOSTS` in the log | One of the two is empty. Run `lizard domain --service mcp`, set both again, then `lizard redeploy --service mcp`. |
+| HTTP 401 | The client sends no `Authorization: Bearer` header, or the token is older than an hour or belongs to another key. For a new token, delete `.mcp-token` and `.mcp-public-key.pem`, repeat step 3, set `MCP_PUBLIC_KEY` again and give the client the new token. |
+| HTTP 403, `Host not allowed` | You added a domain after the deploy. Run `lizard redeploy --service mcp`. |
+| HTTP 403, `Browser origin not allowed` | The request came from a web page, or the client sends an `Origin` header. The example refuses those. |
+| HTTP 405 | The endpoint takes only `POST`. Use an MCP client, not a browser. |
 
-## Limits and cost
+## Related
 
-This example does not keep user sessions or durable files in server memory. Add a database for lasting application state and check access per user before exposing private tools. For clients that require OAuth discovery or interactive login, add a supported OAuth provider instead of distributing this test token.
-
-The server keeps running between calls, and Lizard bills its measured CPU and memory while it runs. To cut idle cost, turn on [sleep when idle](/cli/sleep): `lizard sleep --on --service mcp`. Turning it on restarts the service once. After a set time without requests (10 minutes by default), the service sleeps; the next request wakes it, so that first call takes longer. Check [pricing](https://lizard.build/pricing) and [limits](/platform/limits).
-
-## Next steps
-
-- [Environment references](/variables/references)
-- [Deployment recovery](/concepts/deployments)
-- [MCP TypeScript SDK server guide](https://ts.sdk.modelcontextprotocol.io/server)
-
-See [scenario test results](/guides/validation) for checked versions, cloud results and remaining limits.
+- [Variables](/variables): secrets and references.
+- [Domains and networking](/networking): put the server on your own domain.
+- [Lizard MCP](/mcp): the MCP server that controls Lizard itself.
+- [Fix a failed deploy](/deploy/troubleshooting): when the server does not start.
+- [MCP TypeScript SDK](https://ts.sdk.modelcontextprotocol.io/server): more about tools and transports.

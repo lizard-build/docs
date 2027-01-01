@@ -1,0 +1,125 @@
+---
+title: "Fix a failed deploy: error messages and causes"
+description: "Find the message from your Lizard build or deploy log and fix it: port never ready, crash at start, clone errors, missing Dockerfile, cancelled builds."
+---
+
+# Fix a failed deploy
+
+Start with the build log. It has the build, the start of the new version and, if the app crashed, its last 50 lines:
+
+```bash
+lizard logs --build --service web
+```
+
+In the dashboard, open the service and choose the deploy under **Overview**:
+
+![Deployment Details of the service web: status Done, trigger Git Push, branch main and the start of the build log](/images/service-deploys.webp)
+
+Then find the message below. A deploy that failed does not take down an app with a port and no volume: the version before it keeps running.
+
+| The log says | Go to |
+|---|---|
+| `Deploy is taking longer than expected` | [Never healthy](#never-healthy) |
+| `Deploy failed: CrashLoopBackOff` | [The app stops when it starts](#crash) |
+| `OOMKilled` | [Out of memory](#out-of-memory) |
+| `Could not clone the repository` | [Lizard cannot read the repository](#clone) |
+| `not found` for `pnpm`, `bun`, a folder or an image | [The build fails](#build-fails) |
+| `Build cancelled: a newer deploy was triggered` | [Two builds](#two-builds) |
+| Nothing is wrong, but the URL does not work | [Live, but no answer](#no-answer) |
+
+## Never healthy [#never-healthy]
+
+The build passes, but the log ends with `Deploy is taking longer than expected`: the new version was not ready in time. In a web app, the port is often wrong. Compare the port Lizard uses with the one in your log:
+
+```bash
+lizard port --service web
+lizard logs --service web
+```
+
+| Cause | Fix |
+|---|---|
+| The app listens on another port | Read the port from `PORT`, or set it: `lizard port 8000 --service web`, then `lizard redeploy --service web`. |
+| The app listens on `127.0.0.1` | Listen on `0.0.0.0`. For example: `uvicorn main:app --host 0.0.0.0 --port $PORT`. |
+| It is not a web app | Make it a [worker](/deploy/workers): `lizard port 0 --service web`, then redeploy. |
+| The app starts slowly | It may still come up: check `lizard ps`. To avoid this, open the port first and load data after that. |
+
+A new service from `lizard up` gets port 3000 if neither `--port` nor an `EXPOSE` line says otherwise. FastAPI, Django and Flask apps without a Dockerfile use 8000, PHP and `nginx` 80, and many Java apps 8080.
+
+## The app stops when it starts [#crash]
+
+The log says `Deploy failed: CrashLoopBackOff`, then the exit code and the last lines of the app. Read those lines first.
+
+| The last lines say | Fix |
+|---|---|
+| A module or package is missing | Add it to `package.json` or `requirements.txt`. Django and Flask apps need `gunicorn` there. |
+| A variable is missing, or a database URL is empty | [Set the variable](/variables), or see [The value is empty or old](/variables#reference-not-applied). |
+| `bash: start.sh: No such file or directory` | Lizard found no stack it knows. Check `rootDirectory`, or add a [Dockerfile](/deploy/dockerfile). |
+| Nothing, and the exit code is 0 | The program ended. A web app or a worker must keep running. |
+
+For a crash later on, run `lizard logs --restart latest --service web`.
+
+## Out of memory [#out-of-memory]
+
+`OOMKilled (exit 137)` means that the app used more memory than its limit. The [trial](/platform/limits#trial) allows up to 4096 MB per app. On Pro, you can raise it to 8192 MB:
+
+```bash
+lizard scale --service web --memory 8192
+```
+
+## Lizard cannot read the repository [#clone]
+
+| The log says | Fix |
+|---|---|
+| `branch "main" was not found` or `Remote branch main not found` | The branch has another name: `lizard git checkout web master`. |
+| `the repository was not found` | Check the owner and the name. |
+| `the repository needs authentication or access was denied` | Run `lizard git connect`. If GitHub is already connected, give the Lizard GitHub App access to the repository in its settings on GitHub. |
+| `the clone timed out` | Run `lizard redeploy --service web`. |
+
+## The build fails [#build-fails]
+
+| The log says | Fix |
+|---|---|
+| `build context '…' does not exist in the source` | `rootDirectory` is wrong. It is a path from the root of the repository. |
+| `Dockerfile '…' not found` | `dockerfilePath` is a path from `rootDirectory`, or from the root if that is empty. |
+| `pnpm: not found` | Set both commands: `lizard service set web --set buildCommand="pnpm run build" --set startCommand="pnpm start"`. |
+| `bun: not found` | Add a [Dockerfile](/deploy/dockerfile) that starts from a Bun image. |
+| An image such as `python:3.11,<3-slim` or `node:lts/iron-slim` | Write a plain number in `.python-version` or `.nvmrc`. See [language versions](/concepts/build-pipeline#runtime-versions). |
+| `neither 'setup.py' nor 'pyproject.toml' found` | Add a `requirements.txt`, or a `uv.lock` next to your `pyproject.toml`. |
+| `Build timed out after 30 minutes` | Make the build shorter, or build less in one image. |
+| An error from your own build script | Run the same command on your computer in a clean copy of the repository. |
+
+After a fix in the settings, run `lizard redeploy --service web`, unless [a build has already started](#two-builds). After a fix in the code, push or run `lizard up`.
+
+## Lizard uses another Dockerfile than mine
+
+A build or start command on the service makes Lizard write its own. On a GitHub service, so does a Dockerfile that only copies built files. To use yours, set `dockerfilePath`: see [Lizard does not use my Dockerfile](/deploy/dockerfile#incomplete-dockerfile).
+
+## Two builds [#two-builds]
+
+The log of the first build ends with `--- Build cancelled: a newer deploy was triggered ---`. Nothing is broken: a second deploy started and replaced the first. This often happens when you run `lizard redeploy` right after `lizard service set`.
+
+Changing the repository, branch, `rootDirectory`, `dockerfilePath` or `buildCommand` already starts a build of a running service. Run `lizard redeploy` only after a change that waits for the next deploy, such as the port or `startCommand`. [What starts a build?](/concepts/build-pipeline#what-starts-a-build) has the full list, and `lizard events` shows whether a build runs.
+
+## Live, but no answer [#no-answer]
+
+| You see | Cause and fix |
+|---|---|
+| HTTP 503 | The app may be paused. `lizard resume web`. |
+| No answer, and `lizard port` says `worker mode` | The port is 0. Set a real one: `lizard port 3000 --service web`, then redeploy. |
+| The old version | The last deploy failed, so the version before it still runs. Read the build log. |
+| Your own domain does not work, `onlizard.com` does | See [Domains and networking](/networking#if-something-goes-wrong). |
+| A change in the settings has no effect | It waits for a deploy. Run `lizard redeploy --service web`. |
+
+## A command is refused
+
+| You see | Do this |
+|---|---|
+| HTTP 402 with a Checkout link | The account has no plan. Run `lizard billing start`. |
+| `TRIAL_APP_LIMIT` or `TRIAL_ADDON_LIMIT` | The trial's [limit](/platform/limits) is reached. Delete something, or start Pro. |
+| `The app is paused: resume it first` | `lizard resume web` |
+| `No prior build to redeploy` | The service has no code yet. Run `lizard up`, or connect a repository. |
+| `config revision mismatch` | Somebody changed the settings at the same time. Run the command again. |
+
+## Still stuck?
+
+Write to [Support](/platform/support) with the name of the project and the service and the last lines of the build log.

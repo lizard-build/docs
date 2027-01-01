@@ -1,0 +1,156 @@
+---
+title: "PHP- oder Laravel-App deployen"
+description: "PHP 8.4 auf Apache mit einem Befehl hosten oder Laravel mit fertigem Dockerfile: Vite-Assets, Managed Postgres, Migrationen, HTTPS-Links und Queue-Worker."
+---
+
+# PHP
+
+Hosten Sie eine reine PHP-App oder eine Laravel-App. Bei reinem PHP findet Lizard `composer.json` oder eine `.php`-Datei im Stammordner, installiert die Composer-Pakete und liefert den Ordner mit Apache und PHP 8.4 aus. Laravel braucht ein [Dockerfile](#laravel).
+
+## Bereitstellen [#deploy]
+
+Sie brauchen [Lizard CLI](/install) und ein Lizard-Konto mit Pro oder in der 7-tägigen Testphase. Führen Sie dies im Ordner mit `index.php` aus:
+
+```bash
+lizard up --service web --port 80
+```
+
+Lizard lädt den Ordner hoch, baut ihn und gibt die Adresse der App aus. Apache lauscht auf Port 80. Übergeben Sie deshalb `--port 80`, wenn `lizard up` den Dienst anlegt.
+
+Soll stattdessen jeder Push auf `main` ein Deployment auslösen, [verbinden Sie GitHub](/deploy/github) und fügen Sie das Repository hinzu. Lizard findet den Port dann selbst:
+
+```bash
+lizard git connect
+lizard add -r your-org/your-app -n web
+```
+
+## Was das Projekt braucht [#what-the-project-needs]
+
+Eine einzige Datei ist schon eine vollständige App:
+
+```php filename="index.php"
+<?php
+echo "Hello from Lizard\n";
+```
+
+- **PHP-Version:** 8.4, auch wenn `composer.json` eine andere verlangt.
+- **Erweiterungen:** Die des offiziellen PHP-Images, zum Beispiel `curl`, `mbstring`, `openssl` und `pdo_sqlite`. Für `pdo_pgsql`, `pdo_mysql`, `intl`, `gd` oder `zip` fügen Sie ein Dockerfile hinzu.
+- **Saubere URLs:** `.htaccess`-Dateien funktionieren, und `mod_rewrite` ist eingeschaltet.
+- **Keine `package.json` im Stammordner:** Sonst baut Lizard eine Node.js-App.
+
+> Apache liefert jede Datei im Ordner aus. Legen Sie dort keine Datenbank-Dumps und keine privaten Dateien ab und setzen Sie Secrets als [Variablen](/variables).
+
+## Reines PHP mit Postgres verbinden [#connect-plain-php-to-postgres]
+
+Fügen Sie den Treiber mit einem Dockerfile hinzu. Lizard verwendet es statt des eigenen Builds und übernimmt den Port aus `EXPOSE`:
+
+```dockerfile filename="Dockerfile"
+FROM php:8.4-apache
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends libpq-dev \
+ && docker-php-ext-install pdo_pgsql \
+ && a2enmod rewrite \
+ && rm -rf /var/lib/apt/lists/*
+COPY . /var/www/html/
+EXPOSE 80
+```
+
+Fügen Sie dem Projekt Managed Postgres hinzu. Sobald `lizard ps` die Datenbank als `running` anzeigt, geben Sie dem Dienst ihre Adresse:
+
+```bash
+lizard add postgres
+lizard secrets set DATABASE_URL='${{postgres.DATABASE_PRIVATE_URL}}' --service web
+```
+
+Behalten Sie die einfachen Anführungszeichen bei: Lizard löst die [Referenz](/variables#references) auf, nicht Ihre Shell. Hat `lizard add` einen anderen Namen als `postgres` ausgegeben, verwenden Sie diesen. PDO braucht die Adresse in Teilen:
+
+```php filename="db.php"
+<?php
+$url = parse_url(getenv('DATABASE_URL'));
+$db = new PDO(
+    "pgsql:host={$url['host']};port={$url['port']};dbname=" . ltrim($url['path'], '/'),
+    $url['user'],
+    $url['pass'],
+);
+```
+
+Führen Sie `lizard up --service web` erneut aus, um beide Dateien bereitzustellen.
+
+## Laravel [#laravel]
+
+Dieses Dockerfile baut die Vite-Assets, installiert die Pakete und den Postgres-Treiber und liefert `public/` aus. Es migriert die Datenbank bei jedem Start der App.
+
+```dockerfile filename="Dockerfile"
+FROM node:22-slim AS assets
+WORKDIR /app
+COPY package.json package-lock.json ./
+RUN npm ci
+COPY . .
+RUN npm run build
+
+FROM php:8.4-apache
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends libpq-dev unzip \
+ && docker-php-ext-install pdo_pgsql \
+ && a2enmod rewrite \
+ && rm -rf /var/lib/apt/lists/*
+RUN sed -i 's!/var/www/html!/var/www/html/public!g' \
+  /etc/apache2/sites-available/000-default.conf
+COPY --from=composer:2 /usr/bin/composer /usr/bin/composer
+WORKDIR /var/www/html
+COPY . .
+COPY --from=assets /app/public/build public/build
+RUN composer install --no-dev --optimize-autoloader --no-interaction \
+ && chown -R www-data:www-data storage bootstrap/cache
+EXPOSE 80
+CMD ["sh", "-c", "php artisan migrate --force && exec apache2-foreground"]
+```
+
+```text filename=".dockerignore"
+.git
+.env
+node_modules
+vendor
+public/build
+```
+
+Das Dockerfile braucht `package-lock.json`. Fehlt die Datei, führen Sie `npm install` aus und committen Sie sie.
+
+HTTPS endet bei Lizard. Laravel muss deshalb der Adresse vertrauen, die Lizard weitergibt. Sonst beginnen die Links zu Ihrem CSS mit `http://`, und Browser blockieren sie:
+
+```php filename="bootstrap/app.php"
+->withMiddleware(function (Middleware $middleware): void {
+    $middleware->trustProxies(at: '*');
+})
+```
+
+Legen Sie den Dienst und die Datenbank an, setzen Sie die Variablen und stellen Sie die App bereit. Die `.env` bleibt auf Ihrem Computer:
+
+```bash
+lizard add --service web
+lizard add postgres
+lizard secrets set APP_KEY="base64:$(openssl rand -base64 32)" \
+  DB_CONNECTION=pgsql DB_URL='${{postgres.DATABASE_PRIVATE_URL}}' \
+  LOG_CHANNEL=stderr --service web
+lizard up --service web
+```
+
+Sessions, Cache und Warteschlange verwenden dieselbe Datenbank. Behalten Sie `APP_KEY`: Mit einem neuen Schlüssel kann Laravel nicht lesen, was es vorher verschlüsselt hat. Um Jobs aus der Warteschlange auszuführen, fügen Sie einen [Worker](/deploy/workers) mit `dockerfilePath=Dockerfile`, `startCommand="php artisan queue:work"` und denselben Variablen hinzu.
+
+## Wenn etwas nicht klappt [#if-something-goes-wrong]
+
+| Was Sie sehen | Was Sie tun |
+|---|---|
+| Die App wird nie betriebsbereit | Setzen Sie den Port: `lizard port 80 --service web`, dann `lizard redeploy web` |
+| `Welcome to nginx!` statt Laravel | Lizard hat die `package.json` gebaut. Fügen Sie das Dockerfile oben hinzu |
+| `could not find driver` | Das Image hat keinen Treiber für Ihre Datenbank. Verwenden Sie ein Dockerfile mit `docker-php-ext-install` |
+| `No application encryption key has been specified` | Setzen Sie `APP_KEY` |
+| Laravel-Seiten ohne Styles | Fügen Sie `trustProxies` hinzu, wie oben |
+| Hochgeladene Dateien verschwinden nach einem Deployment | Speichern Sie sie in [Managed Object Storage](/addons/storage), das S3-kompatibel ist |
+
+## Siehe auch [#related]
+
+- [Aus einem Dockerfile bereitstellen](/deploy/dockerfile)
+- [Managed Postgres](/addons/postgres): Verbindungszeichenfolgen und Backups
+- [Domains und Netzwerk](/networking): eigene Domain für die App einrichten
+- [Getestete Versionen](/framework-guides/validation)

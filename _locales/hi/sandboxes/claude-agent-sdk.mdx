@@ -1,0 +1,402 @@
+---
+title: "Claude Agent SDK होस्टिंग: हर यूज़र के लिए सैंडबॉक्स"
+description: "Claude Agent SDK से बना ऐप होस्ट करें, हर यूज़र को अलग सैंडबॉक्स दें: TypeScript और Python का पूरा कोड, API की, सेशन, पॉज़, नेटवर्क और खर्च।"
+---
+
+# Claude Agent SDK
+
+Claude Agent SDK से बना ऐप होस्ट करने के लिए हर यूज़र या सेशन को उसका अपना Lizard सैंडबॉक्स दें। SDK Claude Code प्रोग्राम को चाइल्ड प्रोसेस के रूप में शुरू करता है, इसलिए पूरा एजेंट सैंडबॉक्स के अंदर चलता है: SDK, Claude Code, उसकी शेल कमांड और उसकी फ़ाइलें। आपका सर्वर बाहर रहता है। वह सैंडबॉक्स शुरू करता है, प्रॉम्प्ट भेजता है और मैसेज पढ़ता है।
+
+| हिस्सा | कहाँ चलता है |
+|---|---|
+| आपका ऐप, यूज़र की सूची, आपकी Lizard API की | आपका सर्वर |
+| Agent SDK, Claude Code, `Bash`, `Read`, `Write`, सेशन की फ़ाइलें | यूज़र का सैंडबॉक्स, अपने कर्नेल वाली वर्चुअल मशीन |
+| मॉडल | Anthropic का API, जिसे सैंडबॉक्स से कॉल किया जाता है |
+
+Agent SDK ऐसे हर सैंडबॉक्स प्रोवाइडर के साथ काम करता है जो उसे Linux, Node.js या Python, और `api.anthropic.com` तक HTTPS देता है। सैंडबॉक्स के अंदर इसे Lizard का कोई पैकेज नहीं चाहिए।
+
+आपको Pro या 7 दिन के ट्रायल वाला Lizard अकाउंट, [API की](/api-keys) और [Claude API की](https://platform.claude.com/) चाहिए।
+
+## 1. अपने सर्वर पर Lizard SDK इंस्टॉल करें [#1-install-lizard-sdk-on-your-server]
+
+```bash tab=ts
+npm install @lizard-build/sdk
+export LIZARD_API_KEY="liz_..."
+export ANTHROPIC_API_KEY="sk-ant-..."
+```
+
+```bash tab=python
+pip install lizard-sdk
+export LIZARD_API_KEY="liz_..."
+export ANTHROPIC_API_KEY="sk-ant-..."
+```
+
+## 2. एजेंट लिखें [#2-write-the-agent]
+
+यह प्रोग्राम सैंडबॉक्स में चलता है। यह प्रॉम्प्ट और सेशन ID लेता है, और हर लाइन में एक JSON ऑब्जेक्ट प्रिंट करता है। इसे अपने सर्वर के कोड के पास `agent.mjs` या `agent.py` नाम से सेव करें:
+
+```ts
+// agent.mjs
+import { query } from '@anthropic-ai/claude-agent-sdk';
+
+const [prompt, sessionId] = process.argv.slice(2);
+const send = (event) => console.log(JSON.stringify(event));
+
+const options = {
+  cwd: '/workspace',
+  resume: sessionId || undefined,
+  allowedTools: ['Bash', 'Read', 'Write', 'Edit', 'Glob', 'Grep'],
+  permissionMode: 'dontAsk',
+  maxTurns: 50,
+};
+
+try {
+  for await (const message of query({ prompt, options })) {
+    if (message.type === 'system' && message.subtype === 'init') {
+      send({ session: message.session_id });
+    } else if (message.type === 'assistant') {
+      for (const block of message.message.content) {
+        if (block.type === 'text') send({ text: block.text });
+      }
+    }
+  }
+  send({ done: true });
+} catch (error) {
+  send({ error: error.message });
+  process.exitCode = 1;
+}
+```
+
+```python
+# agent.py
+import asyncio
+import json
+import sys
+
+from claude_agent_sdk import (
+    AssistantMessage,
+    ClaudeAgentOptions,
+    SystemMessage,
+    TextBlock,
+    query,
+)
+
+
+def send(**event):
+    print(json.dumps(event), flush=True)
+
+
+async def main(prompt, session_id=""):
+    options = ClaudeAgentOptions(
+        cwd="/workspace",
+        resume=session_id or None,
+        allowed_tools=["Bash", "Read", "Write", "Edit", "Glob", "Grep"],
+        permission_mode="dontAsk",
+        max_turns=50,
+    )
+    try:
+        async for message in query(prompt=prompt, options=options):
+            if isinstance(message, SystemMessage) and message.subtype == "init":
+                send(session=message.data["session_id"])
+            elif isinstance(message, AssistantMessage):
+                for block in message.content:
+                    if isinstance(block, TextBlock):
+                        send(text=block.text)
+        send(done=True)
+    except Exception as error:
+        send(error=str(error))
+        sys.exit(1)
+
+
+asyncio.run(main(*sys.argv[1:]))
+```
+
+- **`allowedTools`** में वे टूल हैं जो बिना पूछे चलते हैं। `dontAsk` ऐसे हर दूसरे टूल को मना कर देता है जो पूछता, इसलिए एजेंट कभी किसी व्यक्ति का इंतज़ार नहीं करता।
+- **`maxTurns`** उस एजेंट को रोकता है जो एक ही काम दोहराता रहता है। `maxBudgetUsd` (Python में `max_budget_usd`) उसे अनुमानित खर्च पर रोकता है।
+
+## 3. एक बार स्नैपशॉट तैयार करें [#3-prepare-a-snapshot-once]
+
+एक सैंडबॉक्स में Agent SDK इंस्टॉल करें और [स्नैपशॉट](/sandboxes/pause-snapshot-fork#snapshot) लें। फिर हर यूज़र का सैंडबॉक्स उसके साथ ही शुरू होता है। TypeScript `claude` टेम्प्लेट इस्तेमाल करता है, जिसमें npm है, और Python `interpreter`, जिसमें pip है।
+
+```ts
+// prepare.mjs
+import { readFile } from 'node:fs/promises';
+import { Sandbox } from '@lizard-build/sdk';
+
+const sandbox = await Sandbox.create('claude', {
+  project: 'my-project',
+  size: 'small',
+  timeoutMs: 600_000,
+});
+await sandbox.fs.write('/opt/agent/agent.mjs', await readFile('agent.mjs'));
+const install = await sandbox.process.exec(
+  'npm install @anthropic-ai/claude-agent-sdk',
+  { workdir: '/opt/agent', timeoutMs: 300_000 },
+);
+if (install.exitCode !== 0) throw new Error(install.stderr);
+
+const snapshot = await sandbox.snapshot('claude-agent');
+console.log(snapshot.id);
+await sandbox.kill();
+```
+
+```python
+# prepare.py
+from pathlib import Path
+from lizard import Sandbox
+
+sandbox = Sandbox.create(
+    "interpreter",
+    project="my-project",
+    size="small",
+    timeout_ms=600_000,
+)
+sandbox.fs.write("/opt/agent/agent.py", Path("agent.py").read_text())
+install = sandbox.process.exec_(
+    "pip install claude-agent-sdk", timeout_ms=300_000
+)
+if install.exit_code != 0:
+    raise RuntimeError(install.stderr)
+
+snapshot = sandbox.snapshot("claude-agent")
+print(snapshot["id"])
+sandbox.kill()
+```
+
+जब आप एजेंट बदलें या नया SDK चाहें, तो नया स्नैपशॉट लें। पैकेज अपने साथ Claude Code की अपनी कॉपी लाता है, इसलिए दोनों वर्शन हमेशा मेल खाते हैं।
+
+## 4. यूज़र के लिए सैंडबॉक्स शुरू करें और प्रॉम्प्ट भेजें [#4-start-a-sandbox-for-a-user-and-send-prompts]
+
+```ts
+// server.mjs
+import { Sandbox } from '@lizard-build/sdk';
+
+const sandbox = await Sandbox.create({
+  project: 'my-project',
+  snapshotId: 'snap-...', // the ID from step 3
+  size: 'small',
+  timeoutMs: 60 * 60 * 1000,
+  metadata: { user: 'user-42' },
+  environment: 'none',
+});
+
+async function ask(prompt, sessionId = '') {
+  let session = sessionId;
+  const run = await sandbox.process.exec(
+    ['node', '/opt/agent/agent.mjs', prompt, sessionId],
+    {
+      envs: { ANTHROPIC_API_KEY: process.env.ANTHROPIC_API_KEY },
+      timeoutMs: 600_000,
+      onStdout: (line) => {
+        const event = JSON.parse(line);
+        if (event.session) session = event.session;
+        if (event.text) console.log(event.text);
+      },
+    },
+  );
+  if (run.exitCode !== 0) throw new Error(run.stdout + run.stderr);
+  return session;
+}
+
+const session = await ask('Write primes.py: print the first 10 primes. Run it.');
+await ask('Now print 20 of them.', session);
+await sandbox.kill();
+```
+
+```python
+# server.py
+import json
+import os
+from lizard import Sandbox
+
+sandbox = Sandbox.create(
+    project="my-project",
+    snapshot_id="snap-...",  # the ID from step 3
+    size="small",
+    timeout_ms=60 * 60 * 1000,
+    metadata={"user": "user-42"},
+    environment="none",
+)
+
+
+def ask(prompt, session_id=""):
+    session = session_id
+
+    def on_line(line):
+        nonlocal session
+        event = json.loads(line)
+        session = event.get("session", session)
+        if "text" in event:
+            print(event["text"])
+
+    run = sandbox.process.exec_(
+        ["python3", "/opt/agent/agent.py", prompt, session_id],
+        envs={"ANTHROPIC_API_KEY": os.environ["ANTHROPIC_API_KEY"]},
+        timeout_ms=600_000,
+        on_stdout=on_line,
+    )
+    if run.exit_code != 0:
+        raise RuntimeError(run.stdout + run.stderr)
+    return session
+
+
+session = ask("Write primes.py: print the first 10 primes. Run it.")
+ask("Now print 20 of them.", session)
+sandbox.kill()
+```
+
+दूसरा प्रॉम्प्ट पहली बातचीत को आगे बढ़ाता है और उसे `primes.py` `/workspace` में मिलता है। अपने ऐप में हर यूज़र की सैंडबॉक्स ID और सेशन ID सेव करें, और जब तक यूज़र का काम पूरा न हो, आखिरी लाइन न चलाएँ। `environment: 'none'` प्रोजेक्ट के डिफ़ॉल्ट [एनवायरनमेंट](/sandboxes/environments) के वेरिएबल को आपके यूज़र के सैंडबॉक्स से बाहर रखता है।
+
+## एजेंट कौन सा Claude क्रेडेंशियल इस्तेमाल करता है? [#which-claude-credential-does-the-agent-use]
+
+एजेंट वह `ANTHROPIC_API_KEY` इस्तेमाल करता है जो आप ऊपर की तरह कमांड के साथ देते हैं। `Sandbox.create` के `envs` में देने पर API की सैंडबॉक्स की हर कमांड तक पहुँचेगी।
+
+`lizard agents add anthropic` यहाँ काम नहीं आता। वह क्रेडेंशियल `lizard sandbox prompt` और `lizard sandbox ssh` के शेल तक पहुँचता है, उन प्रोग्राम तक नहीं जिन्हें आप `process.exec` से शुरू करते हैं।
+
+> एजेंट जो कमांड चलाता है, वे यह API की पढ़ सकती हैं। API की ऐसे Claude Console वर्कस्पेस से लें जिसमें खर्च की सीमा हो। या `ANTHROPIC_BASE_URL` को [अपनी प्रॉक्सी](https://code.claude.com/docs/en/agent-sdk/secure-deployment#credential-management) पर सेट करें, जो असली API की जोड़ती है, ताकि वह सैंडबॉक्स में कभी न आए।
+
+Anthropic की मंज़ूरी के बिना आप अपने यूज़र को claude.ai से साइन इन नहीं करा सकते, इसलिए दूसरे लोगों के लिए बने ऐप को API की चाहिए।
+
+## यूज़र के लौटने तक फ़ाइलें और सेशन रखें [#keep-files-and-sessions-between-visits]
+
+Agent SDK हर बातचीत को सैंडबॉक्स की डिस्क पर `~/.claude/projects` में सेव करता है। किसी सेशन को उसकी ID से फिर से शुरू करने के लिए वह फ़ाइल वहाँ होनी चाहिए।
+
+यूज़र के जाने पर सैंडबॉक्स को `sandbox.pause()` से **पॉज़** करें। CPU और मेमोरी का भुगतान रुक जाता है, और सभी फ़ाइलें बनी रहती हैं, `/tmp` की फ़ाइलों को छोड़कर। जब यूज़र वापस आए, शायद आपके सर्वर के किसी दूसरे प्रोसेस में, तो चरण 4 के `Sandbox.create` की जगह यह इस्तेमाल करें:
+
+```ts
+const sandbox = await Sandbox.connect('brave-otter-k3f9');
+await sandbox.resume();
+await sandbox.waitForStatus('running');
+```
+
+```python
+sandbox = Sandbox.connect("brave-otter-k3f9")
+sandbox.resume()
+sandbox.wait_for_status("running")
+```
+
+फिर सेव की हुई सेशन ID के साथ `ask` कॉल करें। जो यूज़र टैब बंद कर देते हैं, उनके लिए सैंडबॉक्स बनाते समय [आइडल समय](/sandboxes#pause-when-idle) सेट करें। Pro पर आप `onTimeout: 'pause'` (Python में `on_timeout`) भी सेट कर सकते हैं, जो लाइफ़टाइम पूरा होने पर सैंडबॉक्स को डिलीट करने की जगह पॉज़ करता है।
+
+**[Persistent Volume](/sandboxes/volumes)** सैंडबॉक्स डिलीट होने पर भी `/workspace` को रखता है। हर यूज़र के लिए एक बनाएँ, उसे जोड़ें, और `ask` में एक और वेरिएबल से सेशन की फ़ाइलें उस पर ले जाएँ: `CLAUDE_CONFIG_DIR: '/workspace/.claude-state'`।
+
+## 10 मिनट से लंबा टर्न चलाएँ [#run-a-turn-longer-than-10-minutes]
+
+एक `exec` कॉल ज़्यादा से ज़्यादा 10 मिनट चलती है। इससे लंबा टर्न बैकग्राउंड में शुरू करें और उसका आउटपुट फ़ाइल से पढ़ें:
+
+```ts
+const job = await sandbox.process.exec(
+  'nohup node /opt/agent/agent.mjs "$PROMPT" "$SESSION" ' +
+    '>/workspace/turn.jsonl 2>/tmp/turn.stderr </dev/null & echo $!',
+  { envs: { PROMPT: prompt, SESSION: session, ANTHROPIC_API_KEY: key } },
+);
+const pid = Number(job.stdout);
+const output = await sandbox.fs.read('/workspace/turn.jsonl'); // every few seconds
+```
+
+```python
+job = sandbox.process.exec_(
+    'nohup python3 /opt/agent/agent.py "$PROMPT" "$SESSION" '
+    ">/workspace/turn.jsonl 2>/tmp/turn.stderr </dev/null & echo $!",
+    envs={"PROMPT": prompt, "SESSION": session, "ANTHROPIC_API_KEY": key},
+)
+pid = int(job.stdout)
+output = sandbox.fs.read("/workspace/turn.jsonl")  # every few seconds
+```
+
+`done` या `error` वाली लाइन पर टर्न खत्म होता है। `sandbox.process.kill(pid)` उसे पहले ही रोक देता है, और सेशन को तब भी फिर से शुरू किया जा सकता है।
+
+## तय करें कि एजेंट कहाँ तक पहुँचे [#limit-what-the-agent-can-reach]
+
+वेब ट्रैफ़िक को सिर्फ़ Anthropic के API तक जाने देने के लिए चरण 4 के `Sandbox.create` में `allowedHosts: ['api.anthropic.com']` (Python में `allowed_hosts`) जोड़ें। आपके एजेंट को जो होस्ट चाहिए, उन्हें भी जोड़ें, जैसे `registry.npmjs.org`। [नेटवर्क एक्सेस](/sandboxes/network) देखें।
+
+## एक साथ कितने एजेंट चल सकते हैं? [#how-many-agents-can-run-at-once]
+
+हर सेशन एक सैंडबॉक्स है, इसलिए संख्या आपके प्लान के vCPU से तय होती है: Pro पर 30 Small सैंडबॉक्स, ट्रायल में 2। [सीमाएँ](/platform/limits#sandbox-sizes) देखें। Anthropic की सलाह है कि हर एजेंट के लिए 1 CPU और 1 GB मेमोरी से शुरू करें। TypeScript में इसके लिए Mini काफ़ी है, Small की आधी कीमत पर। बिल्ड और टेस्ट को ज़्यादा चाहिए।
+
+Small सैंडबॉक्स की कीमत $0.0162 प्रति घंटा है, इंतज़ार का समय मिलाकर, इसलिए 10 मिनट के काम का खर्च करीब $0.003 है। Anthropic टोकन का बिल इसके ऊपर बनाता है।
+
+## इसकी जगह एजेंट को अपने सर्वर पर रखें [#keep-the-agent-on-your-server-instead]
+
+आप Agent SDK को अपने सर्वर पर भी चला सकते हैं और उसे एक टूल दे सकते हैं जो सैंडबॉक्स में कमांड चलाता है। तब API की और आपके अपने टूल आपके पास रहते हैं। यह तब इस्तेमाल करें जब एजेंट ज़्यादातर आपके API कॉल करता है और उसे मशीन की ज़रूरत कभी-कभी ही पड़ती है। अपने सर्वर पर `@anthropic-ai/claude-agent-sdk` और `zod` इंस्टॉल करें, या Python में `claude-agent-sdk`। `sandbox` एक चलता हुआ सैंडबॉक्स है:
+
+```ts
+import {
+  createSdkMcpServer, query, tool,
+} from '@anthropic-ai/claude-agent-sdk';
+import { z } from 'zod';
+
+const run = tool(
+  'run',
+  'Run a shell command in a Linux sandbox',
+  { command: z.string() },
+  async ({ command }) => {
+    const { exitCode, stdout, stderr } = await sandbox.process.exec(command);
+    const text = `exit code ${exitCode}\n${stdout}\n${stderr}`;
+    return { content: [{ type: 'text', text }] };
+  },
+);
+
+for await (const message of query({
+  prompt: 'Which Linux kernel runs in the sandbox?',
+  options: {
+    tools: [], // no shell or files on your server
+    settingSources: [],
+    mcpServers: { box: createSdkMcpServer({ name: 'box', tools: [run] }) },
+    allowedTools: ['mcp__box__run'],
+  },
+})) {
+  if (message.type === 'result' && message.subtype === 'success') {
+    console.log(message.result);
+  }
+}
+```
+
+```python
+import asyncio
+from claude_agent_sdk import (
+    ClaudeAgentOptions, ResultMessage, create_sdk_mcp_server, query, tool,
+)
+
+
+@tool("run", "Run a shell command in a Linux sandbox", {"command": str})
+async def run(args):
+    result = await asyncio.to_thread(sandbox.process.exec_, args["command"])
+    text = f"exit code {result.exit_code}\n{result.stdout}\n{result.stderr}"
+    return {"content": [{"type": "text", "text": text}]}
+
+
+async def main():
+    options = ClaudeAgentOptions(
+        tools=[],  # no shell or files on your server
+        setting_sources=[],
+        mcp_servers={"box": create_sdk_mcp_server("box", tools=[run])},
+        allowed_tools=["mcp__box__run"],
+    )
+    prompt = "Which Linux kernel runs in the sandbox?"
+    async for message in query(prompt=prompt, options=options):
+        if isinstance(message, ResultMessage) and message.subtype == "success":
+            print(message.result)
+
+
+asyncio.run(main())
+```
+
+## अगर कुछ गड़बड़ हो [#if-something-goes-wrong]
+
+| क्या दिखता है | क्या करें |
+|---|---|
+| `Not logged in · Please run /login` | एजेंट तक कोई क्रेडेंशियल नहीं पहुँचा। कमांड के `envs` में `ANTHROPIC_API_KEY` दें |
+| `Invalid API key · Fix external API key` | Anthropic ने API की स्वीकार नहीं की। उसे Claude Console में जाँचें |
+| `No conversation found with session ID` | सेशन की फ़ाइल इस सैंडबॉक्स में नहीं है। पॉज़ किया सैंडबॉक्स फिर से शुरू करें, या `CLAUDE_CONFIG_DIR` के साथ वॉल्यूम इस्तेमाल करें |
+| `cannot be used with root/sudo privileges` | Claude Code root के रूप में `bypassPermissions` मना करता है। `dontAsk` ही रखें, या `envs` में `IS_SANDBOX=1` सेट करें |
+| एग्ज़िट कोड `-1` | टर्न `timeoutMs` से आगे निकल गया। अगला प्रॉम्प्ट उसी सेशन ID के साथ भेजें, या टर्न को बैकग्राउंड में चलाएँ |
+| टर्न की आखिरी लाइनें नहीं हैं | एक `exec` ज़्यादा से ज़्यादा 512 KiB लौटाता है, स्ट्रीम की गई लाइनें मिलाकर। कम प्रिंट करें, या फ़ाइल में लिखें |
+| `ALREADY_DELETED` | सैंडबॉक्स का लाइफ़टाइम खत्म हो गया, या उसे डिलीट किया गया। Pro पर लंबा `timeoutMs` सेट करें, या `onTimeout: 'pause'` |
+
+## ये भी देखें [#related]
+
+- [सैंडबॉक्स में Claude Code](/sandboxes/guides/claude-code): वही एजेंट आपके टर्मिनल से, कोड लिखने की ज़रूरत नहीं
+- [Claude Managed Agents](/sandboxes/claude-managed-agents): एजेंट Anthropic चलाता है, उसकी कमांड Lizard चलाता है
+- [ऐप बिल्डर](/sandboxes/guides/app-builder) और [बैकग्राउंड कोडिंग एजेंट](/sandboxes/guides/background-agent): इसी तरह बने दो प्रोडक्ट
+- [आइसोलेशन और सुरक्षा](/sandboxes/security): एक सैंडबॉक्स दूसरे से कैसे अलग रहता है
+- Anthropic के डॉक्स में [Agent SDK की होस्टिंग](https://code.claude.com/docs/en/agent-sdk/hosting) और [सेशन](https://code.claude.com/docs/en/agent-sdk/sessions)

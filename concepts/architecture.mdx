@@ -1,116 +1,92 @@
 ---
-title: "Architecture: workspaces, projects and services"
-description: "How Lizard organizes work into workspaces, projects, and services, plus managed addons, cross-resource references, and injected variables."
+title: "Lizard architecture: how sandboxes, apps and jobs run"
+description: "How Lizard runs your work: microVMs for sandboxes, containers for apps, managed databases, one machine per GitHub Actions job, and what can reach what."
 ---
 
 # Architecture
 
-Lizard groups services into projects and projects into workspaces. Managed addons belong to a project.
+Lizard runs four kinds of work, each in its own way: sandboxes, apps, databases and GitHub Actions jobs. This page says what each one runs on, what it can reach and what stays when it stops. For what the products are for, see [What Lizard is](/concepts).
 
+| | Runs on | Lives | Address |
+|---|---|---|---|
+| [Sandbox](/sandboxes) | A Firecracker microVM with its own kernel | Until its time is up or you delete it | Private links with a token |
+| [App](/deploy) or [worker](/deploy/workers) | A container for each replica | Until you delete it | Private names, plus public HTTPS for web apps |
+| [Managed Postgres and Managed Redis](/addons) | A container with its own disk | Until you delete it | Private and public |
+| [Managed Object Storage](/addons/storage) | A storage service that Lizard runs in each region | Until you delete it | Public HTTPS, with keys |
+| [GitHub Actions job](/ci) | A virtual machine for each job | Until the job ends | None |
+
+## How is work organized?
+
+```text
+workspace                 people, plan and limits
+└── project               shared variables, private network
+    ├── services          apps and workers
+    ├── databases         postgres, redis, s3
+    └── sandboxes
 ```
-workspace
-└── project
-    ├── service (app)          ← built from GitHub or an upload
-    ├── service (worker)       ← background job, no HTTP port
-    └── addons
-        ├── postgres
-        ├── redis
-        └── s3
-```
 
-## Workspace
+A service gets its code from a GitHub repository or from a folder you upload. [What Lizard is](/concepts#parts) explains each part.
 
-A **workspace** is the account or organization level. You belong to at least one, and billing, members, and projects live under it. List the ones you can access:
+## How does a sandbox run?
+
+A sandbox is a virtual machine that starts from a [template](/sandboxes/templates) or a snapshot. It has its own Linux kernel, disk and memory, so code in it can run as `root` and stay apart from other sandboxes and from your apps.
+
+- **Network:** it reaches the internet unless you [turn that off](/sandboxes/network). Nothing reaches it from outside until you [open a port](/sandboxes/preview-urls), and that link needs a token.
+- **Files:** they last as long as the sandbox. A [Persistent Volume](/sandboxes/volumes) keeps them longer.
+- **Your account:** a sandbox gets no key to your Lizard account unless you ask for one.
+
+A [cloud browser](/browsers) is a sandbox with Chrome in it.
+
+## How does an app run?
+
+1. Lizard [builds a container image](/concepts/build-pipeline) from your code.
+2. It starts one container for each [replica](/deploy/scaling#run-several-replicas), with the CPU and memory limits you set.
+3. When the app accepts connections on its port, Lizard sends it the traffic of its domains. HTTPS ends at Lizard, and your app gets plain HTTP.
+
+The network of a container is closed by default. Traffic comes in through the public address, and from services of the same project. The container can reach the internet. Files it writes are gone after each deploy, so keep them on an [app volume](/deploy/volumes) or in Managed Object Storage.
+
+A worker is an app without a port. Nothing answers at its public address, and Lizard only checks that its process runs.
+
+## How do databases run?
+
+Managed Postgres and Managed Redis run as one container each, with a disk that keeps its data when the database restarts. Lizard sets the password and the addresses. Managed Object Storage has no machine of its own: your buckets are in the storage service of the region.
+
+Lizard has no backups that you can restore yourself, so [make your own](/platform/storage-and-recovery).
+
+## How does a GitHub Actions job run?
+
+GitHub tells Lizard that a job waits. Lizard starts a new virtual machine of the size in `runs-on`, starts GitHub's own runner program in it, and deletes the machine when the job ends. No job sees the files of another, apart from what they save in the [cache](/ci/cache). GitHub keeps the logs and the results.
+
+## How do services reach each other? [#cross-resource-references]
+
+Services and databases of one project and region share a private network. Each has an address there, such as `api.lizard.internal`. Services in other projects cannot use it. See [Private network](/networking#private-network).
+
+A service learns the address and the password of a database from a [reference](/variables#references):
 
 ```bash
-lizard workspace list
+lizard secrets set DATABASE_URL='${{postgres.DATABASE_PRIVATE_URL}}' \
+  --service api
 ```
 
-Many commands accept `-w, --workspace <ws>` to disambiguate when the same project name exists in more than one workspace. The owner can cap how many sandboxes a workspace runs at once and how much CPU, memory and disk it uses with `lizard workspace limits` (see [`lizard workspace`](/cli/workspace)).
+Lizard fills in the value when the service starts. Sandboxes and GitHub Actions jobs are not on the private network. They use public addresses.
 
-## Project
+## Where does it run?
 
-A **project** groups related services and addons inside a workspace. Your working directory gets *linked* to a project, and that link (stored in `~/.lizard/config.json`) is how the CLI knows what you're targeting.
+In two [regions](/deploy/scaling#regions): US East (`us-east-1`, the default) and EU West (`eu-west-lim-a`). You pick one for each service and database, and it stays there. Sandboxes start in US East; for EU West, [ask support](/platform/support). Projects and workspaces have no region, so one project can have services in both.
 
-```bash
-lizard init --name my-project   # create or select a project, link the cwd
-lizard link --project my-project  # link to an existing project
-lizard status                   # show the current directory's link
-lizard unlink                   # remove the link
-lizard project list             # all projects in the workspace
-```
+## What happens when something stops?
 
-A folder you haven't linked uses your account's **default project**: the oldest project in your personal workspace, `<username>'s Project` for a new account. `lizard up`, `lizard add`, `lizard sandbox create` and other project commands go there unless you link the folder or pass `--project`.
+| What stops | What happens |
+|---|---|
+| An app or a worker crashes | Lizard starts it again. The [crash log](/observability#crash-logs) keeps its last lines |
+| A new version does not start | An app with a port and no volume keeps its old version |
+| Nobody uses an app that may [sleep](/deploy/scaling#sleep-when-idle) | It stops using CPU and memory until the next request |
+| A sandbox reaches the end of its time | Lizard deletes it. On a paid plan, it can [pause it](/sandboxes#lifetime) instead |
+| You delete a project | It stays in the [trash](/platform/storage-and-recovery#restore-a-deleted-project) for three days |
 
-> **Tip:** Use the repo or directory name for the project, and app-style names (`api`, `worker`, `web`) for services.
+## Related
 
-## Service
-
-A **service** is a single deployable unit. Its source is one of:
-
-- **`github`**: a connected GitHub repo. Pushes to the tracked branch auto-redeploy.
-- **`upload`**: a tarball uploaded with `lizard up`.
-
-Each running service runs as its own **isolated pod** with a default-deny network policy, a generated `<name>-<suffix>.onlizard.com` domain (older services keep `<words>.<region>.onlizard.com`), and automatic TLS. This is [container as a service](https://lizard.build/blog/container-as-a-service): you supply the container and Lizard runs it. The blog explains which tasks remain yours. Inspect and manage services with:
-
-```bash
-lizard ps                       # list services with status + URL
-lizard service show             # full config as JSON
-lizard service set <svc> --set <field>=<value>
-lizard service rename <new-name> --service <svc>
-lizard service delete --service <svc>
-```
-
-To stop a service without deleting it, use [`lizard pause`](/cli/pause); to let it sleep when it gets no traffic, use [`lizard sleep`](/cli/sleep).
-
-Service configuration fields are **flat** and map 1:1 to the wire schema (e.g. `repoUrl`, `branch`, `buildCommand`, `startCommand`, `containerPort`, `rootDirectory`). There is no `build.*` / `deploy.*` nesting. See [`lizard service`](/cli/service) for the full list.
-
-### App vs. worker services
-
-By default a service is an **HTTP app** that listens on a port (default `3000`) and is served at its domain. A service that doesn't listen on a port, such as a queue consumer, reconciler, or polling loop, should run in [**worker mode**](/deploy/workers) by setting `containerPort=0`. Workers skip port injection, the reachability health check, and load-balancer registration.
-
-## Managed addons
-
-**Addons** are Managed Postgres, Managed Redis, and Managed Object Storage (S3-compatible) that you provision per project:
-
-```bash
-lizard add postgres redis s3
-```
-
-Each addon exposes a fixed set of environment variables that your services consume by **reference** (`${{<addon-name>.KEY}}`). See [Managed Addons](/addons).
-
-## Cross-resource references
-
-To read a service or addon value from another resource's environment, use:
-
-```
-${{<name>.<KEY>}}
-```
-
-References resolve at **deploy time** against the target's merged environment. They match the target's **current name**: if you rename a service or addon, update every reference that uses the old name. A reference to a missing target or key resolves to an empty string (it does **not** fail the deploy); only circular references throw.
-
-```bash
-# Wire a service to the project's Postgres
-lizard secrets set DATABASE_URL='${{postgres.DATABASE_URL}}' --service api
-```
-
-Check that the reference resolved. The build log prints a warning for every reference that resolved to an empty value, and `secrets list` shows what is stored:
-
-```bash
-lizard logs --build --service api
-lizard secrets list --service api --show
-```
-
-## Platform-injected variables
-
-Lizard sets these variables on every service; you cannot override them:
-
-| Variable | Description |
-|----------|-------------|
-| `PORT` | Port your app should listen on (omitted in worker mode) |
-| `LIZARD_SERVICE_NAME` | The service's name |
-| `LIZARD_PROJECT_ID` | The project ID |
-| `LIZARD_PUBLIC_DOMAIN` | The service's public domain (set once a domain is assigned) |
-| `LIZARD_PRIVATE_DOMAIN` | The service's private hostname, `<host>.lizard.internal`, reachable from the same project |
-
-See [Variables & Secrets](/variables) for how these interact with your own variables and the full precedence order.
+- [How builds work](/concepts/build-pipeline): from your code to a running app.
+- [Domains and networking](/networking): public addresses, ports and certificates.
+- [Limits](/platform/limits): how much can run at once.
+- [Variables](/variables): what Lizard adds to every service.

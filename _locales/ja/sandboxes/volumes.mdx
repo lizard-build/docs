@@ -1,121 +1,166 @@
 ---
-description: "名前付きボリュームを /workspace にマウントして、sandbox の実行間でファイルを保持します。容量制限、料金、TypeScript・Python・CLI の例を紹介します。"
+title: "Persistent Volumes: sandbox のファイルを残す"
+description: "名前付きボリュームを作成して Lizard の sandbox の /workspace に接続し、次の sandbox でも同じファイルを使います。サイズ、料金、拡張、上限も説明します。"
 ---
-
-<span id="persistent-volumes" />
 
 # Persistent Volumes
 
-Lizard (lizard.build) のボリュームは、sandbox の停止後もデータを保持します。**`/workspace`** にマウントされ、**同時に接続できる sandbox は1つ**です。sandbox はボリュームと同じノードで動作します。
+Persistent Volume は、sandbox がなくなっても残る名前付きのディスクです。新しい sandbox に接続すると、ファイルは `/workspace` に現れます。sandbox を削除してもボリュームは残り、次の sandbox で同じファイルを使えます。
 
-実行中の複数の sandbox で同じディスクを同時に使うには、[Shared Volumes](/sandboxes/shared-volumes) を参照してください。
+1 つのボリュームを同時に接続できる sandbox は 1 つです。1 つのディスクを実行中の複数の sandbox で使うには、[Shared Volumes](/sandboxes/shared-volumes) を参照してください。しばらく作業を止めるだけなら、[一時停止](/sandboxes/pause-snapshot-fork)すればボリュームなしでファイルが残ります。
 
-<span id="create-and-attach-by-name" />
-
-## 名前で作成して接続する
-
-名前はプロジェクト内で一意である必要があります。小文字の英字、数字、ハイフンを使い、64文字以内にします。先頭と末尾は英字または数字にしてください。
-
-名前付きボリュームを再利用するには `getOrCreate` を使います。サイズ指定は新規作成時にのみ適用され、既存のボリュームのサイズは変更しません。名前が使用済みの場合、`Volume.create` は競合エラーを返します。
+## 1. ボリュームを作成して接続する [#1-create-a-volume-and-attach-it]
 
 ```ts
-import { Sandbox, Volume } from '@lizard-build/sdk';
+import { Lizard } from '@lizard-build/sdk';
 
-await Volume.getOrCreate('proj_123', 'agent-workdir', { sizeGb: 10 });
-const sandbox = await Sandbox.create('base', {
-  projectId: 'proj_123', volumeName: 'agent-workdir',
-});
-try {
-  await sandbox.fs.write('/workspace/state.json', JSON.stringify({ step: 1 }));
-} finally {
-  await sandbox.kill();
-}
+const lizard = new Lizard({ project: 'my-project' });
+await lizard.volumes.getOrCreate('agent-workdir', { sizeGb: 10 });
 
-// A later sandbox mounts the same data by name.
-const next = await Sandbox.create('base', {
-  projectId: 'proj_123', volumeName: 'agent-workdir',
+const sandbox = await lizard.create('base', {
+  volumeName: 'agent-workdir',
 });
-try {
-  console.log(await next.fs.read('/workspace/state.json'));
-} finally {
-  await next.kill();
-}
 ```
 
 ```python
-from lizard import Sandbox, Volume
+from lizard import Lizard
 
-Volume.get_or_create("proj_123", "agent-workdir", size_gb=10)
-sandbox = Sandbox.create("base", project_id="proj_123", volume_name="agent-workdir")
-try:
-    sandbox.process.exec_("echo hello > /workspace/state.txt")
-finally:
-    sandbox.kill()
+lizard = Lizard(project="my-project")
+lizard.volumes.get_or_create("agent-workdir", size_gb=10)
+
+sandbox = lizard.create("base", volume_name="agent-workdir")
 ```
-
-<span id="size-and-price" />
-
-## 容量と料金
-
-新しいボリュームの容量は **1〜50 GB** の整数で、既定値は **5 GB** です。サーバーは `VOLUME_MAX_SIZE_GB` で上限を変更できます。ダッシュボードと CLI は `GET /api/projects/:projectId/volume-limits` から現在の制限と保存料金を取得します。
-
-課金対象は割り当てた容量全体ではなく、**使用中の容量**です。新しい上限を超える既存のボリュームは、サイズを維持したまま使えます。1 つのワークスペースのボリュームは、割り当て容量の合計で **200 GB** までです。それを超える作成やサイズ変更には、API はコード `volume_quota_exceeded` とともに `403` を返します。有料の Pro 5x、Pro 10x、Pro 25x プランでは、1 つのボリュームは最大 **1 TB**（1,000 GB）で、1 つのワークスペースのボリュームの合計の上限は 1 TB 以上です。
-
-<span id="manage-volumes" />
-
-## ボリュームを管理する
-
-```ts
-await Volume.list('proj_123');
-const volume = await Volume.get('proj_123', 'agent-workdir');
-await volume.getInfo('proj_123');
-await Volume.resize('proj_123', 'agent-workdir', 20);
-await Volume.delete('proj_123', 'agent-workdir'); // detach first
-```
-
-| TypeScript | Python | 用途 |
-|---|---|---|
-| `Volume.getOrCreate(projectId, name, options)` | `Volume.get_or_create(project_id, name, size_gb=5)` | ボリュームを再利用、または作成する |
-| `Volume.create(projectId, name, options)` | `Volume.create(project_id, name, size_gb=5)` | 作成する。同名がある場合はエラー |
-| `Volume.list(projectId)` | `Volume.list(project_id)` | プロジェクトのボリューム一覧を取得する |
-| `Volume.get(projectId, nameOrId)` | `Volume.get(project_id, name_or_id)` | ボリュームを検索する |
-| `Volume.resize(projectId, nameOrId, sizeGb)` | `Volume.resize(project_id, name_or_id, size_gb)` | サイズを変更する |
-| `Volume.delete(projectId, nameOrId)` | `Volume.remove(project_id, name_or_id)` | 切断済みのボリュームを削除する |
-
-生成された ID と `volumeId` / `volume_id` フィールドも引き続き使えます。新しいコードでは名前を使ってください。
-
-`Volume.resize` はボリュームをその場で拡張します。ボリュームを接続している sandbox は動作を続けますが、古いサイズのままです。次にボリュームを接続する sandbox には新しいサイズが見えます。ボリュームは拡張のみできます。2026 年 10 月より前に作成された一部のボリュームは、新しいサイズの 10% 以上が空いたままになる場合に限り、縮小もできます。
-
-<span id="cli" />
-
-## CLI
 
 ```bash
-lizard volume create agent-workdir --size 10 --project proj_123
-lizard volume list --project proj_123
-lizard sandbox create --volume agent-workdir --project proj_123
-lizard volume resize agent-workdir --size 20 --project proj_123
-# After stopping the sandbox:
-lizard volume rm agent-workdir --project proj_123
+lizard volume create agent-workdir --size 10 -p my-project
+lizard sandbox create -p my-project --volume agent-workdir
+SB=brave-otter-k3f9   # the ID it prints
 ```
 
-`--size` は整数の GB を受け付け、作成前にサーバーの現在の上限を確認します。`volume list` は名前を表示します。ID が必要な場合は `--json` を使ってください。
+```bash tab=rest
+curl -X POST https://lizard.build/api/projects/proj_123/volumes \
+  -H "Authorization: Bearer $LIZARD_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{"name": "agent-workdir", "sizeGb": 10, "getOrCreate": true}'
+curl -X POST https://lizard.build/api/sandboxes \
+  -H "Authorization: Bearer $LIZARD_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{"template": "base", "projectId": "proj_123",
+       "volumeName": "agent-workdir"}'
+```
 
-<span id="dashboard" />
+- **名前:** 小文字、数字、ハイフンで 64 文字までです。先頭と末尾にハイフンは使えません。同じプロジェクト内で名前は重複できません。
+- **`getOrCreate`** は、この名前のボリュームを取得し、なければ作成します。既存のボリュームのサイズは変えません。`create` は、名前が使われていると失敗します。
+- **接続は起動時だけ:** ボリュームを接続できるのは、sandbox を作成または[復元](/sandboxes/pause-snapshot-fork)するときだけです。あとからは接続できません。
+- **リージョン:** sandbox は、ボリュームと同じリージョンで動きます。
 
-## ダッシュボード
+## 2. 次の sandbox でファイルを確認する [#2-find-the-files-in-the-next-sandbox]
 
-ボリュームの作成と接続は SDK または CLI で行います。ダッシュボードのサイドバーにある **Volumes** ページには、各ボリュームの使用量、割り当て容量、状態、接続先の sandbox が表示されます。そこからファイルの参照、サイズ変更、ボリュームの削除ができます。
+ファイルを書き込み、sandbox を削除して、新しい sandbox からそのファイルを読み取ります。
 
-<span id="storage-lifecycle" />
+```ts
+await sandbox.fs.write('/workspace/state.txt', 'step 1');
+await sandbox.kill();
 
-## ストレージのライフサイクル
+const next = await lizard.create('base', { volumeName: 'agent-workdir' });
+console.log(await next.fs.read('/workspace/state.txt'));
+```
 
-- sandbox を停止するか有効期限が切れると、ボリュームを切断し、データを保持します。
-- 接続中のボリュームは、別の sandbox に接続したり削除したりできません。
-- ボリュームを削除するとデータも消えます。ボリュームはノードのローカルストレージを使うため、ノード障害後も必要なデータはエクスポートしてください。[保存と復旧](/platform/storage-and-recovery)を参照してください。
-- ボリュームがなければ `/workspace` は sandbox のディスクの一部です: 一時停止とスナップショットではファイルが残り、kill または期限切れで削除されます。
-- ボリュームが接続された sandbox は fork できません（HTTP 409）。
-- ボリュームを接続した sandbox のスナップショットには、取得時点のボリュームのファイルのコピーが含まれます。どの復元も、現在のボリュームではなくそのコピーを受け取り、別のボリュームは接続できません。スナップショットを復元できる人は誰でもそのファイルを読めます。[スナップショット](/sandboxes/quickstart#pause-and-resume)を参照してください。
+```python
+sandbox.fs.write("/workspace/state.txt", "step 1")
+sandbox.kill()
 
-sandbox のオプションは [SDK リファレンス](/sandboxes/sdk-reference)を、一時停止、スナップショット、fork については [ライフサイクル](/sandboxes#lifecycle)を参照してください。
+next_sandbox = lizard.create("base", volume_name="agent-workdir")
+print(next_sandbox.fs.read("/workspace/state.txt"))
+```
+
+```bash
+lizard sandbox exec $SB -- sh -c 'echo "step 1" > /workspace/state.txt'
+lizard sandbox rm $SB -y
+
+lizard sandbox create -p my-project --volume agent-workdir
+SB=quick-heron-x7d2   # the new ID
+lizard sandbox files cat $SB /workspace/state.txt
+```
+
+```output
+step 1
+```
+
+ボリュームに入るのは `/workspace` だけです。インストールしたパッケージなど、ほかのフォルダのファイルは sandbox と一緒に消えます。
+
+## 3. ボリュームのサイズを変更する、削除する [#3-resize-or-delete-a-volume]
+
+ボリュームは、sandbox が使っている間でも拡張できます。新しい容量が sandbox に反映されるまで少し時間がかかることがあるので、`df -h /workspace` で確認してください。一時停止中の sandbox には、再開後に反映されます。
+
+```ts
+await lizard.volumes.resize('agent-workdir', 20);
+await next.kill();
+await lizard.volumes.delete('agent-workdir');
+```
+
+```python
+lizard.volumes.resize("agent-workdir", 20)
+next_sandbox.kill()
+lizard.volumes.delete("agent-workdir")
+```
+
+```bash
+lizard volume list -p my-project
+lizard volume resize agent-workdir --size 20 -p my-project
+lizard sandbox rm "$SB" -y
+lizard volume rm agent-workdir -p my-project
+```
+
+```bash tab=rest
+curl -X PATCH \
+  https://lizard.build/api/projects/proj_123/volumes/agent-workdir \
+  -H "Authorization: Bearer $LIZARD_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{"sizeGb": 20}'
+SB=brave-otter-k3f9   # the sandbox ID
+curl -X DELETE "https://lizard.build/api/sandboxes/$SB" \
+  -H "Authorization: Bearer $LIZARD_API_KEY"
+curl -X DELETE \
+  https://lizard.build/api/projects/proj_123/volumes/agent-workdir \
+  -H "Authorization: Bearer $LIZARD_API_KEY"
+```
+
+ボリュームを削除する前に、それを使っている sandbox を削除します。一時停止中の sandbox も対象です。ボリュームは縮小できません。料金を減らすには、小さいボリュームを作成してファイルをコピーします。
+
+ダッシュボードの**ボリューム**タブには、各ボリュームのサイズと sandbox が表示され、サイズの変更と削除もできます。
+
+![ボリュームタブ。3 つのボリュームについて、使用中と割り当て済みの容量、接続先の sandbox、状態が並ぶ](/images/sandbox-volumes.webp)
+
+> ボリュームを削除すると、ファイルは完全に消え、元に戻せません。
+
+## ボリュームの料金 [#what-does-a-volume-cost]
+
+ボリュームの料金は、選んだサイズに対して 1 GB あたり月 $0.14 です。作成した日から削除するまで、使っていなくてもかかります。古いボリュームの一部は、代わりに使用中の容量で請求されます。
+
+| 上限 | Pro | Pro 5x、10x、25x |
+|---|---|---|
+| 最小サイズとデフォルトサイズ | 1 GB、5 GB | 1 GB、5 GB |
+| ボリュームの最大サイズ | 50 GB | 1,000 GB |
+| ワークスペース内の全ボリュームの合計 | 200 GB | 1,000 GB 以上 |
+
+## ボリュームはバックアップになるか [#is-a-volume-a-backup]
+
+なりません。ボリュームは 1 台のマシン上にあるため、そのマシンが故障するとファイルが失われることがあります。作り直せないものは、Git リポジトリやバケットなど別の場所にコピーしてください。[バックアップと復元](/platform/storage-and-recovery)を参照してください。
+
+## うまくいかないとき [#if-something-goes-wrong]
+
+| 表示される内容 | 対処 |
+|---|---|
+| 409 `volume_attached` | 別の sandbox がボリュームを使っている。一時停止中の場合もある。その sandbox を削除する |
+| ボリュームの作成時に 409 になる | 名前が使われている。`getOrCreate` か別の名前を使う |
+| 400 `volume_too_large` | プランの最大サイズを超えている。上の表を参照 |
+| 403 `volume_quota_exceeded` | ワークスペースが合計の上限に達している。ボリュームを削除するか、上位のプランにする |
+| 400 `volume_shrink_unsupported` | ボリュームは拡張しかできない |
+| sandbox のフォーク時に 409 になる | ボリュームを接続した sandbox はフォークできない。必要なファイルを `/workspace` から `/root` にコピーしてから、[スナップショットを作成する](/sandboxes/pause-snapshot-fork)。スナップショットにボリュームは保存されない |
+
+## 関連ページ [#related]
+
+- [Shared Volumes](/sandboxes/shared-volumes): 実行中の複数の sandbox で使う 1 つのディスク
+- [一時停止、スナップショット、フォーク](/sandboxes/pause-snapshot-fork): sandbox 自体のディスクを残す、コピーする
+- [CLI: ストレージ](/cli/storage)と [SDK リファレンス](/sandboxes/sdk-reference)

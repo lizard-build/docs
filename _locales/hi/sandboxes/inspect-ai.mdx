@@ -1,0 +1,135 @@
+---
+title: "Inspect AI सैंडबॉक्स: क्लाउड मशीनों में इवैल चलाएँ"
+description: "Inspect AI इवैल के हर सैंपल को अलग Lizard सैंडबॉक्स दें: inspect-lizard इंस्टॉल करें, sandbox में lizard लिखें, सैंपल एक साथ चलाएँ। आपकी मशीन पर Docker नहीं चाहिए।"
+---
+
+# Inspect AI
+
+`inspect-lizard`, Inspect AI में `lizard` नाम का सैंडबॉक्स प्रोवाइडर जोड़ता है। Inspect AI, UK AI Security Institute का इवैल फ़्रेमवर्क है। इवैल के हर सैंपल को `bash` और `python` जैसे टूल के लिए अपना Lizard सैंडबॉक्स मिलता है। Inspect, स्कोरर और मॉडल की कॉल आपकी मशीन पर ही रहते हैं, और वहाँ Docker की ज़रूरत नहीं है।
+
+आपको Pro या 7 दिन के ट्रायल वाला Lizard अकाउंट, एक [API की](/api-keys), Python 3.11 या नया वर्शन, और जिस मॉडल को टेस्ट करना है उसकी API की चाहिए।
+
+## 1. पैकेज इंस्टॉल करें [#1-install-the-package]
+
+```bash
+pip install inspect-lizard anthropic
+```
+
+यह `inspect-ai` का 0.3.280 या उससे नया वर्शन लेता है, लेकिन 0.4 से पहले का। इसे Lizard SDK भी 0.2 से पुराना चाहिए, इसलिए अगर आपके दूसरे कोड को SDK 1.0 चाहिए, तो अलग virtual environment इस्तेमाल करें। `anthropic` इस उदाहरण के मॉडल के लिए है।
+
+## 2. अपनी कीज़ सेट करें [#2-set-your-keys]
+
+```bash
+export LIZARD_API_KEY="liz_..."
+export LIZARD_PROJECT_ID="proj_123"
+export ANTHROPIC_API_KEY="sk-ant-..."
+```
+
+`LIZARD_PROJECT_ID` में प्रोजेक्ट की ID आती है, उसका नाम नहीं। [Lizard CLI](/install) इसे `lizard project list --json` से दिखाता है। ये कीज़ आपके प्रोसेस में रहती हैं। सैंडबॉक्स को सिर्फ़ वही मिलता है जो प्रोजेक्ट का डिफ़ॉल्ट [एनवायरनमेंट](/sandboxes/environments) उसे देता है: वेरिएबल, निर्देश और GitHub का एक्सेस।
+
+## 3. इवैल चलाएँ [#3-run-an-eval]
+
+```python filename="count_errors.py"
+from inspect_ai import Task, task
+from inspect_ai.dataset import Sample
+from inspect_ai.scorer import includes
+from inspect_ai.solver import generate, use_tools
+from inspect_ai.tool import bash
+from inspect_lizard import LizardSandboxConfig
+
+
+@task
+def count_errors():
+    return Task(
+        dataset=[
+            Sample(
+                input="How many lines of app.log contain ERROR?",
+                target="2",
+                files={"app.log": "ERROR a\nok\nERROR b\n"},
+            )
+        ],
+        solver=[use_tools(bash()), generate()],
+        scorer=includes(),
+        sandbox=("lizard", LizardSandboxConfig(lifetime_ms=600_000)),
+    )
+```
+
+इसे उस मॉडल के साथ चलाएँ जिसे आप टेस्ट करना चाहते हैं:
+
+```bash
+inspect eval count_errors.py --model anthropic/claude-sonnet-5-6
+```
+
+मॉडल शुरू होने से पहले Inspect सैंपल की `files` सैंडबॉक्स में कॉपी करता है और वहीं उसकी `setup` स्क्रिप्ट चलाता है।
+
+### अपने मौजूदा इवैल के साथ Lizard इस्तेमाल करें [#use-lizard-with-an-eval-you-have]
+
+`--sandbox lizard` जोड़ें। टास्क में जो भी सैंडबॉक्स लिखा हो, `docker` भी, यह उसकी जगह ले लेता है:
+
+```bash
+inspect eval my_eval.py --model anthropic/claude-sonnet-5-6 --sandbox lizard
+```
+
+यह उन इवैल्स के लिए काम करता है जिन्हें सिर्फ़ Python और शेल चाहिए। जिन इवैल्स की अपनी `Dockerfile` या `compose.yaml` है, उन्हें वही इमेज चाहिए, और यह पैकेज उन्हें बिल्ड नहीं करता। Docker पर बने इवैल्स के लिए [Harbor](/sandboxes/harbor) देखें।
+
+## विकल्प [#options]
+
+इन्हें `LizardSandboxConfig` में दें:
+
+| विकल्प | डिफ़ॉल्ट | क्या सेट करता है |
+|---|---|---|
+| `size` | `"small"` | `"small"`, `"medium"` या `"large"`। ट्रायल में Large नहीं है |
+| `lifetime_ms` | `1_800_000` | सैंपल का सैंडबॉक्स कितनी देर चलता है, डिफ़ॉल्ट 30 मिनट |
+| `project_id` | `LIZARD_PROJECT_ID` | आपके प्रोजेक्ट की ID |
+| `template` | `"interpreter"` | सिर्फ़ यही [टेम्प्लेट](/sandboxes/templates) चलता है: Debian, साथ में Python और डेटा लाइब्रेरी |
+
+API की सिर्फ़ `LIZARD_API_KEY` से ली जाती है।
+
+## एक साथ कितने सैंपल चलते हैं? [#parallel]
+
+दो, जब तक आप इसे `--max-sandboxes` से न बढ़ाएँ। ज़्यादा से ज़्यादा कितने चल सकते हैं, यह आपके प्लान की vCPU सीमा से तय होता है:
+
+| प्लान | Small पर | Medium पर |
+|---|---|---|
+| ट्रायल | `--max-sandboxes 2` | `--max-sandboxes 1` |
+| Pro | `--max-sandboxes 30` | `--max-sandboxes 15` |
+
+बड़े प्लान में ज़्यादा चलते हैं: [सीमाएँ](/platform/limits) देखें। Small पर 10 मिनट चलने वाले सैंपल का खर्च लगभग $0.003 है।
+
+## सैंडबॉक्स कौन डिलीट करता है? [#who-deletes-the-sandboxes]
+
+सैंपल पूरा होते ही Inspect उसका सैंडबॉक्स डिलीट कर देता है, एरर के बाद भी। जो सैंडबॉक्स `lifetime_ms` पूरा होने तक बचा रहता है, वह तब डिलीट हो जाता है। इसलिए इसे अपने सबसे धीमे सैंपल से लंबा रखें। कमांड चलाने से यह समय नहीं बढ़ता।
+
+रन के बाद अंदर देखना हो, तो `--no-sandbox-cleanup` से सैंडबॉक्स बचाए रखें और उनकी ID `lizard sandbox list --project "$LIZARD_PROJECT_ID"` से पता करें। काम पूरा होने पर हर एक को डिलीट करें:
+
+```bash
+inspect sandbox cleanup lizard brave-otter-k3f9
+```
+
+इस कमांड को ID देनी पड़ती है और यह सिर्फ़ वही सैंडबॉक्स डिलीट करती है जो इस पैकेज ने बनाए हैं।
+
+## सीमाएँ [#limits]
+
+- कमांड root के तौर पर चलती हैं। `bash(user="nobody")` उन्हें किसी दूसरे Linux यूज़र के तौर पर चलाता है। वह यूज़र सैंडबॉक्स में मौजूद होना चाहिए।
+- Inspect कमांड के stdout और stderr, हर एक का आखिरी 10 MiB रखता है, और 100 MiB तक की फ़ाइलें पढ़ता है।
+- जो कमांड अपने टाइमआउट तक पहुँच जाती है, वह रोक दी जाती है और दोबारा नहीं चलाई जाती।
+- हर सैंपल `/tmp` के अंदर अपने अलग खाली फ़ोल्डर में शुरू होता है। `files` के रिलेटिव पाथ वहीं पहुँचते हैं।
+- कमांड इंटरनेट तक पहुँच सकती हैं। पैकेज में इसे बंद करने का विकल्प नहीं है।
+
+## अगर कुछ गड़बड़ हो [#if-something-goes-wrong]
+
+| क्या दिखता है | क्या करें |
+|---|---|
+| `Set LIZARD_PROJECT_ID or config.project_id.` | इस वेरिएबल में प्रोजेक्ट की ID डालें |
+| `NotFoundError: Project … not found.` | `LIZARD_PROJECT_ID` में ID होनी चाहिए, नाम नहीं |
+| `Docker and Compose files are unsupported` | टास्क में `Dockerfile` या compose फ़ाइल लिखी है। `LizardSandboxConfig` दें, या Docker इस्तेमाल करें |
+| `Unknown sandbox user: …` | सैंपल के `setup` में यूज़र बनाएँ, या `user` न दें |
+| `LimitExceededError` या `The trial runs … vCPU` | आपके प्लान में एक और की जगह नहीं है, या आपने थोड़े समय में बहुत सारे शुरू कर दिए। `--max-sandboxes` घटाएँ, बचाकर रखे सैंडबॉक्स डिलीट करें, या इंतज़ार करें |
+| `NotFoundError`, जिसमें लिखा है कि सैंडबॉक्स नहीं मिला | सैंपल ने `lifetime_ms` से ज़्यादा समय लिया। इसे बढ़ाएँ |
+
+## ये भी देखें [#related]
+
+- [Harbor इवैल्स](/sandboxes/harbor): Terminal-Bench और दूसरे इवैल्स जिन्हें Docker चाहिए
+- [एक साथ कई एजेंट](/sandboxes/guides/parallel-agents): अपने कोड से कई सैंडबॉक्स चलाएँ
+- [inspect-lizard का सोर्स](https://github.com/lizard-build/integrations/tree/main/packages/inspect-lizard) GitHub पर
+- [PyPI पर inspect-lizard](https://pypi.org/project/inspect-lizard/)

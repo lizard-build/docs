@@ -1,732 +1,632 @@
 ---
-title: "Справочник REST API для Sandbox"
-description: "Все HTTP-эндпоинты Lizard Sandboxes: создание, список, пауза, возобновление, fork, команды, файлы, порты, снимки, тома, общие тома, расписания, промпты агентам, окружения и прокси, с примерами curl."
+title: "REST API для sandbox: все endpoint с примерами curl"
+description: "Все HTTP endpoint для Lizard Sandboxes: поля, значения по умолчанию, коды ошибок и примеры curl. Создание, команды, файлы, порты, снимки, тома и агенты."
 ---
 
-<span id="sandbox-rest-api-reference" />
+# Запросы Sandboxes
 
-# Справочник REST API для Sandbox
+Создавайте sandbox и управляйте ими по HTTP. Нужны API-ключ и проект. Страница [Ключи и ошибки](/rest-api) описывает заголовок, формат ошибок и коды, общие для всех endpoint.
 
-На этой странице перечислены HTTP-эндпоинты, которые Lizard SDK и CLI вызывают для Sandboxes. Используйте их напрямую через `curl`, `fetch` или любой HTTP-клиент.
+В примерах используются эти две переменные:
 
-- **Базовый URL:** `https://lizard.build`
-- **Аутентификация:** передавайте API-ключ в заголовке `X-API-Key`. Создайте его в Settings → API keys или командой `lizard keys create`; см. [API-ключи](/rest-api). `Authorization: Bearer <key>` тоже принимается, и это единственная форма, которую читает WebSocket терминала.
-- **Тела запросов:** JSON с `Content-Type: application/json`. На эндпоинте создания `null` и отсутствующее поле означают одно и то же.
-- **Ошибки:** JSON-объект с `error` (сообщение) и часто с `code` (стабильная строка для ветвления). Ошибка валидации — это `400` с `error: "Invalid request"` и `details` (список проблем).
-- **Регионы:** sandbox работает в одном регионе (`us-east-1`, `eu-west-lim-a`). Любой запрос можно отправлять на `lizard.build`; платформа перенаправит его в регион sandbox.
-
-Во всех примерах предполагается:
-
-```sh
+```bash
 export LIZARD_API_KEY="liz_..."
+SB=brave-otter-k3f9   # a sandbox ID
 ```
 
-## Sandboxes
+| Группа | Endpoint |
+|---|---|
+| [Sandboxes](#sandboxes) | Создание, список, просмотр, удаление, пауза, возобновление, срок жизни, форк, лимиты |
+| [Команды](#commands) | Запуск, поток, процессы, терминал |
+| [Файлы](#files) | Запись, чтение, список, перемещение, удаление |
+| [Порты](#ports) и [рабочий стол](#desktop) | URL предпросмотра, экран |
+| [Снимки](#snapshots) | Сохранение файлов и запуск из них |
+| [Persistent Volumes](#persistent-volumes) и [Shared Volumes](#shared-volumes) | Диски, которые остаются после удаления sandbox |
+| [Расписания](#schedules) | Команды и промпты по времени |
+| [Агенты](#agents) | Промпты агенту для кода |
+| [Окружения](#environments) и [прокси](#proxy) | Переменные, инструкции, исходящий трафик |
+| [Браузеры](/browsers#rest-api) | Chrome в облаке, на отдельной странице |
 
-<span id="create-a-sandbox" />
+## Sandboxes [#sandboxes]
 
-### Создание sandbox
+### Создайте sandbox [#create-a-sandbox]
 
-`POST /api/sandboxes`
+```http
+POST /api/sandboxes
+```
 
-Запускает новый sandbox из шаблона или из одного из ваших снимков и отвечает, когда он заработал.
+Ответ приходит, когда sandbox уже работает. Все поля необязательны.
 
-| Имя | Тип | Обязательно | Значение |
+| Поле | Тип | По умолчанию | Что делает |
 |---|---|---|---|
-| `projectId` | string | да | Проект, которому принадлежит sandbox и на который он оплачивается. Без него ответ — `400` `PROJECT_REQUIRED`; с `snapshotId` по умолчанию берётся проект снимка. |
-| `template` | string | нет | Имя шаблона, например `base`, `claude`, `codex`, `interpreter`, `desktop`. По умолчанию `base`. См. [Список шаблонов](#list-templates). |
-| `size` | string | нет | `nano`, `mini`, `small`, `medium`, `large` или `big`. По умолчанию `medium`. См. таблицу размеров ниже. |
-| `snapshotId` | string | нет | Запустить из снимка (`snap-` и 24 шестнадцатеричных символа) вместо шаблона. |
-| `timeoutMs` | integer | нет | Срок жизни в миллисекундах. `0` (по умолчанию) означает отсутствие срока. |
-| `onTimeout` | string | нет | Что происходит в конце срока жизни: `delete` (по умолчанию) или `pause` (файлы сохраняются, оплата вычислений останавливается). |
-| `idleTimeoutMs` | integer | нет | Ставить sandbox на паузу (только файлы), когда он простоял столько времени: от `60000` (1 минута) до `604800000` (7 дней). `0` или отсутствие: никогда. |
-| `region` | string | нет | Регион для запуска. Не указывайте его с томом или снимком: sandbox запустится в их регионе. |
-| `volumeId` | string | нет | Подключить [постоянный том](#persistent-volumes) по ID, монтируется в `/workspace`. |
-| `volumeName` | string | нет | Подключить постоянный том по имени (в пределах `projectId`). |
-| `envs` | object | нет | Переменные окружения для всех процессов, `{"NAME": "value"}`. До 256; имена соответствуют `^[A-Za-z_][A-Za-z0-9_]*$`, значения до 32 768 символов. |
-| `metadata` | object | нет | Ваши строковые метки, до 64 ключей. Возвращаются при получении и в списке. |
-| `internetAccess` | boolean | нет | `false`: без интернета на всё время жизни sandbox (включая возобновления и fork) и без публичных портов. По умолчанию `true`. |
-| `allowedHosts` | string[] | нет | Что остаётся доступным без интернета: имена хостов (`pypi.org`, `*.pythonhosted.org`) на портах 80 и 443 или IPv4-адреса и диапазоны на всех портах. Подразумевает `internetAccess: false`. До 50. Если в списке есть хотя бы одно имя хоста, sandbox также может обращаться к публичному DNS-резолверу, который отвечает на любое имя, поэтому данные всё равно могут уйти наружу через DNS-запросы. Закрытым DNS остаётся только при списке из одних IP-адресов. |
-| `proxy` | string | нет | Пропускать каждое исходящее TCP-соединение через этот прокси: `http://user:pass@host:port`, `https://...` или `socks5://...`. См. [Прокси](#proxy). |
-| `environment` | string | нет | [Окружение](#sandbox-environments) проекта по имени или ID: sandbox запускается с его переменными, файлами инструкций и доступом к GitHub. `none`: без всего этого. Отсутствие или `default`: окружение по умолчанию. |
-| `agents` | string[] | нет | Агенты, которые получат вход в свои аккаунты: `codex`, `claude`, `pi`, `opencode`, `prime`, `gemini` или `grok`. `[]`: ни один. Отсутствие: все подключённые агенты. |
-| `repo` | string | нет | Репозиторий GitHub (`owner/name`), к которому есть доступ у вашего собственного входа через GitHub через Lizard GitHub App. Он клонируется в `/workspace/<name>`, и sandbox получает токен для push в него. Не с ключом с ограниченной областью. |
-| `repoWorkflows` | boolean | нет | С `repo`: токен также может менять `.github/workflows`. |
-| `withSessionKey` | boolean | нет | Записать собственный новый API-ключ sandbox в `~/.lizard/config.json` внутри него, чтобы там работал CLI `lizard`. Ключу доступны этот sandbox, запущенные с этим ключом sandbox и остальная часть проекта sandbox (или его workspace при `sessionKeyScope`, чего ключ с ограниченной областью запросить не может); запрос, в котором указан любой другой sandbox, получает `404`. Ключ удаляется вместе с sandbox. См. [что доступно ключу](/cli/keys#sign-in-lizard-inside-a-sandbox). |
-| `sessionKeyScope` | string | нет | С `withSessionKey`: `project` (по умолчанию) или `workspace`. |
+| `projectId` | string | Проект ключа или ваш самый старый проект | Проект, которому принадлежит sandbox и который за него платит. Всегда передавайте это поле. `projectDefaulted: true` в ответе означает, что Lizard взял ваш самый старый проект |
+| `template` | string | `base` | Что установлено. См. [Шаблоны](/sandboxes/templates#templates) |
+| `size` | string | `medium`, в пробном периоде `small`. Со снимком — размер снимка | `nano`, `mini`, `small`, `medium`, `large` или `big`. См. [Размеры](/sandboxes/templates#sizes) |
+| `timeoutMs` | integer | `0` | Срок жизни в миллисекундах, до `2147483647`. `0` — без ограничения. В пробном периоде `0` даёт максимум, один час |
+| `onTimeout` | string | `delete` | Что происходит в конце срока жизни: `delete` или `pause` |
+| `idleTimeoutMs` | integer | выключено | Пауза, если столько времени нет активности: от `60000` до `604800000` |
+| `region` | string | Первый открытый [регион](#list-sandbox-regions) | Где работает sandbox. Не передавайте вместе с томом или снимком: sandbox запустится в их регионе |
+| `snapshotId` | string | нет | Запустить из [снимка](#start-from-a-snapshot), а не из шаблона |
+| `volumeId` | string | нет | Примонтировать этот [Persistent Volume](#persistent-volumes) в `/workspace` |
+| `volumeName` | string | нет | То же по имени. Нужен `projectId` |
+| `envs` | object | нет | Переменные окружения для всех процессов. До 256, значения до 32 768 символов |
+| `environment` | string | `default` | Имя или ID [окружения](#environments) проекта, с которым запустить sandbox. `none` запускает без окружения. При совпадении действует значение из `envs` |
+| `agents` | string[] | все подключённые | Какие [агенты](#agents) получат свои учётные данные: `codex`, `claude`, `pi`, `opencode`, `prime`, `gemini` или `grok`. С пустым списком не получит ни один |
+| `metadata` | object | нет | Ваши собственные метки: до 64 ключей, значения до 1 024 символов. Их возвращает [запрос данных sandbox](#get-a-sandbox) |
+| `internetAccess` | boolean | `true` | `false`: без интернета и публичных портов, изменить потом нельзя. См. [Доступ к сети](/sandboxes/network) |
+| `allowedHosts` | string[] | нет | Что остаётся доступным без интернета: до 50 имён (`pypi.org`, `*.pythonhosted.org`; порты 80 и 443), адресов или диапазонов IPv4 (все порты). Выключает `internetAccess`, если список не пустой |
+| `proxy` | string | нет | Отправлять исходящий TCP через этот [прокси](#proxy) |
+| `repo` | string | нет | `owner/name` репозитория GitHub, который нужно клонировать в `/workspace/<name>`. У вашего аккаунта GitHub должен быть доступ к нему через Lizard GitHub App. С `environment: "none"` репозиторий не клонируется |
+| `repoWorkflows` | boolean | `false` | Вместе с `repo`: sandbox может отправлять и изменения в `.github/workflows` |
+| `withSessionKey` | boolean | `false` | Добавить в sandbox отдельный API-ключ, чтобы там работал Lizard CLI. Ключ удаляется вместе с sandbox |
+| `sessionKeyScope` | string | `project` | К чему у этого ключа есть доступ: `project` или `workspace`. Из sandbox ему доступны только этот и те, которые запущены из него |
 
-Размеры (CPU и RAM входят в фиксированную почасовую цену, оплата посекундная, пока sandbox работает):
-
-| `size` | vCPU | RAM | Диск |
-|---|---|---|---|
-| `nano` | 1 (ограничен половиной ядра) | 1 GB | 5 GB |
-| `mini` | 1 | 2 GB | 10 GB |
-| `small` | 2 | 4 GB | 20 GB |
-| `medium` | 4 | 8 GB | 40 GB |
-| `large` | 8 | 16 GB | 80 GB |
-| `big` | 16 | 32 GB | 120 GB |
-
-`nano`, `mini` и `big` работают только с некоторыми шаблонами; иначе ответ — `400` `SANDBOX_SIZE_NOT_ALLOWED`.
-
-```sh
+```bash
 curl -X POST https://lizard.build/api/sandboxes \
-  -H "X-API-Key: $LIZARD_API_KEY" \
+  -H "Authorization: Bearer $LIZARD_API_KEY" \
   -H "Content-Type: application/json" \
   -d '{
     "projectId": "proj_123",
     "template": "base",
     "size": "small",
     "timeoutMs": 3600000,
-    "envs": { "NODE_ENV": "test" },
-    "metadata": { "task": "build-42" }
+    "envs": {"NODE_ENV": "test"},
+    "metadata": {"task": "build-42"}
   }'
 ```
+
+В ответ придёт 201 с данными sandbox. Самые нужные поля:
 
 ```json
 {
   "sandboxId": "brave-otter-k3f9",
-  "id": "brave-otter-k3f9",
   "projectId": "proj_123",
   "status": "running",
-  "runtime": "firecracker",
   "template": "base",
   "region": "us-east-1",
   "size": "small",
   "cpus": 2,
   "memoryMb": 4096,
-  "onTimeout": "delete",
-  "idleTimeoutMs": null,
-  "internetAccess": true,
-  "allowedHosts": [],
-  "proxy": null,
-  "pricePerHour": 0.0162,
   "startedAt": "2026-12-25T10:00:00.000Z",
-  "endAt": "2026-12-25T11:00:00.000Z",
   "expiresAt": "2026-12-25T11:00:00.000Z"
 }
 ```
 
-Ответ — `201`. В нём также есть `environment` (`{"id", "name"}`), если использовалось именованное окружение, `repo` (`{"fullName", "path", "status"}`, статус `cloned`, `cloning` или `failed`) с `repo`, `repos` (репозитории проекта, клонированные при создании) и `sessionKey` с `withSessionKey`.
+Если вы передали `agents`, они тоже будут в ответе. С `repo` в ответе есть и `repo`: `{"fullName", "path", "status"}`. Статус — `cloned`, `cloning` или `failed`.
 
-Основные ошибки:
-
-| Статус | `code` | Когда |
+| Статус | Код | Причина |
 |---|---|---|
-| 400 | `PROJECT_REQUIRED` | Нет `projectId`. |
-| 400 | `SANDBOX_SIZE_NOT_ALLOWED` | Размер не подходит к шаблону, тому или тарифу. |
-| 400 | `INVALID_ALLOWED_HOSTS` | `allowedHosts` не удаётся разобрать, или он передан вместе с `internetAccess: true`. |
-| 400 | `INVALID_PROXY` | URL прокси нельзя использовать. |
-| 400 | `ON_TIMEOUT_PAUSE_UNSUPPORTED`, `IDLE_PAUSE_UNSUPPORTED`, `INTERNET_ACCESS_UNSUPPORTED`, `PROXY_UNSUPPORTED` | Опция недоступна для этого sandbox (например, с томом контейнера). |
-| 400 | `SANDBOX_ENVIRONMENT_NOT_FOUND` | Окружения с таким именем нет; в ответе перечислены имена. |
-| 400 | `UNKNOWN_AGENT` | Неизвестное имя в `agents`; в ответе перечислены агенты. |
-| 403 | `SNAPSHOT_SCOPE` | `snapshotId` используется вне проекта снимка (или, для снимка на уровне аккаунта, вне рабочих пространств владельца). |
-| 403 | `TRIAL_SANDBOX_SIZE`, `TRIAL_SIZE_RUNNING`, `TRIAL_SANDBOX_REGION`, `TRIAL_SANDBOX_LIFETIME`, `TRIAL_ON_TIMEOUT_PAUSE`, `TRIAL_STARTS_USED` | Лимиты пробного периода Pro. |
-| 403 | `GITHUB_REPO_SCOPED_KEY` | `repo` с API-ключом с ограниченной областью. |
-| 409 | `SNAPSHOT_RESUMING` | Снимок снова включается после приостановки из-за оплаты; повторите через минуту. |
-| 409 | `volume_attached` | Том подключён к другому sandbox. |
-| 429 | `SANDBOX_LIMIT_REACHED` | У аккаунта или рабочего пространства уже запущено максимальное число sandbox. |
-| 429 | `SANDBOX_RATE_LIMITED` | Слишком много созданий за последнюю минуту. |
-| 429 | `WORKSPACE_USAGE_LIMIT` | Достигнут лимит рабочего пространства, заданный его владельцем. |
-| 503 | `region_unavailable` | Регион сейчас не принимает новые sandbox; в ответе перечислены `availableRegions`. |
+| 400 | `PROJECT_REQUIRED` | Нет `projectId`, а в рабочем пространстве нет проектов |
+| 404 | `PROJECT_NOT_FOUND` | Такого проекта нет |
+| 403 | `PROJECT_FORBIDDEN`, `PROJECT_OUT_OF_SCOPE`, `PROJECT_SCOPE_MISMATCH` | Вы не участник проекта или ключ его не охватывает |
+| 400 | нет | Неизвестный шаблон: доступные вам перечислены в `availableTemplates` |
+| 400, 403 | `SANDBOX_SIZE_NOT_ALLOWED` | Размер недоступен для этого шаблона, региона или аккаунта |
+| 400 | `INVALID_ALLOWED_HOSTS` | Один из хостов в списке использовать нельзя, или `internetAccess` равен `true` |
+| 400 | `INVALID_PROXY`, `PROXY_UNSUPPORTED` | URL прокси неверный, или у этого sandbox не может быть прокси |
+| 400 | `SANDBOX_ENVIRONMENT_NOT_FOUND` | Окружения с таким именем нет. В сообщении перечислены окружения проекта |
+| 400 | `UNKNOWN_AGENT` | Неверное имя в `agents`. В сообщении перечислены агенты |
+| 403 | `GITHUB_REPO_SCOPED_KEY`, `GITHUB_REPO_OAUTH_TOKEN` | Для `repo` нужен ключ без ограничения области доступа |
+| 404 | `GITHUB_REPO_NOT_REACHABLE` | Lizard GitHub App не установлен в репозитории, или у вас нет к нему доступа |
+| 409 | `GITHUB_NOT_CONNECTED` | К вашему аккаунту Lizard не подключён вход через GitHub |
+| 502 | `GITHUB_UNAVAILABLE` | GitHub не ответил. Попробуйте снова |
+| 403 | `SESSION_KEY_SCOPE` | Ограниченный ключ запросил ключ сессии для всего рабочего пространства |
+| 409 | `volume_attached` | Том занят другим sandbox |
+| 429 | `SANDBOX_LIMIT_REACHED` | Этот запуск превысил бы ваш лимит vCPU или sandbox. Числа есть в `limit` и `needed` |
+| 429 | `SANDBOX_RATE_LIMITED` | Слишком много запусков. Подождите `retryAfterS` секунд, если это поле есть |
+| 503 | `region_unavailable` | Регион сейчас не может принять этот sandbox. Открытые регионы перечислены в ответе |
 
-<span id="list-sandboxes" />
+В 7-дневном пробном периоде может прийти и 403 с одним из этих кодов:
 
-### Список sandbox
+| Код | Причина |
+|---|---|
+| `TRIAL_SIZE_RUNNING` | Одновременно работало бы больше 4 vCPU |
+| `TRIAL_STARTS_USED` | Запуски этого размера, доступные в пробном периоде, израсходованы |
+| `TRIAL_SANDBOX_SIZE` | Этот размер не входит в пробный период |
+| `TRIAL_SANDBOX_REGION` | Пробный период работает только в регионах США |
+| `TRIAL_SANDBOX_LIFETIME` | `timeoutMs` больше одного часа |
+| `TRIAL_ON_TIMEOUT_PAUSE` | В пробном периоде нет `onTimeout: "pause"` |
 
-`GET /api/sandboxes`
+### Получите список sandbox [#list-sandboxes]
 
-Возвращает sandbox всех рабочих пространств, участником которых вы являетесь (или, с ключом с ограниченной областью, из его области), сначала самые новые.
-
-```sh
-curl https://lizard.build/api/sandboxes -H "X-API-Key: $LIZARD_API_KEY"
+```http
+GET /api/sandboxes
 ```
 
-```json
-[
-  {
-    "sandboxId": "brave-otter-k3f9",
-    "id": "brave-otter-k3f9",
-    "template": "base",
-    "status": "running",
-    "region": "us-east-1",
-    "cpus": 2,
-    "memoryMb": 4096,
-    "size": "small",
-    "startedAt": "2026-12-25T10:00:00.000Z",
-    "endAt": "2026-12-25T11:00:00.000Z",
-    "expiresAt": "2026-12-25T11:00:00.000Z",
-    "onTimeout": "delete",
-    "idleTimeoutMs": null
-  }
-]
+Возвращает sandbox из всех рабочих пространств, к которым у ключа есть доступ, сначала новые. У каждого есть `sandboxId`, `template`, `status`, `region`, `size`, `cpus`, `memoryMb`, `startedAt`, `expiresAt`, `onTimeout` и `idleTimeoutMs`. `metadata` в списках нет.
+
+```bash
+curl https://lizard.build/api/sandboxes \
+  -H "Authorization: Bearer $LIZARD_API_KEY"
 ```
 
-<span id="list-a-projects-sandboxes" />
+### Получите список sandbox проекта [#list-a-projects-sandboxes]
 
-### Список sandbox проекта
-
-`GET /api/projects/:projectId/sandboxes`
-
-Возвращает sandbox проекта в статусах `running`, `pausing`, `paused`, `resuming` или `crashed`, с большим числом полей, чем список по всему аккаунту.
-
-| Имя | Тип | Обязательно | Значение |
-|---|---|---|---|
-| `projectId` | path | да | ID проекта. |
-
-```sh
-curl https://lizard.build/api/projects/proj_123/sandboxes -H "X-API-Key: $LIZARD_API_KEY"
+```http
+GET /api/projects/:projectId/sandboxes
 ```
 
-```json
-[
-  {
-    "sandboxId": "brave-otter-k3f9",
-    "id": "brave-otter-k3f9",
-    "template": "base",
-    "status": "paused",
-    "region": "us-east-1",
-    "size": "small",
-    "timeoutMs": 0,
-    "onTimeout": "delete",
-    "idleTimeoutMs": 900000,
-    "projectId": "proj_123",
-    "workspaceId": "ws_123",
-    "pauseError": null,
-    "exposedPorts": [3000],
-    "pausedWithMemory": false,
-    "internetAccess": true,
-    "allowedHosts": [],
-    "crashReason": null,
-    "createdAt": "2026-12-25T10:00:00.000Z"
-  }
-]
+Возвращает sandbox одного проекта в состоянии `running`, `pausing`, `paused`, `resuming` или `crashed`. У них есть и `timeoutMs`, `createdAt`, `exposedPorts`, `internetAccess`, `allowedHosts`, `pauseError` и `crashReason`.
+
+```bash
+curl https://lizard.build/api/projects/proj_123/sandboxes \
+  -H "Authorization: Bearer $LIZARD_API_KEY"
 ```
 
-Для проекта, к которому у вас нет доступа, ответ — `403`.
+### Получите sandbox [#get-a-sandbox]
 
-<span id="get-a-sandbox" />
+```http
+GET /api/sandboxes/:id
+```
 
-### Получение sandbox
+Возвращает всё об одном sandbox. Чтобы следить за паузой или возобновлением, повторяйте запрос.
 
-`GET /api/sandboxes/:id`
-
-Возвращает один sandbox, включая его статус, размер, цену и `accessToken`, который открывает его публичные порты. Опрашивайте этот эндпоинт, чтобы следить за паузой или возобновлением.
-
-| Имя | Тип | Обязательно | Значение |
-|---|---|---|---|
-| `id` | path | да | ID sandbox. |
-
-```sh
-curl https://lizard.build/api/sandboxes/brave-otter-k3f9 -H "X-API-Key: $LIZARD_API_KEY"
+```bash
+curl https://lizard.build/api/sandboxes/$SB \
+  -H "Authorization: Bearer $LIZARD_API_KEY"
 ```
 
 ```json
 {
   "sandboxId": "brave-otter-k3f9",
-  "id": "brave-otter-k3f9",
-  "template": "base",
   "status": "running",
-  "pauseError": null,
-  "pausedWithMemory": null,
-  "crashReason": null,
-  "crashedAt": null,
+  "template": "base",
   "region": "us-east-1",
+  "size": "small",
   "cpus": 2,
   "memoryMb": 4096,
-  "size": "small",
-  "internetAccess": true,
-  "allowedHosts": [],
-  "proxy": null,
-  "runtime": "firecracker",
   "pricePerHour": 0.0162,
   "metadata": { "task": "build-42" },
   "timeoutMs": 3600000,
   "onTimeout": "delete",
   "idleTimeoutMs": null,
   "startedAt": "2026-12-25T10:00:00.000Z",
-  "endAt": "2026-12-25T11:00:00.000Z",
   "expiresAt": "2026-12-25T11:00:00.000Z",
-  "exposedPorts": [],
-  "accessToken": "…"
+  "internetAccess": true,
+  "allowedHosts": [],
+  "proxy": null,
+  "exposedPorts": [3000],
+  "accessToken": "...",
+  "pauseError": null,
+  "crashReason": null,
+  "crashedAt": null
 }
 ```
 
-`status` — один из `running`, `pausing`, `paused`, `resuming`, `crashed`, `stopped`. `404`, если sandbox не существует, `403`, если он не ваш.
+`status` — это `running`, `pausing`, `paused`, `resuming`, `crashed` или `stopped`. `accessToken` открывает [порты](#ports) sandbox, поэтому обращайтесь с ним как с паролем.
 
-<span id="delete-a-sandbox" />
+### Удалите sandbox [#delete-a-sandbox]
 
-### Удаление sandbox
-
-`DELETE /api/sandboxes/:id`
-
-Удаляет sandbox и его файлы. Подключённый постоянный том сохраняется.
-
-```sh
-curl -X DELETE https://lizard.build/api/sandboxes/brave-otter-k3f9 -H "X-API-Key: $LIZARD_API_KEY"
+```http
+DELETE /api/sandboxes/:id
 ```
 
-```json
-{ "status": "deleted" }
+Удаляет sandbox и его файлы. Том остаётся.
+
+```bash
+curl -X DELETE https://lizard.build/api/sandboxes/$SB \
+  -H "Authorization: Bearer $LIZARD_API_KEY"
 ```
 
-Повторное удаление — `404` с `code` `ALREADY_DELETED`.
+Придёт `{"status": "deleted"}`. На повторное удаление придёт 404 с `ALREADY_DELETED`. После 502 Lizard продолжает попытки остановить sandbox.
 
-<span id="pause-a-sandbox" />
+### Поставьте sandbox на паузу [#pause-a-sandbox]
 
-### Пауза sandbox
-
-`POST /api/sandboxes/:id/pause`
-
-Сохраняет файлы sandbox и останавливает его: оплата вычислений останавливается, запущенные процессы завершаются, ID сохраняется. Возобновление загружает его заново с его файлами. Тело не нужно.
-
-```sh
-curl -X POST https://lizard.build/api/sandboxes/brave-otter-k3f9/pause -H "X-API-Key: $LIZARD_API_KEY"
+```http
+POST /api/sandboxes/:id/pause
 ```
 
-```json
-{ "id": "brave-otter-k3f9", "status": "pausing", "snapshotId": null, "pausedWithMemory": false }
+Сохраняет файлы, завершает все процессы и прекращает плату за вычислительные ресурсы. См. [Пауза, снимок, форк](/sandboxes/pause-snapshot-fork).
+
+```bash
+curl -X POST https://lizard.build/api/sandboxes/$SB/pause \
+  -H "Authorization: Bearer $LIZARD_API_KEY"
 ```
 
-`202`, пока пауза выполняется (`status: "pausing"`); опрашивайте [Получение sandbox](#get-a-sandbox), пока `status` не станет `paused`. `200`, если sandbox уже был на паузе. `409`, если sandbox не работает; `409` `PAUSE_FILES_ONLY_UNAVAILABLE` для sandbox, который нельзя поставить на паузу таким способом. Поля тела `fast`, `full` и `memory` принимаются от старых клиентов и игнорируются.
+Придёт 202 с `"status": "pausing"`. Запрашивайте [данные sandbox](#get-a-sandbox), пока там не появится `paused`. Если там снова `running`, пауза не удалась, а причина указана в `pauseError`. 200 означает, что sandbox уже был на паузе. 409 означает, что он не работает или его нельзя поставить на паузу (`PAUSE_FILES_ONLY_UNAVAILABLE`).
 
-<span id="resume-a-sandbox" />
+### Возобновите sandbox [#resume-a-sandbox]
 
-### Возобновление sandbox
-
-`POST /api/sandboxes/:id/resume`
-
-Снова запускает sandbox на паузе с его сохранёнными файлами. Как и создание, он учитывается в лимите запущенных sandbox.
-
-```sh
-curl -X POST https://lizard.build/api/sandboxes/brave-otter-k3f9/resume -H "X-API-Key: $LIZARD_API_KEY"
+```http
+POST /api/sandboxes/:id/resume
 ```
 
-```json
-{ "id": "brave-otter-k3f9", "status": "running", "memoryRestored": false }
+Запускает sandbox после паузы, с его файлами. Процессы не восстанавливаются: запустите их заново.
+
+```bash
+curl -X POST https://lizard.build/api/sandboxes/$SB/resume \
+  -H "Authorization: Bearer $LIZARD_API_KEY"
 ```
 
-`200`, когда он заработал; `202` со `status: "resuming"`, если он ещё запускается. `memoryRestored: false` означает, что он загрузился заново: запустите свои процессы снова. Возобновление, которое застало ещё не завершённую паузу, ждёт её (до 30 секунд). Ошибки: `403` для замороженного рабочего пространства, `429` `SANDBOX_LIMIT_REACHED`, коды пробного периода из [Создания sandbox](#create-a-sandbox) и `400` `volume_attach_at_create`, если в теле указан том (том можно подключить только при создании).
+В ответе 200 есть `"status": "running"`. В ответе 202 есть `"status": "resuming"`: sandbox ещё запускается. Если sandbox как раз встаёт на паузу, запрос ждёт её окончания до 30 секунд.
 
-<span id="set-the-lifetime" />
+| Статус | Код | Причина |
+|---|---|---|
+| 400 | `volume_attach_at_create` | В теле запроса указан том. Persistent Volume можно подключить только при создании sandbox |
+| 403 | нет | Рабочее пространство на паузе из-за оплаты |
+| 403 | `TRIAL_SIZE_RUNNING` | Одновременно работало бы больше 4 vCPU пробного периода |
+| 429 | `SANDBOX_LIMIT_REACHED` | Этот sandbox превысил бы ваш лимит vCPU или sandbox |
 
-### Задание срока жизни
+### Задайте срок жизни [#set-the-lifetime]
 
-`POST /api/sandboxes/:id/timeout`
+```http
+POST /api/sandboxes/:id/timeout
+```
 
-Задаёт новый срок, отсчитываемый от текущего момента.
-
-| Имя | Тип | Обязательно | Значение |
+| Поле | Тип | По умолчанию | Что делает |
 |---|---|---|---|
-| `timeoutMs` | integer | да | Миллисекунды от текущего момента, не меньше `1000`. |
-| `onTimeout` | string | нет | `delete` или `pause`. Если не указано — без изменений. |
+| `timeoutMs` | integer | обязательно | Новый срок жизни, считая от текущего момента: от `1000` до `2147483647` |
+| `onTimeout` | string | без изменений | `delete` или `pause` |
 
-```sh
-curl -X POST https://lizard.build/api/sandboxes/brave-otter-k3f9/timeout \
-  -H "X-API-Key: $LIZARD_API_KEY" -H "Content-Type: application/json" \
+```bash
+curl -X POST https://lizard.build/api/sandboxes/$SB/timeout \
+  -H "Authorization: Bearer $LIZARD_API_KEY" \
+  -H "Content-Type: application/json" \
   -d '{"timeoutMs": 7200000, "onTimeout": "pause"}'
 ```
 
-```json
-{
-  "id": "brave-otter-k3f9",
-  "status": "running",
-  "timeoutMs": 7200000,
-  "expiresAt": "2026-12-25T12:00:00.000Z",
-  "onTimeout": "pause",
-  "proxy": null
-}
+В ответе есть новый `expiresAt`. В пробном периоде может прийти 403 с `TRIAL_SANDBOX_LIFETIME` и `latestExpiresAt` или с `TRIAL_ON_TIMEOUT_PAUSE`.
+
+### Задайте таймаут простоя [#set-the-idle-timeout]
+
+```http
+POST /api/sandboxes/:id/idle-timeout
 ```
 
-Ответ — сохранённая запись sandbox (здесь сокращена). Ошибки: `400` `ON_TIMEOUT_PAUSE_UNSUPPORTED`; в пробном периоде `403` `TRIAL_SANDBOX_LIFETIME` (с `latestExpiresAt`) и `403` `TRIAL_ON_TIMEOUT_PAUSE`.
+Ставит sandbox на паузу, если в нём столько времени ничего не происходит. Что считается активностью, описано в разделе [Пауза при простое](/sandboxes#pause-when-idle).
 
-<span id="set-the-idle-timeout" />
-
-### Задание тайм-аута простоя
-
-`POST /api/sandboxes/:id/idle-timeout`
-
-Ставит sandbox на паузу (только файлы), когда он простоял столько времени. Простой означает, что всё это время: CPU меньше 0.1 vCPU, отправка и получение меньше 2 KB/s и нет вызовов API к sandbox (команды, файлы, ввод в терминале, запросы к его публичным портам; чтение информации о нём не считается). Отсчёт простоя начинается заново с текущего момента.
-
-| Имя | Тип | Обязательно | Значение |
+| Поле | Тип | По умолчанию | Что делает |
 |---|---|---|---|
-| `idleTimeoutMs` | integer or null | да | От `60000` до `604800000` или `0`/`null`, чтобы выключить. |
+| `idleTimeoutMs` | integer или null | обязательно | От `60000` до `604800000`. `0` или `null` выключает его |
 
-```sh
-curl -X POST https://lizard.build/api/sandboxes/brave-otter-k3f9/idle-timeout \
-  -H "X-API-Key: $LIZARD_API_KEY" -H "Content-Type: application/json" \
+```bash
+curl -X POST https://lizard.build/api/sandboxes/$SB/idle-timeout \
+  -H "Authorization: Bearer $LIZARD_API_KEY" \
+  -H "Content-Type: application/json" \
   -d '{"idleTimeoutMs": 900000}'
 ```
 
-```json
-{ "id": "brave-otter-k3f9", "status": "running", "idleTimeoutMs": 900000 }
+Время, которое sandbox уже простоял, тоже учитывается.
+
+### Сделайте форк sandbox [#fork-a-sandbox]
+
+```http
+POST /api/sandboxes/:id/fork
 ```
 
-Ошибки: `400` `IDLE_PAUSE_UNSUPPORTED` (не Firecracker sandbox), `403` `IDLE_PAUSE_UNAVAILABLE`.
+Копирует файлы работающего sandbox в новые. Каждая копия загружается с нуля, с тем же размером и сетевыми настройками. Она получает переменные, инструкции для агентов и выбор агентов оригинала. Оригинал продолжает работать.
 
-<span id="fork-a-sandbox" />
-
-### Fork sandbox
-
-`POST /api/sandboxes/:id/fork`
-
-Копирует файлы работающего sandbox в новые sandbox. Каждая копия загружается заново с файлами, размером, переменными окружения, сетевыми настройками и прокси источника; память и запущенные процессы не копируются. Источник продолжает работать.
-
-| Имя | Тип | Обязательно | Значение |
+| Поле | Тип | По умолчанию | Что делает |
 |---|---|---|---|
-| `count` | integer | нет | Сколько копий, от 1 до 100. По умолчанию 1. |
-| `timeoutMs` | integer | нет | Срок жизни каждой копии. `0` или отсутствие: как у источника. |
+| `count` | integer | `1` | Сколько копий: от 1 до 100 |
+| `timeoutMs` | integer | как у оригинала | Срок жизни каждой копии |
 
-```sh
-curl -X POST https://lizard.build/api/sandboxes/brave-otter-k3f9/fork \
-  -H "X-API-Key: $LIZARD_API_KEY" -H "Content-Type: application/json" \
+```bash
+curl -X POST https://lizard.build/api/sandboxes/$SB/fork \
+  -H "Authorization: Bearer $LIZARD_API_KEY" \
+  -H "Content-Type: application/json" \
   -d '{"count": 2}'
 ```
 
+Придёт 201 с одной записью на каждую копию. У копии, которая не запустилась, вместо `sandbox` есть `error`, поэтому проверяйте каждую:
+
 ```json
 [
-  {
-    "sandbox": {
-      "sandboxId": "quiet-heron-p2x7",
-      "id": "quiet-heron-p2x7",
-      "status": "running",
-      "runtime": "firecracker",
-      "template": "base",
-      "region": "us-east-1",
-      "size": "small",
-      "cpus": 2,
-      "memoryMb": 4096,
-      "internetAccess": true,
-      "allowedHosts": [],
-      "proxy": null,
-      "pricePerHour": 0.0162,
-      "forkedFrom": "brave-otter-k3f9",
-      "withMemory": false,
-      "startedAt": "2026-12-25T10:05:00.000Z",
-      "endAt": null,
-      "expiresAt": null,
-      "idleTimeoutMs": null
-    }
-  },
+  { "sandbox": { "sandboxId": "quiet-heron-p2x7", "status": "running" } },
   { "error": "Sandbox limit reached" }
 ]
 ```
 
-`201` с одной записью на каждую запрошенную копию, по порядку: `sandbox` для копии, которая запустилась, `error` для той, что не запустилась. Каждая копия считается запуском sandbox. Ошибки: `409`, если источник не работает или к нему подключён том, `409` `FORK_UNAVAILABLE` (можно повторить), если его файлы не удаётся снять, `429` `SANDBOX_LIMIT_REACHED`, `501` для sandbox, который не является Firecracker sandbox.
+409 означает, что оригинал не работает или у него есть том. Если код `FORK_UNAVAILABLE`, попробуйте снова.
 
-<span id="list-regions" />
+### Создайте ключ сессии [#create-a-session-key]
 
-### Список регионов
-
-`GET /api/sandboxes/regions`
-
-Возвращает регионы, в которых работают sandbox, и принимает ли каждый из них сейчас новые sandbox.
-
-```sh
-curl https://lizard.build/api/sandboxes/regions -H "X-API-Key: $LIZARD_API_KEY"
+```http
+POST /api/sandboxes/:id/session-key
 ```
 
-```json
-[
-  { "id": "us-east-1", "name": "US East", "available": true },
-  { "id": "eu-west-lim-a", "name": "EU West", "available": false }
-]
-```
+Даёт работающему sandbox отдельный API-ключ и заменяет тот, что был. Ключ записывается в `~/.lizard/config.json` внутри sandbox. В ответе его нет.
 
-`available: false`: регион пока не принимает новые sandbox; создавайте в другом.
-
-<span id="get-your-sandbox-limits" />
-
-### Получение лимитов sandbox
-
-`GET /api/sandboxes/limits`
-
-Возвращает уровень sandbox аккаунта, его лимиты и текущее использование.
-
-| Имя | Тип | Обязательно | Значение |
+| Поле | Тип | По умолчанию | Что делает |
 |---|---|---|---|
-| `projectId` | query | нет | Прочитать лимиты рабочего пространства этого проекта. |
-| `workspaceId` | query | нет | Прочитать лимиты этого рабочего пространства. Без обоих: рабочее пространство, которое использовало бы создание. |
+| `scope` | string | `project` | К чему у ключа есть доступ, кроме [своих sandbox](/api-keys#sandbox): `project` или `workspace` |
 
-```sh
-curl "https://lizard.build/api/sandboxes/limits?projectId=proj_123" -H "X-API-Key: $LIZARD_API_KEY"
+```bash
+curl -X POST https://lizard.build/api/sandboxes/$SB/session-key \
+  -H "Authorization: Bearer $LIZARD_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{"scope": "project"}'
+```
+
+409 с `SANDBOX_NOT_RUNNING` означает, что sandbox сначала нужно возобновить. `SESSION_KEY_SCOPE` означает, что ограниченный ключ запросил доступ к рабочему пространству.
+
+### Получите список регионов для sandbox [#list-sandbox-regions]
+
+```http
+GET /api/sandboxes/regions
+```
+
+Возвращает `id`, `name` и `available` для каждого региона. Регион с `available: false` сейчас не принимает новые sandbox, кроме sandbox с Persistent Volume, который находится там.
+
+```bash
+curl https://lizard.build/api/sandboxes/regions \
+  -H "Authorization: Bearer $LIZARD_API_KEY"
+```
+
+### Получите свои лимиты sandbox [#get-your-sandbox-limits]
+
+```http
+GET /api/sandboxes/limits
+```
+
+| Параметр запроса | По умолчанию | Что делает |
+|---|---|---|
+| `projectId` | нет | Взять рабочее пространство этого проекта |
+| `workspaceId` | то, в котором sandbox был бы создан | Взять это рабочее пространство |
+
+```bash
+curl "https://lizard.build/api/sandboxes/limits?projectId=proj_123" \
+  -H "Authorization: Bearer $LIZARD_API_KEY"
+```
+
+В ответе есть `tier`, `unit`, `limits` и то, что работает сейчас: `running`, `runningVcpu`, `runningBySize`. С `unit: "vcpu"` лимит считает vCPU, с `"sandboxes"` — число sandbox. Ограниченный ключ получает только `tier`, `unit` и `limits`.
+
+### Получите модель CPU [#get-the-cpu-model]
+
+```http
+GET /api/sandboxes/:id/cpu
+```
+
+Возвращает `model`, `vcpus` и `source` работающего sandbox. `source` показывает, кто прочитал модель: `guest` — сам sandbox, `host` — сервер, на котором он работает.
+
+```bash
+curl https://lizard.build/api/sandboxes/$SB/cpu \
+  -H "Authorization: Bearer $LIZARD_API_KEY"
+```
+
+### Получите метрики [#get-metrics]
+
+```http
+GET /api/sandboxes/:id/metrics
+```
+
+| Параметр запроса | По умолчанию | Что делает |
+|---|---|---|
+| `range` | `1h` | `1h`, `6h`, `24h`, `7d`, `14d`, `30d` или `90d`. Любой из них покажет не больше нескольких часов: более старые данные не хранятся |
+
+```bash
+curl "https://lizard.build/api/sandboxes/$SB/metrics?range=1h" \
+  -H "Authorization: Bearer $LIZARD_API_KEY"
+```
+
+Формат ответа такой же, как у [метрик приложения](/rest-api/platform#get-an-apps-metrics).
+
+### Получите список шаблонов [#list-templates]
+
+```http
+GET /api/sandbox-templates
+```
+
+| Параметр запроса | По умолчанию | Что делает |
+|---|---|---|
+| `region` | обязательно | ID региона, например `us-east-1` |
+
+```bash
+curl "https://lizard.build/api/sandbox-templates?region=us-east-1" \
+  -H "Authorization: Bearer $LIZARD_API_KEY"
+```
+
+Придёт массив имён, первым идёт `base`. `GET /api/sandboxes/templates` отвечает так же.
+
+## Команды [#commands]
+
+### Запустите команду [#run-a-command]
+
+```http
+POST /api/sandboxes/:id/exec
+```
+
+Строка выполняется в shell (`/bin/sh -c`). В массиве Lizard экранирует каждый аргумент, поэтому используйте массив для текста, которому не доверяете.
+
+| Поле | Тип | По умолчанию | Что делает |
+|---|---|---|---|
+| `cmd` | string или string[] | обязательно | Команда. Имя `command` тоже работает |
+| `envs` | object | нет | Дополнительные переменные окружения, до 256 |
+| `workdir` | string | из шаблона | Папка, в которой выполняется команда. Имя `cwd` тоже работает |
+| `user` | string | `root` | Пользователь Linux |
+| `timeoutMs` | integer | `150000` | Сколько команда может выполняться: от `1000` до `600000` |
+| `background` | boolean | `false` | Ответить сразу и вернуть `operationId`. [Результат можно прочитать](#get-the-result-of-a-command) позже |
+| `pidEvent` | boolean | `false` | В потоке сначала отправить ID процесса |
+
+| Заголовок | Что делает |
+|---|---|
+| `Accept: text/event-stream` | [Вывод приходит потоком](#stream-the-output) |
+| `Idempotency-Key` | Ваш текст, до 128 байт. Второй запрос с тем же ключом получает первый результат и не запускает команду снова. Чтобы изменить параметр, возьмите новый ключ |
+
+```bash
+curl -X POST https://lizard.build/api/sandboxes/$SB/exec \
+  -H "Authorization: Bearer $LIZARD_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{"cmd": "echo $CI", "workdir": "/workspace", "envs": {"CI": "1"}}'
 ```
 
 ```json
 {
-  "tier": "pro",
-  "unit": "vcpu",
-  "limits": { "vcpu": 60, "maxSandboxCpus": 16, "nano": null, "concurrent": null, "perMinute": null, "perHour": null, "perDay": null },
-  "sizeLimits": null,
-  "running": 3,
-  "runningVcpu": 8,
-  "paidCents": 1900,
-  "runningBySize": { "small": 2, "medium": 1 },
-  "next": null
+  "stdout": "1\n",
+  "stderr": "",
+  "exitCode": 0,
+  "operationId": "3f0c9a52-7d1e-4f8b-9a63-2b6c1e0d4a77",
+  "status": "completed"
 }
 ```
 
-`unit` — `vcpu` (лимиты считают vCPU запущенных sandbox) или `sandboxes` (они считают sandbox, `limits.concurrent`). Ключ с ограниченной областью получает только `tier`, `unit` и `limits`.
+- **Код выхода:** если команда не удалась, статус ответа всё равно 200. Проверяйте `exitCode`.
+- **Лимит вывода:** 512 KiB для `stdout` и `stderr` вместе. `truncated: true` означает, что часть вывода отброшена. Длинный вывод пишите в файл.
+- **Пустые строки:** тело ответа может начинаться с пустых строк, которые держат соединение открытым. Парсеры JSON их пропускают.
+- **Долгие команды:** если нужно больше 10 минут, запустите команду через `nohup ... &` или через [расписание](#schedules).
 
-<span id="get-the-cpu-model" />
+| Статус | Код | Причина |
+|---|---|---|
+| 400 | нет | Нет `cmd` или один из параметров неверный |
+| 409 | `SANDBOX_CRASHED` | Sandbox аварийно завершился |
+| 409 | нет | Sandbox на паузе, или `Idempotency-Key` относится к другой команде, к другому лимиту времени или к результату, который уже удалён |
+| 429 | `EXEC_LIMIT_REACHED` | В этом sandbox уже выполняются 32 команды, или во всех ваших sandbox — 256 |
 
-### Получение модели CPU
+Если соединение с sandbox оборвалось, `exitCode` равен `-1`, а `error` — `exec_outcome_unknown`: команда могла выполниться.
 
-`GET /api/sandboxes/:id/cpu`
+### Получите вывод потоком [#stream-the-output]
 
-Возвращает модель CPU, которую видит работающий sandbox.
+Отправьте `Accept: text/event-stream` в [запросе на запуск команды](#run-a-command):
 
-```sh
-curl https://lizard.build/api/sandboxes/brave-otter-k3f9/cpu -H "X-API-Key: $LIZARD_API_KEY"
+```bash
+curl -N -X POST https://lizard.build/api/sandboxes/$SB/exec \
+  -H "Authorization: Bearer $LIZARD_API_KEY" \
+  -H "Content-Type: application/json" \
+  -H "Accept: text/event-stream" \
+  -d '{"cmd": ["python3", "-c", "print(6 * 7)"], "pidEvent": true}'
 ```
 
-```json
-{ "id": "brave-otter-k3f9", "model": "AMD EPYC 9454P 48-Core Processor", "source": "guest", "vcpus": 2 }
-```
-
-`409`, если sandbox не работает.
-
-<span id="templates" />
-
-## Шаблоны
-
-<span id="list-templates" />
-
-### Список шаблонов
-
-`GET /api/sandbox-templates`
-
-Возвращает имена шаблонов, из которых можно запускать sandbox в регионе. Тот же список отдаётся по `/api/sandboxes/templates`.
-
-| Имя | Тип | Обязательно | Значение |
-|---|---|---|---|
-| `region` | query | да | ID региона, например `us-east-1`. |
-
-```sh
-curl "https://lizard.build/api/sandbox-templates?region=us-east-1" -H "X-API-Key: $LIZARD_API_KEY"
-```
-
-```json
-["base", "claude", "codex", "interpreter", "desktop", "android"]
-```
-
-Регион, который не принимает sandbox, отвечает `[]`; без `region` ответ — `400`.
-
-<span id="commands" />
-
-## Команды
-
-<span id="run-a-command" />
-
-### Выполнение команды
-
-`POST /api/sandboxes/:id/exec`
-
-Выполняет команду в sandbox и возвращает её вывод и код завершения. Строка выполняется через `/bin/sh -c`; массив выполняется как есть, без shell — это безопасный способ передать недоверенный текст в аргументах.
-
-| Имя | Тип | Обязательно | Значение |
-|---|---|---|---|
-| `cmd` | string or string[] | да | Команда. Также принимается имя `command`. |
-| `envs` | object | нет | Дополнительные переменные окружения для этой команды. |
-| `workdir` | string | нет | Рабочая папка (также принимается `cwd`). |
-| `user` | string | нет | Пользователь Linux, от имени которого выполнять. По умолчанию `root`. |
-| `timeoutMs` | integer | нет | Сколько может выполняться команда: от 1 000 до 600 000. По умолчанию 150 000. |
-| `background` | boolean | нет | Сразу вернуть `202` с ID операции; результат прочитайте позже через [Получение результата exec](#get-an-exec-result). |
-| `pidEvent` | boolean | нет | При стриминге отправить ID процесса первым событием. |
-| `Accept` | header | нет | `text/event-stream`, чтобы получать вывод потоком (см. ниже). |
-| `Idempotency-Key` | header | нет | Ключ на ваш выбор: повторный запрос с тем же ключом возвращает результат первого запуска вместо повторного выполнения команды. |
-
-```sh
-curl -X POST https://lizard.build/api/sandboxes/brave-otter-k3f9/exec \
-  -H "X-API-Key: $LIZARD_API_KEY" -H "Content-Type: application/json" \
-  -d '{"cmd": "npm test", "workdir": "/workspace/app", "envs": {"CI": "1"}}'
-```
-
-```json
-{ "stdout": "4 passing\n", "stderr": "", "exitCode": 0, "operationId": "3f0c9a52-7d1e-4f8b-9a63-2b6c1e0d4a77", "status": "completed" }
-```
-
-Вывод ограничен 512 KiB на поток; `truncated: true` означает, что лимит достигнут. Пока команда выполняется, ответ может начинаться с пустых строк (они держат соединение открытым и являются допустимыми пробельными символами JSON). Заголовок ответа `X-Lizard-Exec-Id` содержит `operationId`.
-
-**Стриминг.** С `Accept: text/event-stream` ответ — поток Server-Sent Events в том же HTTP-ответе. Каждая строка `data:` содержит одно событие в JSON:
-
-```text
+```output
 : operation 3f0c9a52-7d1e-4f8b-9a63-2b6c1e0d4a77
 
 data: {"pid":412}
 
-data: {"stream":"stdout","line":"compiling..."}
-
-data: {"stream":"stderr","line":"warning: unused import"}
-
-: ping
+data: {"stream":"stdout","line":"42"}
 
 event: exit
 data: {"exitCode":0,"operationId":"3f0c9a52-7d1e-4f8b-9a63-2b6c1e0d4a77","status":"completed"}
 ```
 
-Читайте тело построчно: `{pid}` идёт первым, если задан `pidEvent`, `{stream, line}` — для каждой строки вывода, и последнее событие с именем `exit` содержит `exitCode`. Строки, начинающиеся с `:`, — это комментарии, которые отправляются каждые 10 секунд, чтобы держать соединение открытым; пропускайте их. Поток, который закончился без события `exit`, не завершился.
+В первой строке есть ID операции. Другие строки, которые начинаются с `:`, держат соединение открытым. Если поток закончился без `exit`, [проверьте результат](#get-the-result-of-a-command), прежде чем повторять.
 
-```sh
-curl -N -X POST https://lizard.build/api/sandboxes/brave-otter-k3f9/exec \
-  -H "X-API-Key: $LIZARD_API_KEY" -H "Content-Type: application/json" \
-  -H "Accept: text/event-stream" \
-  -d '{"cmd": ["python3", "train.py"], "timeoutMs": 600000}'
+### Получите результат команды [#get-the-result-of-a-command]
+
+```http
+GET /api/sandboxes/:id/exec-operations/:operationId
 ```
 
-Ошибки: `400` при отсутствии `cmd` или неверной опции, `409`, если sandbox не работает (`Sandbox is paused; resume it first`) или упал, `429` `EXEC_LIMIT_REACHED`, если в sandbox уже выполняются 32 команды.
+У каждой команды есть `operationId`. Её результат хранится 24 часа с момента запуска или до удаления sandbox. Прочитать его может только пользователь, который запустил команду.
 
-<span id="get-an-exec-result" />
-
-### Получение результата exec
-
-`GET /api/sandboxes/:id/exec-operations/:operationId`
-
-Возвращает результат команды, запущенной с `background: true` или с `Idempotency-Key`. Результаты хранятся 24 часа.
-
-```sh
-curl https://lizard.build/api/sandboxes/brave-otter-k3f9/exec-operations/3f0c9a52-7d1e-4f8b-9a63-2b6c1e0d4a77 \
-  -H "X-API-Key: $LIZARD_API_KEY"
+```bash
+curl https://lizard.build/api/sandboxes/$SB/exec-operations/$OPERATION_ID \
+  -H "Authorization: Bearer $LIZARD_API_KEY"
 ```
 
-```json
-{
-  "operationId": "3f0c9a52-7d1e-4f8b-9a63-2b6c1e0d4a77",
-  "status": "completed",
-  "result": { "stdout": "done\n", "stderr": "", "exitCode": 0 }
-}
+`status` — это `running`, `completed`, `unknown` или `expired` (с ответом 410). В `result` есть `stdout`, `stderr` и `exitCode`.
+
+### Получите список процессов [#list-processes]
+
+```http
+GET /api/sandboxes/:id/processes
 ```
 
-`status` — `running`, `completed`, `unknown` или `expired`. Для истёкшего результата ответ — `410`. Читать результат может только пользователь, который запустил команду.
+Возвращает то, что вы запустили через exec и что ещё работает: `pid`, `cmd`, `command`, `cwd` и `tag`.
 
-<span id="list-processes" />
-
-### Список процессов
-
-`GET /api/sandboxes/:id/processes`
-
-Возвращает процессы, запущенные через exec, которые ещё работают.
-
-```sh
-curl https://lizard.build/api/sandboxes/brave-otter-k3f9/processes -H "X-API-Key: $LIZARD_API_KEY"
+```bash
+curl https://lizard.build/api/sandboxes/$SB/processes \
+  -H "Authorization: Bearer $LIZARD_API_KEY"
 ```
 
-```json
-[
-  { "pid": 412, "cmd": ["/bin/sh", "-c", "npm run dev"], "command": "/bin/sh -c npm run dev", "cwd": "/workspace/app", "tag": null }
-]
+### Отправьте сигнал процессу [#signal-a-process]
+
+```http
+POST /api/sandboxes/:id/processes/signal
 ```
 
-<span id="signal-a-process" />
+Сигнал получают процесс и его дочерние процессы.
 
-### Отправка сигнала процессу
-
-`POST /api/sandboxes/:id/processes/signal`
-
-Отправляет сигнал процессу и его дочерним процессам.
-
-| Имя | Тип | Обязательно | Значение |
+| Поле | Тип | По умолчанию | Что делает |
 |---|---|---|---|
-| `pid` | integer | да | Из [Списка процессов](#list-processes) или события `pid` потока. |
-| `signal` | string | нет | `SIGTERM` (по умолчанию), `SIGKILL`, `SIGINT`, `SIGHUP`, `SIGQUIT`, `SIGUSR1`, `SIGUSR2`, `SIGSTOP`, `SIGCONT`. |
+| `pid` | integer | обязательно | ID процесса |
+| `signal` | string | `SIGTERM` | `SIGTERM`, `SIGKILL`, `SIGINT`, `SIGHUP`, `SIGQUIT`, `SIGUSR1`, `SIGUSR2`, `SIGSTOP` или `SIGCONT` |
 
-```sh
-curl -X POST https://lizard.build/api/sandboxes/brave-otter-k3f9/processes/signal \
-  -H "X-API-Key: $LIZARD_API_KEY" -H "Content-Type: application/json" \
+```bash
+curl -X POST https://lizard.build/api/sandboxes/$SB/processes/signal \
+  -H "Authorization: Bearer $LIZARD_API_KEY" \
+  -H "Content-Type: application/json" \
   -d '{"pid": 412, "signal": "SIGTERM"}'
 ```
 
-```json
-{ "pid": 412, "signal": "SIGTERM", "signalled": true }
+### Откройте терминал [#open-a-terminal]
+
+```http
+GET wss://lizard.build/api/sandboxes/terminal?id=:id
 ```
 
-<span id="open-a-terminal" />
+WebSocket с интерактивным shell. Здесь ключ работает только в заголовке `Authorization`, но не в `X-API-Key`.
 
-### Открытие терминала
+| Фрейм | Значение |
+|---|---|
+| Бинарный, в обе стороны | То, что вы вводите, и то, что выводит shell |
+| Текстовый, от вас | `{"type":"resize","cols":120,"rows":40}` задаёт размер. Отправьте его один раз в начале |
+| Закрытие `4001` | Ключ не передан или неверный |
+| Закрытие `4003` | У вас нет доступа к этому sandbox |
+| Закрытие `4004` | Такого sandbox нет, или ваш ключ сессии его не видит |
 
-`GET /api/sandboxes/terminal?id=:id` (WebSocket)
-
-Интерактивный shell с TTY через WebSocket по адресу `wss://lizard.build/api/sandboxes/terminal?id=<sandbox id>`. Его использует `lizard sandbox ssh`; это не протокол SSH.
-
-- **Аутентификация:** заголовок `Authorization: Bearer liz_...` в запросе на upgrade. `X-API-Key` здесь не читается.
-- **Бинарные фреймы:** сырые байты терминала в обе стороны (ваши нажатия клавиш внутрь, вывод shell наружу).
-- **Текстовые фреймы:** `{"type":"resize","cols":120,"rows":40}` меняет размер удалённого терминала. Отправьте такой фрейм сразу после открытия сокета.
-- **Коды закрытия:** `4001` — не авторизован, `4003` — запрещено (или область ключа не включает sandbox), `4004` — sandbox не найден.
-
-```sh
+```bash
 websocat -H "Authorization: Bearer $LIZARD_API_KEY" \
-  "wss://lizard.build/api/sandboxes/terminal?id=brave-otter-k3f9"
+  "wss://lizard.build/api/sandboxes/terminal?id=$SB"
 ```
 
-<span id="files" />
+## Файлы [#files]
 
-## Файлы
+### Запишите файл [#write-a-file]
 
-<span id="write-a-file" />
+```http
+POST /api/sandboxes/:id/files
+```
 
-### Запись файла
+Создаёт или заменяет файл.
 
-`POST /api/sandboxes/:id/files`
-
-Записывает файл, создавая или заменяя его. Двоичное содержимое передаётся в base64. Тело может быть размером до 200 MB. Base64 увеличивает данные на треть, поэтому двоичный файл может занимать около 150 MB. Для файла больше используйте [`lizard sandbox files put`](/cli/sandbox#lizard-sandbox-files): команда загружает файл любого размера по частям.
-
-| Имя | Тип | Обязательно | Значение |
+| Поле | Тип | По умолчанию | Что делает |
 |---|---|---|---|
-| `path` | string | да | Абсолютный путь в sandbox. |
-| `content` | string | да | Содержимое файла. |
-| `encoding` | string | нет | `utf8` (по умолчанию) или `base64`. |
-| `user` | string | нет | Владелец записанного файла. По умолчанию `root`. |
+| `path` | string | обязательно | Абсолютный путь |
+| `content` | string | `""` | Содержимое. Без него файл будет пустым |
+| `encoding` | string | `utf8` | `base64` для бинарных данных |
+| `user` | string | `root` | Владелец файла |
 
-```sh
-curl -X POST https://lizard.build/api/sandboxes/brave-otter-k3f9/files \
-  -H "X-API-Key: $LIZARD_API_KEY" -H "Content-Type: application/json" \
+```bash
+curl -X POST https://lizard.build/api/sandboxes/$SB/files \
+  -H "Authorization: Bearer $LIZARD_API_KEY" \
+  -H "Content-Type: application/json" \
   -d '{"path": "/workspace/app/index.js", "content": "console.log(\"hello\")"}'
-
-# Upload a binary file
-curl -X POST https://lizard.build/api/sandboxes/brave-otter-k3f9/files \
-  -H "X-API-Key: $LIZARD_API_KEY" -H "Content-Type: application/json" \
-  -d "{\"path\": \"/workspace/logo.png\", \"encoding\": \"base64\", \"content\": \"$(base64 -w0 logo.png)\"}"
 ```
 
-```json
-{ "status": "written", "path": "/workspace/app/index.js" }
+Придёт 201 с `{"status": "written", "path": ...}`. Тело запроса может быть до 200 MB, а base64 увеличивает данные на треть, поэтому бинарный файл может быть примерно до 150 MB. Для файлов больше используйте [`lizard sandbox files put`](/cli/sandbox). 403 означает, что этому пользователю нельзя туда писать.
+
+### Прочитайте файл [#read-a-file]
+
+```http
+GET /api/sandboxes/:id/files
 ```
 
-`201` при успехе; `403` для пути, в который пользователь не может писать; `413` (`FILE_TOO_LARGE`), если тело больше 200 MB.
+Возвращает байты файла, а не JSON.
 
-<span id="read-a-file" />
+| Параметр запроса | По умолчанию | Что делает |
+|---|---|---|
+| `path` | обязательно | Абсолютный путь |
+| `user` | `root` | Кто читает файл. Для любого другого пользователя файл может быть до 15 MB |
 
-### Чтение файла
-
-`GET /api/sandboxes/:id/files`
-
-Возвращает сырые байты файла (скачивание). При чтении от имени `root` (по умолчанию) размер не ограничен: файл передаётся потоком. Если в `user` указан другой пользователь, предел — 15 MB.
-
-| Имя | Тип | Обязательно | Значение |
-|---|---|---|---|
-| `path` | query | да | Абсолютный путь в sandbox. |
-| `user` | query | нет | Читать от имени этого пользователя. |
-
-```sh
-curl "https://lizard.build/api/sandboxes/brave-otter-k3f9/files?path=/workspace/out.bin" \
-  -H "X-API-Key: $LIZARD_API_KEY" -o out.bin
+```bash
+curl "https://lizard.build/api/sandboxes/$SB/files?path=/workspace/out.bin" \
+  -H "Authorization: Bearer $LIZARD_API_KEY" -o out.bin
 ```
 
-Ошибки: `404` — файла нет, `403` — нет прав, `413` — файл больше 15 MB (15 728 640 байт) и читается не от имени `root`. Чтобы скачать такой файл, не передавайте `user`. Если sandbox 60 секунд не присылает данных, скачивание обрывается.
+404 означает, что такого файла нет, 403 — что этому пользователю нельзя его читать, 413 — что он больше 15 MB: не передавайте `user`.
 
-<span id="list-a-directory" />
+### Получите содержимое папки [#list-a-directory]
 
-### Список папки
+```http
+GET /api/sandboxes/:id/files/list
+```
 
-`GET /api/sandboxes/:id/files/list`
+| Параметр запроса | По умолчанию | Что делает |
+|---|---|---|
+| `path` | `/` | Папка |
+| `user` | `root` | Кто её читает |
 
-| Имя | Тип | Обязательно | Значение |
-|---|---|---|---|
-| `path` | query | нет | Папка для просмотра. По умолчанию `/`. |
-| `user` | query | нет | Просматривать от имени этого пользователя. |
-
-```sh
-curl "https://lizard.build/api/sandboxes/brave-otter-k3f9/files/list?path=/workspace" \
-  -H "X-API-Key: $LIZARD_API_KEY"
+```bash
+curl "https://lizard.build/api/sandboxes/$SB/files/list?path=/workspace" \
+  -H "Authorization: Bearer $LIZARD_API_KEY"
 ```
 
 ```json
@@ -737,7 +637,6 @@ curl "https://lizard.build/api/sandboxes/brave-otter-k3f9/files/list?path=/works
     "path": "/workspace/app",
     "size": 4096,
     "modTime": 1798178400000,
-    "modifiedAt": 1798178400000,
     "mode": 493,
     "permissions": "drwxr-xr-x",
     "owner": "root",
@@ -746,358 +645,331 @@ curl "https://lizard.build/api/sandboxes/brave-otter-k3f9/files/list?path=/works
 ]
 ```
 
-`type` — `file` или `dir`; у символической ссылки есть также `symlinkTarget`. Время — в миллисекундах Unix.
+`type` — это `file` или `dir`. У символической ссылки есть ещё `symlinkTarget`.
 
-<span id="get-file-info" />
+### Получите данные о файле [#get-file-info]
 
-### Получение информации о файле
+```http
+GET /api/sandboxes/:id/files/stat
+```
 
-`GET /api/sandboxes/:id/files/stat`
+Возвращает одну запись в том же формате для `path` из запроса или 404.
 
-Возвращает одну запись в том же формате, что и список папки.
+```bash
+curl "https://lizard.build/api/sandboxes/$SB/files/stat?path=/workspace/out.bin" \
+  -H "Authorization: Bearer $LIZARD_API_KEY"
+```
 
-| Имя | Тип | Обязательно | Значение |
+### Переместите файл [#move-a-file]
+
+```http
+POST /api/sandboxes/:id/files/move
+```
+
+Перемещает или переименовывает файл или папку и создаёт недостающие родительские папки. Оба пути должны быть в одной файловой системе: том — это отдельная файловая система.
+
+| Поле | Тип | По умолчанию | Что делает |
 |---|---|---|---|
-| `path` | query | да | Путь, который нужно описать. |
+| `from` | string | обязательно | Текущий путь |
+| `to` | string | обязательно | Новый путь |
 
-```sh
-curl "https://lizard.build/api/sandboxes/brave-otter-k3f9/files/stat?path=/workspace/out.bin" \
-  -H "X-API-Key: $LIZARD_API_KEY"
+```bash
+curl -X POST https://lizard.build/api/sandboxes/$SB/files/move \
+  -H "Authorization: Bearer $LIZARD_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{"from": "/workspace/app/index.js", "to": "/workspace/logs/index.js"}'
 ```
 
-```json
-{ "type": "file", "name": "out.bin", "path": "/workspace/out.bin", "size": 20480, "modTime": 1798178400000, "modifiedAt": 1798178400000, "mode": 420, "permissions": "-rw-r--r--", "owner": "root", "group": "root" }
+### Удалите файл [#delete-a-file]
+
+```http
+DELETE /api/sandboxes/:id/files
 ```
 
-`404`, если путь не существует.
+Удаляет файл или папку со всем содержимым. `path` передаётся в теле JSON.
 
-<span id="move-a-file" />
-
-### Перемещение файла
-
-`POST /api/sandboxes/:id/files/move`
-
-Перемещает или переименовывает путь, создавая родительские папки назначения.
-
-| Имя | Тип | Обязательно | Значение |
-|---|---|---|---|
-| `from` | string | да | Текущий путь. |
-| `to` | string | да | Новый путь. |
-
-```sh
-curl -X POST https://lizard.build/api/sandboxes/brave-otter-k3f9/files/move \
-  -H "X-API-Key: $LIZARD_API_KEY" -H "Content-Type: application/json" \
-  -d '{"from": "/tmp/build.log", "to": "/workspace/logs/build.log"}'
-```
-
-```json
-{ "from": "/tmp/build.log", "to": "/workspace/logs/build.log", "moved": true }
-```
-
-<span id="delete-a-file" />
-
-### Удаление файла
-
-`DELETE /api/sandboxes/:id/files`
-
-Удаляет файл или папку со всем содержимым. Путь передаётся в JSON-теле.
-
-| Имя | Тип | Обязательно | Значение |
-|---|---|---|---|
-| `path` | string | да | Удаляемый путь. |
-
-```sh
-curl -X DELETE https://lizard.build/api/sandboxes/brave-otter-k3f9/files \
-  -H "X-API-Key: $LIZARD_API_KEY" -H "Content-Type: application/json" \
+```bash
+curl -X DELETE https://lizard.build/api/sandboxes/$SB/files \
+  -H "Authorization: Bearer $LIZARD_API_KEY" \
+  -H "Content-Type: application/json" \
   -d '{"path": "/workspace/tmp"}'
 ```
 
-`200` при успехе (тело — `{}` или `{"status": "deleted", "path": ...}`).
+Чтобы создать папку, [запустите](#run-a-command) `mkdir -p`.
 
-Чтобы создать папку, выполните `mkdir -p` через [Выполнение команды](#run-a-command) (так делает `makeDir` в SDK).
+## Порты [#ports]
 
-<span id="ports-and-preview-urls" />
+### Опубликуйте порт [#publish-a-port]
 
-## Порты и URL предпросмотра
+```http
+POST /api/sandboxes/:id/expose/:port
+```
 
-<span id="publish-a-port" />
+Даёт порту адрес HTTPS. Подходит любой порт от 1 до 65535, кроме 49983. Сервер в sandbox должен слушать `0.0.0.0`.
 
-### Публикация порта
-
-`POST /api/sandboxes/:id/expose/:port`
-
-Публикует порт sandbox на публичном HTTPS-имени хоста. Порт приватный: каждому запросу нужен токен доступа sandbox — в заголовке `X-Lizard-Access-Token` или один раз как `?lizard_token=` в браузере (который затем получает cookie).
-
-| Имя | Тип | Обязательно | Значение |
-|---|---|---|---|
-| `port` | path | да | От 1 до 65535. Порт 49983 зарезервирован. |
-
-```sh
-curl -X POST https://lizard.build/api/sandboxes/brave-otter-k3f9/expose/3000 -H "X-API-Key: $LIZARD_API_KEY"
+```bash
+curl -X POST https://lizard.build/api/sandboxes/$SB/expose/3000 \
+  -H "Authorization: Bearer $LIZARD_API_KEY"
 ```
 
 ```json
 {
   "hostname": "brave-otter-k3f9-3000.sandbox.us-east-1.onlizard.com",
-  "url": "https://brave-otter-k3f9-3000.sandbox.us-east-1.onlizard.com/?lizard_token=…",
+  "url": "https://brave-otter-k3f9-3000.sandbox.us-east-1.onlizard.com/?lizard_token=...",
   "port": 3000,
-  "accessToken": "…"
+  "accessToken": "..."
 }
 ```
 
-Вызов:
+Откройте `url` в браузере или отправьте `accessToken` в заголовке `X-Lizard-Access-Token`. Подробности — на странице [URL предпросмотра](/sandboxes/preview-urls). Sandbox без интернета отвечает 403 с `NO_INTERNET_SANDBOX`.
 
-```sh
-curl https://brave-otter-k3f9-3000.sandbox.us-east-1.onlizard.com/ -H "X-Lizard-Access-Token: $TOKEN"
+### Закройте порт [#unpublish-a-port]
+
+```http
+DELETE /api/sandboxes/:id/expose/:port
 ```
 
-Ошибки: `400` — неверный или зарезервированный порт, `403` `NO_INTERNET_SANDBOX` для sandbox, созданного без интернета, `409` для упавшего sandbox.
+Адрес перестаёт работать. Сервер в sandbox продолжает работать.
 
-<span id="unpublish-a-port" />
-
-### Снятие публикации порта
-
-`DELETE /api/sandboxes/:id/expose/:port`
-
-```sh
-curl -X DELETE https://lizard.build/api/sandboxes/brave-otter-k3f9/expose/3000 -H "X-API-Key: $LIZARD_API_KEY"
+```bash
+curl -X DELETE https://lizard.build/api/sandboxes/$SB/expose/3000 \
+  -H "Authorization: Bearer $LIZARD_API_KEY"
 ```
 
-```json
-{ "status": "removed", "port": 3000 }
+## Рабочий стол [#desktop]
+
+Для sandbox с экраном, например с шаблоном `desktop`. Клики, клавиши и скриншоты описаны на странице [Рабочий стол](/sandboxes/desktop).
+
+### Запустите рабочий стол [#start-the-desktop]
+
+```http
+POST /api/sandboxes/:id/desktop
 ```
 
-<span id="desktop" />
+Запускает рабочий стол или возвращает уже запущенный.
 
-## Рабочий стол
-
-Для sandbox из шаблона `desktop` (и других с рабочим столом, например `android`). Мышью и клавиатурой управляют командами (`lizard-desktop` внутри sandbox) через [Выполнение команды](#run-a-command).
-
-<span id="start-the-desktop" />
-
-### Запуск рабочего стола
-
-`POST /api/sandboxes/:id/desktop`
-
-Запускает рабочий стол, публикует его поток и возвращает URL для просмотра. Вызов на уже работающем рабочем столе возвращает те же URL.
-
-| Имя | Тип | Обязательно | Значение |
+| Поле | Тип | По умолчанию | Что делает |
 |---|---|---|---|
-| `width` | integer | нет | От 640 до 3840. |
-| `height` | integer | нет | От 480 до 2160. |
+| `width` | integer | `1920` | От 640 до 3840. Передавайте вместе с `height` |
+| `height` | integer | `1080` | От 480 до 2160 |
 
-```sh
-curl -X POST https://lizard.build/api/sandboxes/brave-otter-k3f9/desktop \
-  -H "X-API-Key: $LIZARD_API_KEY" -H "Content-Type: application/json" \
-  -d '{"width": 1280, "height": 800}'
+```bash
+curl -X POST https://lizard.build/api/sandboxes/$SB/desktop \
+  -H "Authorization: Bearer $LIZARD_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{"width": 1440, "height": 900}'
 ```
 
-```json
-{
-  "running": true,
-  "width": 1280,
-  "height": 800,
-  "url": "https://brave-otter-k3f9-6080.sandbox.us-east-1.onlizard.com/?token=…&password=…&resize=scale&lizard_token=…",
-  "viewOnlyUrl": "https://brave-otter-k3f9-6080.sandbox.us-east-1.onlizard.com/?token=…&password=…&resize=scale&view_only=true&lizard_token=…",
-  "transport": "webrtc"
-}
+В ответе есть `running`, `width`, `height`, `url`, `viewOnlyUrl` и `transport` (`webrtc` или `vnc`). Любой, у кого есть `url`, управляет рабочим столом. `viewOnlyUrl` только показывает его.
+
+| Статус | Код | Причина |
+|---|---|---|
+| 400 | `DESKTOP_NOT_SUPPORTED` | В шаблоне нет рабочего стола |
+| 403 | `NO_INTERNET_SANDBOX` | У sandbox нет интернета |
+| 409 | нет | Sandbox не работает |
+
+### Получите данные рабочего стола [#get-the-desktop]
+
+```http
+GET /api/sandboxes/:id/desktop
 ```
 
-`url` позволяет зрителю управлять рабочим столом; `viewOnlyUrl` — только для просмотра и открывает только порт рабочего стола. `403` `NO_INTERNET_SANDBOX` для sandbox без интернета.
+Возвращает те же поля и ничего не запускает.
 
-<span id="get-the-desktop" />
-
-### Получение рабочего стола
-
-`GET /api/sandboxes/:id/desktop`
-
-Возвращает те же поля, не запуская рабочий стол.
-
-```sh
-curl https://lizard.build/api/sandboxes/brave-otter-k3f9/desktop -H "X-API-Key: $LIZARD_API_KEY"
+```bash
+curl https://lizard.build/api/sandboxes/$SB/desktop \
+  -H "Authorization: Bearer $LIZARD_API_KEY"
 ```
 
-<span id="stop-the-desktop" />
+### Остановите рабочий стол [#stop-the-desktop]
 
-### Остановка рабочего стола
-
-`DELETE /api/sandboxes/:id/desktop`
-
-Останавливает рабочий стол и снимает публикацию его потока. Его URL остаются теми же для следующего запуска.
-
-```sh
-curl -X DELETE https://lizard.build/api/sandboxes/brave-otter-k3f9/desktop -H "X-API-Key: $LIZARD_API_KEY"
+```http
+DELETE /api/sandboxes/:id/desktop
 ```
 
-```json
-{ "running": false }
+Останавливает рабочий стол и закрывает его ссылки. При следующем запуске ссылки будут те же.
+
+```bash
+curl -X DELETE https://lizard.build/api/sandboxes/$SB/desktop \
+  -H "Authorization: Bearer $LIZARD_API_KEY"
 ```
 
-<span id="snapshots" />
+## Снимки [#snapshots]
 
-## Снимки
+В снимке хранятся файлы sandbox. Из него можно запускать новые sandbox.
 
-Снимок сохраняет файлы sandbox. Sandbox, запущенные из него, загружаются заново с этими файлами. Снимок восстанавливается только в своём проекте и регионе, если он не на уровне аккаунта.
+### Создайте снимок [#create-a-snapshot]
 
-<span id="create-a-snapshot" />
+```http
+POST /api/sandboxes/:id/snapshot
+```
 
-### Создание снимка
+Sandbox должен работать, и он продолжит работать.
 
-`POST /api/sandboxes/:id/snapshot`
-
-Сохраняет работающий sandbox как снимок. Источник продолжает работать.
-
-| Имя | Тип | Обязательно | Значение |
+| Поле | Тип | По умолчанию | Что делает |
 |---|---|---|---|
-| `name` | string | да | От 1 до 80 символов. |
-| `accountWide` | boolean | нет | `true`: восстанавливается в любом проекте любого рабочего пространства того же владельца, в том же регионе. |
+| `name` | string | обязательно | От 1 до 80 символов |
+| `accountWide` | boolean | `false` | Разрешить использовать снимок во всех проектах всех рабочих пространств того же владельца |
 
-```sh
-curl -X POST https://lizard.build/api/sandboxes/brave-otter-k3f9/snapshot \
-  -H "X-API-Key: $LIZARD_API_KEY" -H "Content-Type: application/json" \
-  -d '{"name": "node-20 with deps"}'
+```bash
+curl -X POST https://lizard.build/api/sandboxes/$SB/snapshot \
+  -H "Authorization: Bearer $LIZARD_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{"name": "node with deps"}'
 ```
 
 ```json
 {
   "id": "snap-4be1a0c97d23f5e8a1b6c902",
-  "name": "node-20 with deps",
+  "name": "node with deps",
+  "status": "ready",
   "region": "us-east-1",
-  "workspaceId": "ws_123",
   "projectId": "proj_123",
   "sourceSandboxId": "brave-otter-k3f9",
-  "status": "ready",
-  "poolSize": 5,
-  "purpose": "snapshot",
-  "error": null,
-  "createdAt": 1798178700000,
-  "createdBy": "usr_123",
-  "scope": "project",
-  "sourceVolume": false,
   "accountWide": false,
-  "withMemory": false,
-  "readyCount": 1,
   "cpus": 2,
-  "memoryMb": 4096
+  "memoryMb": 4096,
+  "createdAt": 1798178700000
 }
 ```
 
-`201` при успехе. Ошибки: `400` без имени, `404` — sandbox не найден, `409`, если источник не работает или не является Firecracker sandbox, `409` `SNAPSHOT_UNAVAILABLE`, если снятие отклонено (в ответе есть `snapshotId`, `sandboxId`, `region`, `retryable`), `403` `ACCOUNT_SNAPSHOTS_NOT_ALLOWED` для `accountWide` с ключом с ограниченной областью или от кого-либо, кроме создателя или владельца рабочего пространства. `scope`, `poolSize`, `full`, `fast` и `memory` принимаются от старых клиентов и игнорируются.
+| Статус | Код | Причина |
+|---|---|---|
+| 409 | нет | Sandbox не работает |
+| 409 | `SNAPSHOT_IN_PROGRESS` | Предыдущий снимок этого sandbox ещё не готов |
+| 429 | none | Два снимка в проекте ещё не готовы. Дождитесь одного из них |
+| 409 | `SNAPSHOT_UNAVAILABLE` | Снимок не удалось сохранить. Если есть `retryable: true`, попробуйте снова |
+| 403 | `ACCOUNT_SNAPSHOTS_NOT_ALLOWED` | Для `accountWide` нужен ключ без ограничения области доступа от автора снимка или владельца рабочего пространства |
 
-<span id="list-a-projects-snapshots" />
+### Запустите sandbox из снимка [#start-from-a-snapshot]
 
-### Список снимков проекта
-
-`GET /api/projects/:projectId/snapshots`
-
-```sh
-curl https://lizard.build/api/projects/proj_123/snapshots -H "X-API-Key: $LIZARD_API_KEY"
+```http
+POST /api/sandboxes
 ```
 
-Возвращает массив снимков в формате выше.
+Это [запрос на создание sandbox](#create-a-sandbox) с такими полями:
 
-<span id="list-your-snapshots" />
+| Поле | Что передать |
+|---|---|
+| `snapshotId` | Снимок |
+| `projectId` | Проект снимка. Для снимка, доступного всему аккаунту, — любой проект того же владельца. У вас должен быть доступ и к проекту снимка |
+| `size` | Необязательно: другой размер. Если снимок не может сменить размер, размер остаётся прежним, а в ответе есть `sizeNotChanged` |
+| `volumeId` | Необязательно: том в том же проекте и регионе, если у снимка `sourceVolume: false` |
 
-### Список ваших снимков
-
-`GET /api/sandbox-snapshots`
-
-Все снимки, которые вы сделали, во всех ваших рабочих пространствах и проектах.
-
-```sh
-curl https://lizard.build/api/sandbox-snapshots -H "X-API-Key: $LIZARD_API_KEY"
+```bash
+curl -X POST https://lizard.build/api/sandboxes \
+  -H "Authorization: Bearer $LIZARD_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "snapshotId": "snap-4be1a0c97d23f5e8a1b6c902",
+    "projectId": "proj_123",
+    "size": "large"
+  }'
 ```
 
-<span id="get-a-snapshot" />
+| Статус | Код | Причина |
+|---|---|---|
+| 403 | `SNAPSHOT_SCOPE` | Снимок принадлежит другому проекту |
+| 400 | нет | `region` не совпадает с регионом снимка |
+| 409 | нет | Снимок не готов. Его состояние показывает `status` |
+| 409 | `SNAPSHOT_RESUMING` | Снимок восстанавливается после паузы из-за оплаты. Попробуйте снова через минуту |
+| 409 | `SNAPSHOT_VOLUME_NODE_MISMATCH` | Снимок и том нельзя использовать вместе |
+| 503 | `SNAPSHOT_VOLUME_NODE_NOT_READY` | Попробуйте снова через `retryAfterSeconds` |
 
-### Получение снимка
+### Получите список снимков проекта [#list-a-projects-snapshots]
 
-`GET /api/sandbox-snapshots/:id`
-
-```sh
-curl https://lizard.build/api/sandbox-snapshots/snap-4be1a0c97d23f5e8a1b6c902 -H "X-API-Key: $LIZARD_API_KEY"
+```http
+GET /api/projects/:projectId/snapshots
 ```
 
-`404`, если снимок не существует или вы не можете его использовать.
+Возвращает массив снимков в том же формате.
 
-<span id="update-a-snapshot" />
+```bash
+curl https://lizard.build/api/projects/proj_123/snapshots \
+  -H "Authorization: Bearer $LIZARD_API_KEY"
+```
 
-### Изменение снимка
+### Получите список своих снимков [#list-your-snapshots]
 
-`PATCH /api/sandbox-snapshots/:id`
+```http
+GET /api/sandbox-snapshots
+```
 
-Снимает новую версию под тем же ID с работающего sandbox или включает и выключает режим на уровне аккаунта. Те, кто запускает sandbox по этому ID, получают новую версию. Предыдущая версия сохраняется.
+Возвращает снимки, которые сделали вы, во всех проектах, к которым есть доступ у вас и у вашего ключа.
 
-| Имя | Тип | Обязательно | Значение |
-|---|---|---|---|
-| `sandboxId` | string | одно из | Работающий sandbox в рабочем пространстве и регионе снимка, который нужно снять как новую версию. |
-| `accountWide` | boolean | одно из | Включить или выключить режим на уровне аккаунта. |
+```bash
+curl https://lizard.build/api/sandbox-snapshots \
+  -H "Authorization: Bearer $LIZARD_API_KEY"
+```
 
-```sh
+### Получите снимок [#get-a-snapshot]
+
+```http
+GET /api/sandbox-snapshots/:id
+```
+
+404 означает, что снимка нет или вам нельзя его использовать.
+
+```bash
+curl https://lizard.build/api/sandbox-snapshots/snap-4be1a0c97d23f5e8a1b6c902 \
+  -H "Authorization: Bearer $LIZARD_API_KEY"
+```
+
+### Обновите снимок [#update-a-snapshot]
+
+```http
+PATCH /api/sandbox-snapshots/:id
+```
+
+Сохраняет новую версию с тем же ID, меняет, где работает снимок, или и то и другое.
+
+| Поле | Тип | Что делает |
+|---|---|---|
+| `sandboxId` | string | Сохранить этот работающий sandbox как новую версию. Он должен быть в рабочем пространстве и регионе снимка |
+| `accountWide` | boolean | Включить или выключить использование во всех проектах |
+
+```bash
 curl -X PATCH https://lizard.build/api/sandbox-snapshots/snap-4be1a0c97d23f5e8a1b6c902 \
-  -H "X-API-Key: $LIZARD_API_KEY" -H "Content-Type: application/json" \
+  -H "Authorization: Bearer $LIZARD_API_KEY" \
+  -H "Content-Type: application/json" \
   -d '{"sandboxId": "brave-otter-k3f9"}'
 ```
 
-```json
-{ "id": "snap-4be1a0c97d23f5e8a1b6c902", "name": "node-20 with deps", "status": "ready", "sourceSandboxId": "brave-otter-k3f9", "withMemory": false, "accountWide": false, "scope": "project", "readyCount": 1 }
+### Удалите снимок [#delete-a-snapshot]
+
+```http
+DELETE /api/sandbox-snapshots/:id
 ```
 
-Ошибки: `400` для тела без этих полей, `404` — sandbox или снимок не найден, `409`, если sandbox в другом рабочем пространстве или регионе, не работает или не является Firecracker sandbox, `403` `ACCOUNT_SNAPSHOTS_NOT_ALLOWED`, `403` для `poolSize` (тёплыми копиями управляет Lizard).
+Запущенные из него sandbox продолжают работать.
 
-<span id="delete-a-snapshot" />
-
-### Удаление снимка
-
-`DELETE /api/sandbox-snapshots/:id`
-
-```sh
-curl -X DELETE https://lizard.build/api/sandbox-snapshots/snap-4be1a0c97d23f5e8a1b6c902 -H "X-API-Key: $LIZARD_API_KEY"
+```bash
+curl -X DELETE https://lizard.build/api/sandbox-snapshots/snap-4be1a0c97d23f5e8a1b6c902 \
+  -H "Authorization: Bearer $LIZARD_API_KEY"
 ```
 
-```json
-{ "id": "snap-4be1a0c97d23f5e8a1b6c902", "status": "deleted" }
+## Persistent Volumes [#persistent-volumes]
+
+[Persistent Volume](/sandboxes/volumes) — это диск проекта. Им одновременно пользуется один sandbox, путь в нём — `/workspace`. Том подключают через `volumeId` или `volumeName`, когда [создают sandbox](#create-a-sandbox).
+
+### Создайте том [#create-a-volume]
+
+```http
+POST /api/projects/:projectId/volumes
 ```
 
-<span id="start-a-sandbox-from-a-snapshot" />
-
-### Запуск sandbox из снимка
-
-`POST /api/sandboxes` с `snapshotId`
-
-Восстановление — это создание: передайте `snapshotId`, `projectId` снимка (или, для снимка на уровне аккаунта, любой проект того же владельца) и его `region`. В `size` можно указать другой размер для снимка, сделанного начиная с 2026-11-11; более старый сохраняет свой размер, и тогда в ответе есть `sizeNotChanged`. `volumeId` монтирует том из проекта и региона снимка — для снимка sandbox, у которого тома не было.
-
-```sh
-curl -X POST https://lizard.build/api/sandboxes \
-  -H "X-API-Key: $LIZARD_API_KEY" -H "Content-Type: application/json" \
-  -d '{"snapshotId": "snap-4be1a0c97d23f5e8a1b6c902", "projectId": "proj_123", "region": "us-east-1", "size": "large"}'
-```
-
-Ошибки — как у [Создания sandbox](#create-a-sandbox), в частности `403` `SNAPSHOT_SCOPE`, `409` "Snapshot is not ready" (со `status`) и `409` `SNAPSHOT_RESUMING`.
-
-<span id="persistent-volumes" />
-
-## Постоянные тома
-
-Постоянный том — это диск проекта, который монтируется в `/workspace` одного sandbox за раз. Он живёт дольше sandbox. Том можно подключить только при создании sandbox (`volumeId` или `volumeName` в [Создании sandbox](#create-a-sandbox)); подключение к существующему sandbox отвечает `400` `volume_attach_at_create`.
-
-<span id="create-a-volume" />
-
-### Создание тома
-
-`POST /api/projects/:projectId/volumes`
-
-| Имя | Тип | Обязательно | Значение |
+| Поле | Тип | По умолчанию | Что делает |
 |---|---|---|---|
-| `name` | string | да | Уникально в проекте: строчные буквы, цифры и `-`. |
-| `sizeGb` | integer | нет | Размер в GB. По умолчанию — размер платформы по умолчанию (`GET /api/projects/:projectId/volume-limits`). |
-| `region` | string | нет | Регион тома. Sandbox, которые его используют, работают там. |
-| `getOrCreate` | boolean | нет | `true`: вернуть существующий том с этим именем (`200`) вместо `409`. |
+| `name` | string | обязательно | Строчные латинские буквы, цифры и дефисы, до 64 символов, без дефиса в начале и в конце. Имя уникально в проекте |
+| `sizeGb` | integer | `5` | От 1 до [`maxSizeGb`](#get-volume-limits), обычно 50 |
+| `region` | string | `us-east-1` | Здесь будут работать sandbox с этим томом |
+| `getOrCreate` | boolean | `false` | Если том с таким именем уже есть, вернуть его с ответом 200 |
 
-```sh
+```bash
 curl -X POST https://lizard.build/api/projects/proj_123/volumes \
-  -H "X-API-Key: $LIZARD_API_KEY" -H "Content-Type: application/json" \
-  -d '{"name": "scratch", "sizeGb": 20, "region": "us-east-1"}'
+  -H "Authorization: Bearer $LIZARD_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{"name": "scratch", "sizeGb": 20}'
 ```
 
 ```json
@@ -1109,111 +981,119 @@ curl -X POST https://lizard.build/api/projects/proj_123/volumes \
   "sizeGb": 20,
   "status": "available",
   "attachedSandboxId": null,
-  "attachedTo": null,
-  "createdAt": "2026-12-25T10:00:00.000Z",
-  "runtime": "firecracker",
-  "lastUsedBytes": null,
-  "lastMeasuredAt": null
+  "createdAt": "2026-12-25T10:00:00.000Z"
 }
 ```
 
-`201` при создании. Ошибки: `409` — имя занято (без `getOrCreate`), `400` `volume_too_large`, `403` `volume_quota_exceeded`, `400` `firecracker_unavailable` для региона без томов.
+| Статус | Код | Причина |
+|---|---|---|
+| 400 | `volume_too_large` | `sizeGb` больше вашего лимита |
+| 403 | `volume_quota_exceeded` | С этим размером Persistent Volumes рабочего пространства вместе превысят лимит |
+| 409 | нет | Имя занято |
 
-<span id="list-volumes" />
+### Получите список томов [#list-volumes]
 
-### Список томов
-
-`GET /api/projects/:projectId/volumes`
-
-```sh
-curl https://lizard.build/api/projects/proj_123/volumes -H "X-API-Key: $LIZARD_API_KEY"
+```http
+GET /api/projects/:projectId/volumes
 ```
 
-Возвращает массив томов в формате выше.
+Возвращает массив томов в том же формате.
 
-<span id="get-a-volume" />
-
-### Получение тома
-
-`GET /api/projects/:projectId/volumes/:volumeId`
-
-`volumeId` может быть ID тома или его именем.
-
-```sh
-curl https://lizard.build/api/projects/proj_123/volumes/scratch -H "X-API-Key: $LIZARD_API_KEY"
+```bash
+curl https://lizard.build/api/projects/proj_123/volumes \
+  -H "Authorization: Bearer $LIZARD_API_KEY"
 ```
 
-<span id="resize-a-volume" />
+### Получите том [#get-a-volume]
 
-### Изменение размера тома
+```http
+GET /api/projects/:projectId/volumes/:volumeId
+```
 
-`PATCH /api/projects/:projectId/volumes/:volumeId`
+Здесь и ниже `:volumeId` — это ID или имя.
 
-Увеличивает том на месте; sandbox, который его использует, продолжает работать и видит новый размер.
+```bash
+curl https://lizard.build/api/projects/proj_123/volumes/scratch \
+  -H "Authorization: Bearer $LIZARD_API_KEY"
+```
 
-| Имя | Тип | Обязательно | Значение |
+### Увеличьте том [#resize-a-volume]
+
+```http
+PATCH /api/projects/:projectId/volumes/:volumeId
+```
+
+Том можно только увеличить. Sandbox, который его использует, продолжает работать. `grownInSandbox: true` в ответе означает, что sandbox видит новый размер.
+
+| Поле | Тип | По умолчанию | Что делает |
 |---|---|---|---|
-| `sizeGb` | integer | да | Новый размер, больше текущего. |
+| `sizeGb` | integer | обязательно | Новый размер |
 
-```sh
+```bash
 curl -X PATCH https://lizard.build/api/projects/proj_123/volumes/scratch \
-  -H "X-API-Key: $LIZARD_API_KEY" -H "Content-Type: application/json" \
+  -H "Authorization: Bearer $LIZARD_API_KEY" \
+  -H "Content-Type: application/json" \
   -d '{"sizeGb": 50}'
 ```
 
-Возвращает изменённый том. Ошибки: `400` `volume_shrink_unsupported`, `400` `volume_too_large`, `400` `volume_not_resizable` (том приложения). Более старые тома могут также ответить `volume_too_full_to_shrink`, `volume_resize_in_progress`, `volume_not_provisioned`, `volume_capacity_unavailable` или `volume_resize_timeout`.
+| Код | Причина |
+|---|---|
+| `volume_shrink_unsupported` | Новый размер меньше текущего |
+| `volume_too_large` | Размер больше вашего лимита |
+| `volume_not_resizable` | Том принадлежит приложению |
 
-<span id="delete-a-volume" />
+Более старый том может ответить и `volume_too_full_to_shrink`, `volume_resize_in_progress`, `volume_not_provisioned`, `volume_capacity_unavailable` или `volume_resize_timeout`.
 
-### Удаление тома
+### Удалите том [#delete-a-volume]
 
-`DELETE /api/projects/:projectId/volumes/:volumeId`
-
-```sh
-curl -X DELETE https://lizard.build/api/projects/proj_123/volumes/scratch -H "X-API-Key: $LIZARD_API_KEY"
+```http
+DELETE /api/projects/:projectId/volumes/:volumeId
 ```
 
-```json
-{ "status": "deleted" }
+> Команда удаляет файлы на томе. Вернуть их нельзя.
+
+```bash
+curl -X DELETE https://lizard.build/api/projects/proj_123/volumes/scratch \
+  -H "Authorization: Bearer $LIZARD_API_KEY"
 ```
 
-`409` `volume_attached`, пока его использует sandbox: сначала удалите или остановите этот sandbox.
+409 означает, что том использует sandbox. Сначала удалите этот sandbox.
 
-<span id="get-volume-limits" />
+### Получите лимиты томов [#get-volume-limits]
 
-### Получение лимитов томов
-
-`GET /api/projects/:projectId/volume-limits`
-
-Возвращает размер по умолчанию и максимальный размер нового тома в этом проекте, а также цену хранения.
-
-```sh
-curl https://lizard.build/api/projects/proj_123/volume-limits -H "X-API-Key: $LIZARD_API_KEY"
+```http
+GET /api/projects/:projectId/volume-limits
 ```
 
-<span id="shared-volumes" />
+Возвращает размер по умолчанию и максимальный размер для этого проекта, а также цену хранения.
 
-## Общие тома
+```bash
+curl https://lizard.build/api/projects/proj_123/volume-limits \
+  -H "Authorization: Bearer $LIZARD_API_KEY"
+```
 
-Общий том — это диск проекта, который одновременно монтируют несколько работающих sandbox по выбранному вами пути. В отличие от постоянного тома, его можно подключать к работающему sandbox и отключать от него.
+## Shared Volumes [#shared-volumes]
 
-<span id="create-a-shared-volume" />
+[Shared Volume](/sandboxes/shared-volumes) — это диск, который одновременно используют несколько работающих sandbox.
 
-### Создание общего тома
+### Создайте общий том [#create-a-shared-volume]
 
-`POST /api/shared-volumes`
+```http
+POST /api/shared-volumes
+```
 
-| Имя | Тип | Обязательно | Значение |
+| Поле | Тип | По умолчанию | Что делает |
 |---|---|---|---|
-| `projectId` | string | да | Проект. |
-| `name` | string | да | Уникально в проекте: строчные буквы, цифры и `-`, до 63 символов. |
-| `sizeGb` | integer | да | От 1 до 100. |
-| `region` | string | нет | Регион. Его могут монтировать sandbox в этом регионе. |
+| `projectId` | string | обязательно | Проект |
+| `name` | string | обязательно | Строчные латинские буквы, цифры и дефисы, до 63 символов. Первой идёт буква или цифра |
+| `sizeGb` | integer | обязательно | От 1 до 100 |
+| `region` | string | Регион, в который пришёл ваш запрос, или `us-east-1` | Том могут использовать sandbox из этого региона, поэтому передайте их регион |
 
-```sh
+```bash
 curl -X POST https://lizard.build/api/shared-volumes \
-  -H "X-API-Key: $LIZARD_API_KEY" -H "Content-Type: application/json" \
-  -d '{"projectId": "proj_123", "name": "team", "sizeGb": 10, "region": "us-east-1"}'
+  -H "Authorization: Bearer $LIZARD_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{"projectId": "proj_123", "name": "team", "sizeGb": 10}'
 ```
 
 ```json
@@ -1228,295 +1108,279 @@ curl -X POST https://lizard.build/api/shared-volumes \
 }
 ```
 
-`201` при создании. Ошибки: `400` `INVALID_SHARED_VOLUME`, `400` `SHARED_VOLUME_REGION`, `409` `SHARED_VOLUME_EXISTS`, `409` `SHARED_VOLUME_LIMIT`, `409` `PROJECT_DELETED`, `403` `SHARED_VOLUME_SANDBOX_KEY` (собственный ключ sandbox не может создавать, удалять, подключать и отключать).
+### Получите список общих томов [#list-shared-volumes]
 
-<span id="list-shared-volumes" />
-
-### Список общих томов
-
-`GET /api/shared-volumes?projectId=:projectId`
-
-```sh
-curl "https://lizard.build/api/shared-volumes?projectId=proj_123" -H "X-API-Key: $LIZARD_API_KEY"
+```http
+GET /api/shared-volumes?projectId=:projectId
 ```
 
-```json
-{
-  "volumes": [
-    {
-      "id": "svol8f2a1c9e0b7d6a53",
-      "name": "team",
-      "projectId": "proj_123",
-      "region": "us-east-1",
-      "sizeGb": 10,
-      "createdAt": "2026-12-25T10:00:00.000Z",
-      "attachments": [
-        { "id": "satt1d4e7f0a2b5c8e91", "volumeId": "svol8f2a1c9e0b7d6a53", "sandboxId": "brave-otter-k3f9", "path": "/mnt/team", "readOnly": false, "mounted": true, "createdAt": "2026-12-25T10:02:00.000Z" }
-      ]
-    }
-  ]
-}
+Возвращает `{"volumes": [...]}`. У каждого тома в `attachments` указано, к какому sandbox и по какому пути он подключён.
+
+```bash
+curl "https://lizard.build/api/shared-volumes?projectId=proj_123" \
+  -H "Authorization: Bearer $LIZARD_API_KEY"
 ```
 
-<span id="get-a-shared-volume" />
+### Получите общий том [#get-a-shared-volume]
 
-### Получение общего тома
-
-`GET /api/shared-volumes/:id`
-
-Добавляет к полям выше `allocatedBytes` (место, занятое на диске) и `state`.
-
-```sh
-curl https://lizard.build/api/shared-volumes/svol8f2a1c9e0b7d6a53 -H "X-API-Key: $LIZARD_API_KEY"
+```http
+GET /api/shared-volumes/:id
 ```
 
-<span id="delete-a-shared-volume" />
+Добавляет `state` и `allocatedBytes` — место, которое том занимает на диске.
 
-### Удаление общего тома
-
-`DELETE /api/shared-volumes/:id`
-
-```sh
-curl -X DELETE https://lizard.build/api/shared-volumes/svol8f2a1c9e0b7d6a53 -H "X-API-Key: $LIZARD_API_KEY"
+```bash
+curl https://lizard.build/api/shared-volumes/svol8f2a1c9e0b7d6a53 \
+  -H "Authorization: Bearer $LIZARD_API_KEY"
 ```
 
-```json
-{ "deleted": "svol8f2a1c9e0b7d6a53" }
+### Удалите общий том [#delete-a-shared-volume]
+
+```http
+DELETE /api/shared-volumes/:id
 ```
 
-`409` `SHARED_VOLUME_IN_USE`, пока том подключён: сначала отключите его.
+Сначала отключите его от всех sandbox.
 
-<span id="attach-a-shared-volume" />
+```bash
+curl -X DELETE https://lizard.build/api/shared-volumes/svol8f2a1c9e0b7d6a53 \
+  -H "Authorization: Bearer $LIZARD_API_KEY"
+```
 
-### Подключение общего тома
+### Подключите общий том [#attach-a-shared-volume]
 
-`POST /api/sandboxes/:id/shared-volumes`
+```http
+POST /api/sandboxes/:id/shared-volumes
+```
 
-Монтирует том в работающий sandbox.
+Sandbox должен работать и быть в том же проекте и регионе, что и том.
 
-| Имя | Тип | Обязательно | Значение |
+| Поле | Тип | По умолчанию | Что делает |
 |---|---|---|---|
-| `volumeId` | string | да | ID общего тома. |
-| `path` | string | да | Абсолютный путь монтирования, например `/mnt/team`. Не в системной папке (`/usr`, `/etc`, `/tmp`, ...) и не сами `/root` или `/home`. |
-| `readOnly` | boolean | нет | Монтировать только для чтения. |
+| `volumeId` | string | обязательно | Общий том |
+| `path` | string | обязательно | Куда примонтировать, например `/mnt/team` или `/home/team`: буквы, цифры и `._-/`. Системные папки, `/opt`, `/srv`, `/tmp` и скрытые папки не принимаются |
+| `readOnly` | boolean | `false` | Разрешить только чтение |
 
-```sh
-curl -X POST https://lizard.build/api/sandboxes/brave-otter-k3f9/shared-volumes \
-  -H "X-API-Key: $LIZARD_API_KEY" -H "Content-Type: application/json" \
+```bash
+curl -X POST https://lizard.build/api/sandboxes/$SB/shared-volumes \
+  -H "Authorization: Bearer $LIZARD_API_KEY" \
+  -H "Content-Type: application/json" \
   -d '{"volumeId": "svol8f2a1c9e0b7d6a53", "path": "/mnt/team"}'
 ```
 
-```json
-{ "id": "satt1d4e7f0a2b5c8e91", "volumeId": "svol8f2a1c9e0b7d6a53", "sandboxId": "brave-otter-k3f9", "path": "/mnt/team", "readOnly": false, "mounted": true, "createdAt": "2026-12-25T10:02:00.000Z" }
+Придёт 201 с данными подключения: `id`, `volumeId`, `sandboxId`, `path`, `readOnly`, `mounted`.
+
+### Получите список общих томов sandbox [#list-a-sandboxs-shared-volumes]
+
+```http
+GET /api/sandboxes/:id/shared-volumes
 ```
 
-`201` при успехе. Ошибки: `400` `INVALID_SHARED_VOLUME` (неверный путь), `409` `SANDBOX_NOT_RUNNING`, `409` `SHARED_VOLUME_RUNTIME`, `409` `SHARED_VOLUME_ATTACHED`, `409` `SHARED_VOLUME_REGION`, `502` `SHARED_VOLUME_MOUNT_FAILED`.
+Возвращает `{"attachments": [...]}`.
 
-<span id="list-a-sandboxs-shared-volumes" />
-
-### Список общих томов sandbox
-
-`GET /api/sandboxes/:id/shared-volumes`
-
-```sh
-curl https://lizard.build/api/sandboxes/brave-otter-k3f9/shared-volumes -H "X-API-Key: $LIZARD_API_KEY"
+```bash
+curl https://lizard.build/api/sandboxes/$SB/shared-volumes \
+  -H "Authorization: Bearer $LIZARD_API_KEY"
 ```
 
-```json
-{ "attachments": [ { "id": "satt1d4e7f0a2b5c8e91", "volumeId": "svol8f2a1c9e0b7d6a53", "sandboxId": "brave-otter-k3f9", "path": "/mnt/team", "readOnly": false, "mounted": true, "createdAt": "2026-12-25T10:02:00.000Z" } ] }
+### Отключите общий том [#detach-a-shared-volume]
+
+```http
+DELETE /api/sandboxes/:id/shared-volumes/:volumeId
 ```
 
-<span id="detach-a-shared-volume" />
+`:volumeId` — это ID тома или подключения.
 
-### Отключение общего тома
-
-`DELETE /api/sandboxes/:id/shared-volumes/:volumeId`
-
-```sh
-curl -X DELETE https://lizard.build/api/sandboxes/brave-otter-k3f9/shared-volumes/svol8f2a1c9e0b7d6a53 -H "X-API-Key: $LIZARD_API_KEY"
+```bash
+curl -X DELETE https://lizard.build/api/sandboxes/$SB/shared-volumes/svol8f2a1c9e0b7d6a53 \
+  -H "Authorization: Bearer $LIZARD_API_KEY"
 ```
 
-```json
-{ "detached": "satt1d4e7f0a2b5c8e91", "volumeId": "svol8f2a1c9e0b7d6a53", "unmounted": true }
+200 означает, что у sandbox больше нет доступа. 202 с `revokePending: true` означает, что Lizard ещё закрывает доступ.
+
+### Ошибки общих томов [#shared-volume-errors]
+
+| Статус | Код | Причина |
+|---|---|---|
+| 400 | `INVALID_SHARED_VOLUME` | Неверное имя, размер или путь |
+| 403 | `SHARED_VOLUME_SANDBOX_KEY` | С собственным ключом sandbox нельзя создавать, удалять, подключать и отключать тома |
+| 404 | `SHARED_VOLUME_NOT_FOUND` или нет | В этом проекте нет такого тома, или он не подключён к этому sandbox |
+| 400, 409 | `SHARED_VOLUME_REGION` | В регионе нет общих томов, или sandbox работает в другом регионе |
+| 409 | `SHARED_VOLUME_EXISTS` | Имя занято |
+| 409 | `SHARED_VOLUME_LIMIT` | Слишком много томов или GB в аккаунте либо слишком много томов у одного sandbox. См. [лимиты](/sandboxes/shared-volumes#limits-and-price) |
+| 409 | `SHARED_VOLUME_IN_USE` | Том ещё подключён к sandbox |
+| 409 | `SHARED_VOLUME_ATTACHED` | Том уже подключён к этому sandbox, или путь занят чем-то другим |
+| 409 | `SANDBOX_NOT_RUNNING` | Сначала возобновите sandbox |
+| 409 | `SHARED_VOLUME_NODE` | Этому sandbox том недоступен. Подключите его к новому sandbox |
+| 409 | `SHARED_VOLUME_RUNTIME` | Этот sandbox не может использовать общие тома |
+| 409 | `SHARED_VOLUME_BUSY` | Попробуйте снова |
+| 409 | `PROJECT_DELETED` | Проект в корзине |
+| 502 | `SHARED_VOLUME_MOUNT_FAILED` | Не удалось примонтировать том. Попробуйте снова |
+| 503 | `SHARED_VOLUME_UNAVAILABLE` | Общие тома в этом регионе сейчас недоступны |
+
+## Расписания [#schedules]
+
+[Расписание](/sandboxes/schedules) запускает в sandbox команду или промпт по времени. Оно будит sandbox на паузе и после запуска снова ставит его на паузу. Если пауза не удалась, об этом сказано в `error` запуска, а sandbox продолжает работать.
+
+### Создайте расписание [#create-a-schedule]
+
+```http
+POST /api/sandboxes/:id/schedules
 ```
 
-`200`, когда доступ sandbox снят; `202` с `revokePending: true`, если он ещё удаляется.
+Создайте его в первые 15 минут жизни sandbox. Передайте `every` или `cron` и `command` или `prompt`.
 
-<span id="schedules" />
-
-## Расписания
-
-Расписание запускает команду или промпт агенту в sandbox по таймеру. Каждый запуск пробуждает sandbox, если он на паузе, выполняется и снова ставит его на паузу (только файлы); sandbox, который уже работал, остаётся работать. Sandbox принимает новые расписания только в первые 15 минут после создания, поэтому сначала создайте sandbox, а затем его расписание. 50 расписаний на аккаунт; 5 неудачных запусков подряд выключают расписание.
-
-<span id="create-a-schedule" />
-
-### Создание расписания
-
-`POST /api/sandboxes/:id/schedules`
-
-| Имя | Тип | Обязательно | Значение |
+| Поле | Тип | По умолчанию | Что делает |
 |---|---|---|---|
-| `every` | string or integer | одно из | Интервал, например `"90s"`, `"5m"`, `"2h"`, `"1d"` (от 1 минуты до 30 дней). |
-| `cron` | string | одно из | Выражение cron, например `"0 9 * * mon-fri"`. |
-| `timezone` | string | нет | Для `cron`, например `Europe/Berlin`. По умолчанию `UTC`. |
-| `command` | string | одно из | Shell-команда, выполняется в `/workspace`. |
-| `prompt` | string | одно из | Промпт для агента; каждый запуск — новый диалог. |
-| `agent` | string | нет | С `prompt`: агент, например `codex` (по умолчанию) или `claude`. |
-| `model` | string | нет | С `prompt`: имя модели. |
-| `reasoningEffort` | string | нет | `minimal`, `low`, `medium`, `high`, `xhigh`. |
-| `timeoutSeconds` | integer | нет | Максимальная длительность запуска: от 10 до 21 600. По умолчанию 600. |
-| `name` | string | нет | Ваша метка, до 100 символов. |
-| `enabled` | boolean | нет | По умолчанию `true`. |
+| `every` | string или integer | нет | Как часто: `"90s"`, `"5m"`, `"2h"`, `"1d"`. От 1 минуты до 30 дней |
+| `cron` | string | нет | Выражение cron, например `"0 9 * * mon-fri"` |
+| `timezone` | string | `UTC` | Часовой пояс для `cron`, например `Europe/Berlin` |
+| `command` | string | нет | Команда shell, выполняется в `/workspace` |
+| `prompt` | string | нет | Промпт агенту. Каждый запуск — новый диалог |
+| `agent` | string | `codex` | Какой агент получает промпт |
+| `model` | string | из настроек агента | Модель для промпта |
+| `reasoningEffort` | string | из настроек агента | `minimal`, `low`, `medium`, `high` или `xhigh` |
+| `timeoutSeconds` | integer | `600` | Самый долгий запуск: от 10 до 21600 |
+| `name` | string | нет | До 100 символов |
+| `enabled` | boolean | `true` | `false` создаёт расписание выключенным |
 
-Укажите ровно одно из `every`/`cron` и одно из `command`/`prompt`.
-
-```sh
-curl -X POST https://lizard.build/api/sandboxes/brave-otter-k3f9/schedules \
-  -H "X-API-Key: $LIZARD_API_KEY" -H "Content-Type: application/json" \
+```bash
+curl -X POST https://lizard.build/api/sandboxes/$SB/schedules \
+  -H "Authorization: Bearer $LIZARD_API_KEY" \
+  -H "Content-Type: application/json" \
   -d '{"every": "10m", "command": "./report.sh"}'
 ```
+
+Поля в ответе, за которыми стоит следить:
 
 ```json
 {
   "id": "sch_9c41e2a7b05d3f86",
   "sandboxId": "brave-otter-k3f9",
-  "name": null,
-  "createdBy": "usr_123",
   "every": "10m",
-  "everySeconds": 600,
-  "cron": null,
-  "timezone": "UTC",
-  "kind": "command",
-  "prompt": null,
   "command": "./report.sh",
-  "agent": null,
-  "model": null,
-  "reasoningEffort": null,
-  "timeoutSeconds": 600,
-  "keepMemory": false,
   "enabled": true,
   "disabledReason": null,
   "nextRunAt": "2026-12-25T10:10:00.000Z",
-  "running": false,
-  "runningRunId": null,
   "lastRunAt": null,
   "lastStatus": null,
-  "consecutiveFailures": 0,
-  "skippedCount": 0,
-  "createdAt": "2026-12-25T10:00:05.000Z",
-  "updatedAt": "2026-12-25T10:00:05.000Z"
+  "consecutiveFailures": 0
 }
 ```
 
-`201` при создании. Ошибки: `400` `INVALID_SCHEDULE`, `409` `SCHEDULE_ONLY_AT_CREATE` (sandbox старше 15 минут), `400` `AGENT_NOT_IN_SANDBOX` (промпт для sandbox без этого агента), `400` `AGENT_NOT_CHOSEN` (sandbox создан с `agents`, где этого агента нет), `403` `ACCOUNT_SCOPE_REQUIRED` (расписание с промптом с ключом с ограниченной областью), `429` `SCHEDULE_LIMIT`.
+После пяти неудачных запусков подряд расписание выключается.
 
-<span id="check-a-schedule-before-creating-it" />
+| Статус | Код | Причина |
+|---|---|---|
+| 400 | `INVALID_SCHEDULE` | Одно из полей неверное |
+| 400 | `AGENT_NOT_IN_SANDBOX` | В sandbox нет этого агента |
+| 400 | `AGENT_NOT_CHOSEN` | Sandbox создан со списком `agents`, в котором нет этого агента |
+| 403 | `ACCOUNT_SCOPE_REQUIRED` | Для расписания с промптом нужен ключ без ограничения области доступа |
+| 409 | `SCHEDULE_ONLY_AT_CREATE` | Sandbox создан больше 15 минут назад |
+| 429 | `SCHEDULE_LIMIT` | У вас уже 50 расписаний |
 
-### Проверка расписания перед созданием
+### Сначала проверьте расписание [#check-a-schedule-first]
 
-`POST /api/sandbox-schedules/validate`
+```http
+POST /api/sandbox-schedules/validate
+```
 
-Принимает то же тело, что и [Создание расписания](#create-a-schedule), и проверяет его без sandbox, чтобы можно было отклонить неверное расписание до запуска платного sandbox.
+Принимает то же тело, что и [запрос на создание расписания](#create-a-schedule), но sandbox не нужен. Придёт `{"valid": true}` или 400, 403 либо 429 с причиной.
 
-```sh
+```bash
 curl -X POST https://lizard.build/api/sandbox-schedules/validate \
-  -H "X-API-Key: $LIZARD_API_KEY" -H "Content-Type: application/json" \
+  -H "Authorization: Bearer $LIZARD_API_KEY" \
+  -H "Content-Type: application/json" \
   -d '{"cron": "0 9 * * mon-fri", "timezone": "Europe/Berlin", "command": "./report.sh"}'
 ```
 
-```json
-{ "valid": true }
+### Получите список расписаний [#list-schedules]
+
+```http
+GET /api/sandbox-schedules
 ```
 
-<span id="list-schedules" />
+| Параметр запроса | По умолчанию | Что делает |
+|---|---|---|
+| `sandboxId` | все | Только этот sandbox |
+| `projectId` | все | Только этот проект |
 
-### Список расписаний
-
-`GET /api/sandbox-schedules`
-
-Все расписания, которые вам видны.
-
-| Имя | Тип | Обязательно | Значение |
-|---|---|---|---|
-| `sandboxId` | query | нет | Только расписания этого sandbox. |
-| `projectId` | query | нет | Только расписания этого проекта. |
-
-```sh
-curl "https://lizard.build/api/sandbox-schedules?sandboxId=brave-otter-k3f9" -H "X-API-Key: $LIZARD_API_KEY"
+```bash
+curl "https://lizard.build/api/sandbox-schedules?sandboxId=$SB" \
+  -H "Authorization: Bearer $LIZARD_API_KEY"
 ```
 
-```json
-{ "schedules": [ { "id": "sch_9c41e2a7b05d3f86", "sandboxId": "brave-otter-k3f9", "every": "10m", "kind": "command", "enabled": true } ] }
+Придёт `{"schedules": [...]}`. `GET /api/sandboxes/:id/schedules` отвечает так же для одного sandbox.
+
+### Получите расписание [#get-a-schedule]
+
+```http
+GET /api/sandbox-schedules/:sid
 ```
 
-`GET /api/sandboxes/:id/schedules` возвращает расписания одного sandbox в том же формате.
+Возвращает одно расписание.
 
-<span id="get-a-schedule" />
-
-### Получение расписания
-
-`GET /api/sandbox-schedules/:sid`
-
-```sh
-curl https://lizard.build/api/sandbox-schedules/sch_9c41e2a7b05d3f86 -H "X-API-Key: $LIZARD_API_KEY"
+```bash
+curl https://lizard.build/api/sandbox-schedules/sch_9c41e2a7b05d3f86 \
+  -H "Authorization: Bearer $LIZARD_API_KEY"
 ```
 
-<span id="update-a-schedule" />
+### Измените расписание [#update-a-schedule]
 
-### Изменение расписания
+```http
+PATCH /api/sandbox-schedules/:sid
+```
 
-`PATCH /api/sandbox-schedules/:sid`
+Передайте только те [поля расписания](#create-a-schedule), которые меняются. `{"enabled": false}` выключает расписание.
 
-Принимает любое поле из [Создания расписания](#create-a-schedule). `{"enabled": false}` выключает расписание; `{"enabled": true}` снова включает его.
-
-```sh
+```bash
 curl -X PATCH https://lizard.build/api/sandbox-schedules/sch_9c41e2a7b05d3f86 \
-  -H "X-API-Key: $LIZARD_API_KEY" -H "Content-Type: application/json" \
+  -H "Authorization: Bearer $LIZARD_API_KEY" \
+  -H "Content-Type: application/json" \
   -d '{"every": "30m"}'
 ```
 
-Возвращает изменённое расписание. `403` `SCHEDULE_CREATOR_ONLY`, если кто-то, кроме создателя, меняет расписание с промптом так, что оно будет запускаться (выключить, переименовать или удалить его может любой).
+Менять то, что запускает расписание с промптом, и включать его может только его автор. Остальные получают 403 с `SCHEDULE_CREATOR_ONLY`. Они по-прежнему могут выключить, переименовать или удалить его.
 
-<span id="delete-a-schedule" />
+### Удалите расписание [#delete-a-schedule]
 
-### Удаление расписания
-
-`DELETE /api/sandbox-schedules/:sid`
-
-```sh
-curl -X DELETE https://lizard.build/api/sandbox-schedules/sch_9c41e2a7b05d3f86 -H "X-API-Key: $LIZARD_API_KEY"
+```http
+DELETE /api/sandbox-schedules/:sid
 ```
 
-```json
-{ "id": "sch_9c41e2a7b05d3f86", "deleted": true }
+Sandbox остаётся.
+
+```bash
+curl -X DELETE https://lizard.build/api/sandbox-schedules/sch_9c41e2a7b05d3f86 \
+  -H "Authorization: Bearer $LIZARD_API_KEY"
 ```
 
-<span id="run-a-schedule-now" />
+### Запустите расписание сейчас [#run-a-schedule-now]
 
-### Запуск расписания сейчас
-
-`POST /api/sandbox-schedules/:sid/run`
-
-Ставит запуск в очередь в течение нескольких секунд и включает расписание.
-
-```sh
-curl -X POST https://lizard.build/api/sandbox-schedules/sch_9c41e2a7b05d3f86/run -H "X-API-Key: $LIZARD_API_KEY"
+```http
+POST /api/sandbox-schedules/:sid/run
 ```
 
-`202` с расписанием и `queued: true`. `409` `SCHEDULE_RUNNING` (с `runId`), пока предыдущий запуск ещё идёт.
+Ставит запуск в очередь и включает расписание. Придёт 202 с `queued: true` или, если запуск уже идёт, 409 с `SCHEDULE_RUNNING`. Для расписания с промптом это может сделать только его автор, с ключом без ограничения области доступа. Остальные получают 403 с `SCHEDULE_CREATOR_ONLY`.
 
-<span id="list-a-schedules-runs" />
+```bash
+curl -X POST https://lizard.build/api/sandbox-schedules/sch_9c41e2a7b05d3f86/run \
+  -H "Authorization: Bearer $LIZARD_API_KEY"
+```
 
-### Список запусков расписания
+### Получите список запусков [#list-runs]
 
-`GET /api/sandbox-schedules/:sid/runs`
+```http
+GET /api/sandbox-schedules/:sid/runs
+```
 
-| Имя | Тип | Обязательно | Значение |
-|---|---|---|---|
-| `limit` | query | нет | От 1 до 200. По умолчанию 20. |
+| Параметр запроса | По умолчанию | Что делает |
+|---|---|---|
+| `limit` | `20` | От 1 до 200 |
 
-```sh
-curl "https://lizard.build/api/sandbox-schedules/sch_9c41e2a7b05d3f86/runs?limit=5" -H "X-API-Key: $LIZARD_API_KEY"
+```bash
+curl "https://lizard.build/api/sandbox-schedules/sch_9c41e2a7b05d3f86/runs?limit=5" \
+  -H "Authorization: Bearer $LIZARD_API_KEY"
 ```
 
 ```json
@@ -1524,21 +1388,10 @@ curl "https://lizard.build/api/sandbox-schedules/sch_9c41e2a7b05d3f86/runs?limit
   "runs": [
     {
       "id": "run_5a0e3c7f19b2d846",
-      "scheduleId": "sch_9c41e2a7b05d3f86",
-      "sandboxId": "brave-otter-k3f9",
       "status": "succeeded",
-      "woke": true,
-      "slept": true,
-      "command": "./report.sh",
-      "prompt": null,
-      "agent": null,
       "startedAt": "2026-12-25T10:10:00.000Z",
-      "endedAt": "2026-12-25T10:10:04.000Z",
-      "finished": true,
       "durationMs": 4000,
       "exitCode": 0,
-      "promptId": null,
-      "conversationId": null,
       "output": "report written\n",
       "error": null
     }
@@ -1546,439 +1399,482 @@ curl "https://lizard.build/api/sandbox-schedules/sch_9c41e2a7b05d3f86/runs?limit
 }
 ```
 
-`GET /api/sandbox-schedules/runs?projectId=:projectId&limit=` возвращает последние запуски всех расписаний проекта в том же формате.
+У запуска с промптом есть ещё `promptId` и `conversationId`. Чтобы получить последние запуски в проекте, вызовите `GET /api/sandbox-schedules/runs?projectId=proj_123` с тем же `limit`. Удалённых sandbox там нет.
 
-<span id="agents-and-prompts" />
+## Агенты [#agents]
 
-## Агенты и промпты
+Отправляйте промпты [агенту для кода](/sandboxes/guides/background-agent) в работающем sandbox. Агент использует учётные данные, которые вы подключили к проекту этого sandbox, поэтому для их подключения и для отправки промпта нужен ключ без ограничения области доступа. С ограниченным ключом можно читать события, промпты и диалоги и прерывать агента.
 
-Отправляйте промпт агенту для кодинга (Codex, Claude Code, pi, OpenCode, Prime Agent, Gemini CLI, Grok), который работает внутри sandbox, с учётными данными агентов, подключёнными к проекту sandbox. Эти эндпоинты отклоняют API-ключи с ограниченной областью и токены OAuth-приложений, потому что запуск использует учётные данные проекта.
+### Получите список агентов и учётных данных [#list-agents-and-credentials]
 
-<span id="list-agents-and-credentials" />
-
-### Список агентов и учётных данных
-
-`GET /api/projects/:projectId/agents`
-
-Показывает, какие учётные данные подключены в проекте и какие агенты готовы к запуску.
-
-```sh
-curl https://lizard.build/api/projects/proj_123/agents -H "X-API-Key: $LIZARD_API_KEY"
+```http
+GET /api/projects/:projectId/agents
 ```
 
-```json
-{
-  "credentials": [
-    { "kind": "anthropic_key", "label": "Anthropic API key", "type": "key", "hint": null, "connected": true, "status": "connected", "account": "…a1b2", "plan": null }
-  ],
-  "harnesses": [
-    { "harness": "claude", "label": "Claude Code", "mode": "one", "accepts": ["claude", "anthropic_key", "openrouter_key"], "available": true, "authKind": null, "activeCredentials": ["anthropic_key"], "ready": true, "defaultModel": null, "defaultEffort": null }
-  ]
-}
+Возвращает `credentials` (что подключено) и `harnesses` (агенты). Агент с `ready: true` может принять промпт.
+
+```bash
+curl https://lizard.build/api/projects/proj_123/agents \
+  -H "Authorization: Bearer $LIZARD_API_KEY"
 ```
 
-<span id="connect-an-api-key" />
+### Подключите API-ключ [#connect-an-api-key]
 
-### Подключение API-ключа
+```http
+PUT /api/projects/:projectId/agents/credentials/:kind
+```
 
-`PUT /api/projects/:projectId/agents/credentials/:kind`
+`:kind` — это `openai_key`, `anthropic_key`, `openrouter_key`, `llmgateway_key`, `deepseek_key`, `moonshot_key`, `gemini_key`, `xai_key` или `claude` (токен подписки Claude). Войти в ChatGPT или Grok можно в дашборде или через [`lizard agents`](/cli/sandbox#lizard-agents).
 
-Сохраняет API-ключ провайдера для агентов проекта. `kind` — одно из `openai_key`, `anthropic_key`, `openrouter_key`, `llmgateway_key`, `deepseek_key`, `moonshot_key`, `gemini_key`, `xai_key` или `claude` (токен подписки Claude). Вход по подписке (ChatGPT, Gemini, Grok) выполняется в панели управления.
-
-| Имя | Тип | Обязательно | Значение |
+| Поле | Тип | По умолчанию | Что делает |
 |---|---|---|---|
-| `apiKey` | string | да | От 8 до 500 печатных символов. |
+| `apiKey` | string | обязательно | Ключ, от 8 до 500 символов |
 
-```sh
+```bash
 curl -X PUT https://lizard.build/api/projects/proj_123/agents/credentials/anthropic_key \
-  -H "X-API-Key: $LIZARD_API_KEY" -H "Content-Type: application/json" \
+  -H "Authorization: Bearer $LIZARD_API_KEY" \
+  -H "Content-Type: application/json" \
   -d '{"apiKey": "sk-ant-..."}'
 ```
 
-```json
-{ "kind": "anthropic_key", "connected": true, "account": "…a1b2" }
+### Отключите учётные данные [#disconnect-a-credential]
+
+```http
+DELETE /api/projects/:projectId/agents/credentials/:kind
 ```
 
-`DELETE /api/projects/:projectId/agents/credentials/:kind` отключает его (`{"kind", "disconnected": true}`; `409` `AGENT_SHARED_CREDENTIAL`, если его подключил другой участник).
+409 с `AGENT_SHARED_CREDENTIAL` означает, что их подключил другой участник. Отключить их может только он.
 
-<span id="send-a-prompt" />
+```bash
+curl -X DELETE https://lizard.build/api/projects/proj_123/agents/credentials/anthropic_key \
+  -H "Authorization: Bearer $LIZARD_API_KEY"
+```
 
-### Отправка промпта
+### Задайте настройки агента по умолчанию [#set-an-agents-defaults]
 
-`POST /api/sandboxes/:id/prompt`
+```http
+PUT /api/projects/:projectId/agents/harnesses/:harness
+```
 
-Запускает ход агента в работающем sandbox и сразу отвечает; следите за ним через [Список событий агента](#list-agent-events).
+`:harness` — это агент: `codex`, `claude`, `pi`, `opencode`, `prime`, `gemini` или `grok`.
 
-| Имя | Тип | Обязательно | Значение |
+| Поле | Тип | Что делает |
+|---|---|---|
+| `authKind` | string или null | Какие учётные данные использовать в первую очередь. Если они не подключены, агент берёт другие из тех, что он принимает. pi, OpenCode и Prime Agent используют все подходящие |
+| `defaultModel` | string или null | Модель, если в промпте она не указана |
+| `defaultEffort` | string или null | Глубина рассуждений, если в промпте она не указана |
+
+```bash
+curl -X PUT https://lizard.build/api/projects/proj_123/agents/harnesses/codex \
+  -H "Authorization: Bearer $LIZARD_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{"authKind": "openai_key", "defaultEffort": "high"}'
+```
+
+### Отправьте промпт [#send-a-prompt]
+
+```http
+POST /api/sandboxes/:id/prompt
+```
+
+Отвечает сразу. Чтобы следить за работой, [читайте события](#read-agent-events).
+
+| Поле | Тип | По умолчанию | Что делает |
 |---|---|---|---|
-| `prompt` | string | да | До 100 000 символов. |
-| `provider` | string | нет | Агент: `codex` (по умолчанию), `claude`, `pi`, `opencode`, `prime`, `gemini`, `grok`. |
-| `model` | string | нет | Имя модели; `provider/model` для pi, OpenCode и Prime Agent. |
-| `reasoningEffort` | string | нет | `minimal`, `low`, `medium`, `high`, `xhigh`. |
-| `conversationId` | string | нет | Продолжить этот диалог (`conv_` и 16 шестнадцатеричных символов). |
-| `new` | boolean | нет | Начать новый диалог. |
-| `cwd` | string | нет | Абсолютный путь рабочей папки агента. |
+| `prompt` | string | обязательно | До 100 000 символов |
+| `provider` | string | `codex` | Агент: `codex`, `claude`, `pi`, `opencode`, `prime`, `gemini` или `grok` |
+| `model` | string | ваше значение по умолчанию для этого агента в проекте | Для pi, OpenCode и Prime Agent используйте формат `provider/model` |
+| `reasoningEffort` | string | ваше значение по умолчанию для этого агента в проекте | `minimal`, `low`, `medium`, `high` или `xhigh` |
+| `conversationId` | string | нет | Продолжить этот диалог |
+| `new` | boolean | `false` | Начать новый диалог |
+| `cwd` | string | `/workspace` | Где работает агент, абсолютный путь |
 
-```sh
-curl -X POST https://lizard.build/api/sandboxes/brave-otter-k3f9/prompt \
-  -H "X-API-Key: $LIZARD_API_KEY" -H "Content-Type: application/json" \
+```bash
+curl -X POST https://lizard.build/api/sandboxes/$SB/prompt \
+  -H "Authorization: Bearer $LIZARD_API_KEY" \
+  -H "Content-Type: application/json" \
   -d '{"provider": "claude", "prompt": "Add tests for src/parser.ts and run them"}'
 ```
 
 ```json
-{ "promptId": "prompt_7a4b9c40d1a5f386", "conversationId": "conv_3a8d0f61c2e94b75", "status": "running" }
+{
+  "promptId": "prompt_7a4b9c40d1a5f386",
+  "conversationId": "conv_3a8d0f61c2e94b75",
+  "status": "running"
+}
 ```
 
-`202` при успехе; `status` — `running` или `queued`, если диалог ещё занят предыдущим промптом. Ошибки: `400` — неизвестный агент, `400` `AGENT_NOT_IN_SANDBOX` (в шаблоне sandbox нет такого агента; в ответе есть `template` и `agent`), `400` `AGENT_NOT_CHOSEN` (sandbox создан с `agents`, где этого агента нет), `403` для ключа с ограниченной областью или токена OAuth и ошибка учётных данных, если для агента не подключены учётные данные.
+Статус будет `queued`, если в этом диалоге ещё выполняется предыдущий промпт.
 
-<span id="list-agent-events" />
+| Статус | Код | Причина |
+|---|---|---|
+| 400 | `AGENT_NOT_IN_SANDBOX` | В sandbox нет этого агента |
+| 400 | `AGENT_NOT_CHOSEN` | Sandbox создан со списком `agents`, в котором нет этого агента |
+| 400 | нет | Неизвестный агент, или одно из полей неверное |
+| 403 | `ACCOUNT_SCOPE_REQUIRED` | У ключа ограничена область доступа |
+| 4xx | начинается с `AGENT_` | Для этого агента не подключены рабочие учётные данные |
 
-### Список событий агента
+### Прочитайте события агента [#read-agent-events]
 
-`GET /api/sandboxes/:id/events`
+```http
+GET /api/sandboxes/:id/events
+```
 
-Возвращает события агента (сообщения, вызовы инструментов, результаты) после порядкового номера. Опрашивайте его: передавайте полученное значение `next` как `after`.
+Возвращает сообщения, вызовы инструментов и результаты. Чтобы читать дальше, передайте полученный `next` как `after`.
 
-| Имя | Тип | Обязательно | Значение |
-|---|---|---|---|
-| `after` | query | нет | Порядковый номер, после которого читать. По умолчанию `0`. |
-| `conversationId` | query | нет | Только этот диалог. |
-| `limit` | query | нет | До 9999. По умолчанию 200. |
+| Параметр запроса | По умолчанию | Что делает |
+|---|---|---|
+| `after` | `0` | Читать после этого номера |
+| `conversationId` | все | Только этот диалог |
+| `limit` | `200` | До 1000 событий в ответе |
 
-```sh
-curl "https://lizard.build/api/sandboxes/brave-otter-k3f9/events?after=0&conversationId=conv_3a8d0f61c2e94b75&limit=500" \
-  -H "X-API-Key: $LIZARD_API_KEY"
+```bash
+curl "https://lizard.build/api/sandboxes/$SB/events?after=0&limit=500" \
+  -H "Authorization: Bearer $LIZARD_API_KEY"
 ```
 
 ```json
 {
   "events": [
-    { "seq": 1, "ts": "2026-12-25T10:20:00.000Z", "type": "prompt", "conversationId": "conv_3a8d0f61c2e94b75", "promptId": "prompt_7a4b9c40d1a5f386", "provider": "claude", "text": "Add tests for src/parser.ts and run them" },
-    { "seq": 2, "ts": "2026-12-25T10:20:03.000Z", "type": "tool_call", "conversationId": "conv_3a8d0f61c2e94b75", "promptId": "prompt_7a4b9c40d1a5f386", "tool": "Bash", "input": "npm test" },
-    { "seq": 3, "ts": "2026-12-25T10:20:09.000Z", "type": "tool_result", "conversationId": "conv_3a8d0f61c2e94b75", "promptId": "prompt_7a4b9c40d1a5f386", "output": "4 passing", "status": "completed" },
-    { "seq": 4, "ts": "2026-12-25T10:20:15.000Z", "type": "finished", "conversationId": "conv_3a8d0f61c2e94b75", "promptId": "prompt_7a4b9c40d1a5f386", "text": "Added 4 tests; all pass." }
+    {
+      "seq": 2,
+      "type": "tool_call",
+      "conversationId": "conv_3a8d0f61c2e94b75",
+      "promptId": "prompt_7a4b9c40d1a5f386",
+      "tool": "Bash",
+      "input": "npm test"
+    },
+    {
+      "seq": 4,
+      "type": "finished",
+      "conversationId": "conv_3a8d0f61c2e94b75",
+      "promptId": "prompt_7a4b9c40d1a5f386",
+      "text": "Added 4 tests; all pass."
+    }
   ],
   "next": 4
 }
 ```
 
-`type` — одно из `prompt`, `queued`, `running`, `response`, `tool_call`, `tool_result`, `finished`, `interrupted`, `failed`. Ход заканчивается событием `finished`, `interrupted` или `failed`.
+Типы событий: `prompt`, `queued`, `running`, `response`, `tool_call`, `tool_result`, `finished`, `interrupted` и `failed`. Промпт завершается одним из последних трёх.
 
-<span id="get-a-prompts-status" />
+### Получите статус промпта [#get-a-prompts-status]
 
-### Получение статуса промпта
-
-`GET /api/sandboxes/:id/prompts/:promptId`
-
-```sh
-curl https://lizard.build/api/sandboxes/brave-otter-k3f9/prompts/prompt_7a4b9c40d1a5f386 -H "X-API-Key: $LIZARD_API_KEY"
+```http
+GET /api/sandboxes/:id/prompts/:promptId
 ```
 
-```json
-{ "prompt": { "promptId": "prompt_7a4b9c40d1a5f386", "conversationId": "conv_3a8d0f61c2e94b75", "status": "finished", "model": null, "preview": "Add tests for src/parser.ts and run them" } }
+Возвращает `prompt` с его `status`: `queued`, `running`, `finished`, `interrupted` или `failed`.
+
+```bash
+curl https://lizard.build/api/sandboxes/$SB/prompts/prompt_7a4b9c40d1a5f386 \
+  -H "Authorization: Bearer $LIZARD_API_KEY"
 ```
 
-`status` — `queued`, `running`, `finished`, `interrupted` или `failed`.
+### Получите список диалогов [#list-conversations]
 
-<span id="list-conversations" />
-
-### Список диалогов
-
-`GET /api/sandboxes/:id/conversations`
-
-```sh
-curl https://lizard.build/api/sandboxes/brave-otter-k3f9/conversations -H "X-API-Key: $LIZARD_API_KEY"
+```http
+GET /api/sandboxes/:id/conversations
 ```
 
-```json
-{
-  "conversations": [
-    { "id": "conv_3a8d0f61c2e94b75", "provider": "claude", "updatedAt": "2026-12-25T10:21:00.000Z", "preview": "Add tests for src/parser.ts", "prompts": 1, "running": true, "lastModel": null }
-  ]
-}
+Возвращает `conversations`, у каждого есть `id`, `provider`, `updatedAt`, `preview`, `prompts` и `running`.
+
+```bash
+curl https://lizard.build/api/sandboxes/$SB/conversations \
+  -H "Authorization: Bearer $LIZARD_API_KEY"
 ```
 
-<span id="interrupt-an-agent" />
+### Прервите агента [#interrupt-an-agent]
 
-### Прерывание агента
+```http
+POST /api/sandboxes/:id/interrupt
+```
 
-`POST /api/sandboxes/:id/interrupt`
-
-Останавливает текущий ход агента.
-
-| Имя | Тип | Обязательно | Значение |
+| Поле | Тип | По умолчанию | Что делает |
 |---|---|---|---|
-| `conversationId` | string | нет | Только этот диалог. Если не указан — все текущие. |
+| `conversationId` | string | все | Остановить только этот диалог. Без этого поля или с ID в неверном формате Lizard останавливает их все и убирает промпты из очереди |
 
-```sh
-curl -X POST https://lizard.build/api/sandboxes/brave-otter-k3f9/interrupt \
-  -H "X-API-Key: $LIZARD_API_KEY" -H "Content-Type: application/json" \
+```bash
+curl -X POST https://lizard.build/api/sandboxes/$SB/interrupt \
+  -H "Authorization: Bearer $LIZARD_API_KEY" \
+  -H "Content-Type: application/json" \
   -d '{"conversationId": "conv_3a8d0f61c2e94b75"}'
 ```
 
-```json
-{ "interrupted": ["conv_3a8d0f61c2e94b75"] }
+Остановленные диалоги приходят в `interrupted`.
+
+## Окружения [#environments]
+
+[Окружение](/sandboxes/environments) — это то, с чем запускаются новые sandbox и браузеры проекта: переменные, инструкции для агентов и токен GitHub. В каждом проекте есть `default`. У остальных окружений свои переменные и свой токен, а файлы инструкций они берут из `default`, пока у них нет своих. На работающие sandbox влияет только [замена или удаление токена](#set-a-github-token).
+
+### Получите окружение по умолчанию [#get-the-default-environment]
+
+```http
+GET /api/projects/:id/sandbox-environment
 ```
 
-<span id="sandbox-environments" />
+Возвращает `variables` — массив из `{"key", "value"}` — и `instructions` с `claudeMd` и `agentsMd`.
 
-## Окружения sandbox
-
-То, с чем запускается каждый новый sandbox проекта: переменные, файлы инструкций для агентов (`CLAUDE.md`, `AGENTS.md`) и доступ к GitHub. У именованного окружения свои переменные и свой токен GitHub, а файлы инструкций оно берёт из окружения по умолчанию, пока у него нет своих. Создание выбирает одно из них через `environment` (см. [Создание sandbox](#create-a-sandbox)). Переменные хранятся в зашифрованном виде. Более поздние изменения переменных и инструкций не доходят до уже существующих sandbox.
-
-<span id="get-the-default-environment" />
-
-### Получение окружения по умолчанию
-
-`GET /api/projects/:id/sandbox-environment`
-
-```sh
-curl https://lizard.build/api/projects/proj_123/sandbox-environment -H "X-API-Key: $LIZARD_API_KEY"
+```bash
+curl https://lizard.build/api/projects/proj_123/sandbox-environment \
+  -H "Authorization: Bearer $LIZARD_API_KEY"
 ```
 
-```json
-{
-  "variables": [ { "key": "DATABASE_URL", "value": "postgres://..." } ],
-  "instructions": { "claudeMd": "Run tests with npm test.", "agentsMd": null },
-  "github": null
-}
+### Задайте переменные по умолчанию [#set-default-variables]
+
+```http
+PUT /api/projects/:id/sandbox-environment/variables
 ```
 
-<span id="set-default-variables" />
+В теле запроса только изменения. Строка до 32 768 символов задаёт переменную, `null` удаляет её, остальные не меняются. В окружении может быть до 200 переменных.
 
-### Задание переменных по умолчанию
-
-`PUT /api/projects/:id/sandbox-environment/variables`
-
-Тело — объект изменений: `{"KEY": "value"}` задаёт, `{"KEY": null}` удаляет, остальные ключи остаются как есть.
-
-```sh
+```bash
 curl -X PUT https://lizard.build/api/projects/proj_123/sandbox-environment/variables \
-  -H "X-API-Key: $LIZARD_API_KEY" -H "Content-Type: application/json" \
-  -d '{"DATABASE_URL": "postgres://...", "OLD_TOKEN": null}'
+  -H "Authorization: Bearer $LIZARD_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{"API_URL": "https://api.example.com", "OLD_TOKEN": null}'
 ```
 
-```json
-{ "ok": true }
+### Задайте инструкции для агентов [#set-agent-instructions]
+
+```http
+PUT /api/projects/:id/sandbox-environment/instructions
 ```
 
-<span id="set-agent-instructions" />
+| Поле | Тип | Что делает |
+|---|---|---|
+| `claudeMd` | string или null | `~/.claude/CLAUDE.md` для Claude Code, до 32 KB. `null` удаляет файл |
+| `agentsMd` | string или null | `AGENTS.md` для Codex, Grok, OpenCode, pi и Prime Agent, до 32 KB. `null` удаляет файл |
 
-### Задание инструкций для агентов
-
-`PUT /api/projects/:id/sandbox-environment/instructions`
-
-Записывает файлы инструкций уровня пользователя, которые получают новые sandbox (`~/.claude/CLAUDE.md` и `AGENTS.md` для Codex, Grok, OpenCode, pi и Prime Agent). До 32 KB каждый.
-
-| Имя | Тип | Обязательно | Значение |
-|---|---|---|---|
-| `claudeMd` | string or null | нет | Текст `CLAUDE.md`; `null` или `""` удаляет его. |
-| `agentsMd` | string or null | нет | Текст `AGENTS.md`; `null` или `""` удаляет его. |
-
-```sh
+```bash
 curl -X PUT https://lizard.build/api/projects/proj_123/sandbox-environment/instructions \
-  -H "X-API-Key: $LIZARD_API_KEY" -H "Content-Type: application/json" \
-  -d '{"claudeMd": "Run tests with npm test before you finish."}'
+  -H "Authorization: Bearer $LIZARD_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{"claudeMd": "Run npm test before you finish."}'
 ```
 
-```json
-{ "ok": true }
+### Получите список окружений [#list-environments]
+
+```http
+GET /api/projects/:id/sandbox-environments
 ```
 
-<span id="list-environments" />
+Возвращает `environments`, первым идёт окружение по умолчанию. У каждого есть:
 
-### Список окружений
+| Поле | Что это |
+|---|---|
+| `id`, `name` | `default` — это ID окружения по умолчанию |
+| `default` | `true` для окружения по умолчанию |
+| `variables`, `variableCount` | Имена переменных без значений и их количество |
+| `instructions` | `claudeMd` и `agentsMd`: `true`, если у окружения есть свой файл |
+| `githubToken` | `null` или [владелец, срок действия и репозитории токена](#set-a-github-token), но никогда не сам токен. Для ограниченного ключа — пустой объект |
+| `updatedAt` | Время последнего изменения в миллисекундах или `null` |
 
-`GET /api/projects/:id/sandbox-environments`
-
-```sh
-curl https://lizard.build/api/projects/proj_123/sandbox-environments -H "X-API-Key: $LIZARD_API_KEY"
+```bash
+curl https://lizard.build/api/projects/proj_123/sandbox-environments \
+  -H "Authorization: Bearer $LIZARD_API_KEY"
 ```
 
-```json
-{
-  "environments": [
-    { "id": "default", "name": "Default", "default": true, "variableCount": 1, "variables": ["DATABASE_URL"], "instructions": { "claudeMd": true, "agentsMd": false }, "githubToken": null, "updatedAt": 1798178400000 },
-    { "id": "senv_4c1f9a0e7b2d6538aa", "name": "staging", "default": false, "variableCount": 1, "variables": ["API_URL"], "instructions": { "claudeMd": false, "agentsMd": false }, "githubToken": null, "updatedAt": 1798178500000 }
-  ],
-  "canCreate": true
-}
+### Создайте окружение [#create-an-environment]
+
+```http
+POST /api/projects/:id/sandbox-environments
 ```
 
-В `variables` — имена, но не значения. `instructions` показывает, какие собственные файлы есть у окружения. `githubToken` — `null` либо владелец, срок и репозитории токена, но не сам токен.
+В проекте может быть 20 окружений, не считая окружения по умолчанию.
 
-<span id="create-an-environment" />
-
-### Создание окружения
-
-`POST /api/projects/:id/sandbox-environments`
-
-| Имя | Тип | Обязательно | Значение |
+| Поле | Тип | По умолчанию | Что делает |
 |---|---|---|---|
-| `name` | string | да | До 40 символов; `none` и `default` зарезервированы. |
-| `copyFrom` | string | нет | Начать с переменных другого окружения (`default`, имя или ID). Из именованного копируются и файлы инструкций. Токен GitHub не копируется никогда. |
+| `name` | string | обязательно | Буквы, цифры, пробелы, `.`, `_` и `-`, до 40 символов. Первой идёт буква или цифра. Нельзя `none`, `default` и имена, которые начинаются с `senv_` |
+| `copyFrom` | string | нет | Скопировать переменные из `default` или из другого окружения. Из другого окружения копируются и файлы инструкций. Токен GitHub не копируется никогда |
 
-```sh
+```bash
 curl -X POST https://lizard.build/api/projects/proj_123/sandbox-environments \
-  -H "X-API-Key: $LIZARD_API_KEY" -H "Content-Type: application/json" \
+  -H "Authorization: Bearer $LIZARD_API_KEY" \
+  -H "Content-Type: application/json" \
   -d '{"name": "staging", "copyFrom": "default"}'
 ```
 
-```json
-{ "id": "senv_4c1f9a0e7b2d6538aa", "name": "staging", "default": false, "variables": [ { "key": "DATABASE_URL", "value": "postgres://..." } ] }
+### Получите окружение [#get-an-environment]
+
+```http
+GET /api/projects/:id/sandbox-environments/:envId
 ```
 
-`201` при создании. 20 окружений на проект.
+`:envId` — это ID или имя. Возвращает `variables` со значениями и `instructions` с собственными файлами: `null` означает, что используется файл из `default`. Для окружения по умолчанию есть [отдельный endpoint](#get-the-default-environment).
 
-<span id="get-an-environment" />
-
-### Получение окружения
-
-`GET /api/projects/:id/sandbox-environments/:envId`
-
-`envId` — ID или имя окружения.
-
-```sh
-curl https://lizard.build/api/projects/proj_123/sandbox-environments/staging -H "X-API-Key: $LIZARD_API_KEY"
+```bash
+curl https://lizard.build/api/projects/proj_123/sandbox-environments/staging \
+  -H "Authorization: Bearer $LIZARD_API_KEY"
 ```
 
-```json
-{ "id": "senv_4c1f9a0e7b2d6538aa", "name": "staging", "default": false, "instructions": { "claudeMd": null, "agentsMd": null }, "variables": [ { "key": "API_URL", "value": "https://staging.example.com" } ] }
+### Задайте переменные в окружении [#set-an-environments-variables]
+
+```http
+PUT /api/projects/:id/sandbox-environments/:envId/variables
 ```
 
-В `instructions` — собственные файлы окружения. `null`: оно использует файл окружения по умолчанию.
+Тело запроса устроено так же, как для [переменных по умолчанию](#set-default-variables).
 
-`404` `SANDBOX_ENVIRONMENT_NOT_FOUND`; `400` `SANDBOX_ENVIRONMENT_DEFAULT` для `default` (используйте эндпоинты окружения по умолчанию).
-
-<span id="set-an-environments-variables" />
-
-### Задание переменных окружения
-
-`PUT /api/projects/:id/sandbox-environments/:envId/variables`
-
-То же тело, что в [Задании переменных по умолчанию](#set-default-variables).
-
-```sh
+```bash
 curl -X PUT https://lizard.build/api/projects/proj_123/sandbox-environments/staging/variables \
-  -H "X-API-Key: $LIZARD_API_KEY" -H "Content-Type: application/json" \
+  -H "Authorization: Bearer $LIZARD_API_KEY" \
+  -H "Content-Type: application/json" \
   -d '{"API_URL": "https://staging.example.com"}'
 ```
 
-```json
-{ "ok": true }
+### Задайте инструкции в окружении [#set-an-environments-instructions]
+
+```http
+PUT /api/projects/:id/sandbox-environments/:envId/instructions
 ```
 
-<span id="set-an-environments-instructions" />
+Тело запроса устроено так же, как для [инструкций для агентов](#set-agent-instructions). `null` удаляет файл, и окружение снова использует файл из `default`.
 
-### Задание инструкций окружения
-
-`PUT /api/projects/:id/sandbox-environments/:envId/instructions`
-
-То же тело, что и в [Задании инструкций для агентов](#set-agent-instructions). `null` возвращает файл окружения по умолчанию.
-
-```sh
-curl -X PUT https://lizard.build/api/projects/proj_123/sandbox-environments/staging/instructions \
-  -H "X-API-Key: $LIZARD_API_KEY" -H "Content-Type: application/json" \
+```bash
+curl -X PUT \
+  https://lizard.build/api/projects/proj_123/sandbox-environments/staging/instructions \
+  -H "Authorization: Bearer $LIZARD_API_KEY" \
+  -H "Content-Type: application/json" \
   -d '{"claudeMd": "The database here is a copy. You may change it."}'
 ```
 
-```json
-{ "ok": true }
+### Задайте токен GitHub [#set-a-github-token]
+
+```http
+PUT /api/projects/:id/sandbox-environments/:envId/github-token
 ```
 
-<span id="set-an-environments-github-token" />
+Сохраняет personal access token GitHub в одном окружении, чтобы в его новых sandbox для [`git` и `gh`](/sandboxes/environments#github) уже был выполнен вход. Здесь `:envId` может быть `default`. Для трёх endpoint с токеном нужен ключ без ограничения области доступа.
 
-### Задание токена GitHub для окружения
-
-`PUT /api/projects/:id/sandbox-environments/:envId/github-token`
-
-Сохраняет personal access token GitHub, чтобы в новых sandbox с этим окружением был выполнен вход в `git` и `gh`. Здесь `envId` может быть `default`. Нужен API-ключ без ограничений области.
-
-| Имя | Тип | Обязательно | Значение |
+| Поле | Тип | По умолчанию | Что делает |
 |---|---|---|---|
-| `token` | string | нет | Токен, который начинается с `github_pat_` или `ghp_`. В первый раз обязателен. |
-| `repoIds` | integer[] | нет | ID на GitHub до 10 репозиториев, которые клонируются в `/workspace/<name>` новых sandbox. |
+| `token` | string | сохранённый | Токен fine-grained (`github_pat_…`) или classic (`ghp_…`). Lizard проверяет его через GitHub |
+| `repoIds` | integer[] | сохранённые | ID репозиториев на GitHub, до 10, которые нужно клонировать в `/workspace/<name>` новых sandbox |
 
-```sh
-curl -X PUT https://lizard.build/api/projects/proj_123/sandbox-environments/staging/github-token \
-  -H "X-API-Key: $LIZARD_API_KEY" -H "Content-Type: application/json" \
+Передайте одно поле или оба. Работающие sandbox со старым токеном получат новый в течение минуты.
+
+```bash
+curl -X PUT \
+  https://lizard.build/api/projects/proj_123/sandbox-environments/staging/github-token \
+  -H "Authorization: Bearer $LIZARD_API_KEY" \
+  -H "Content-Type: application/json" \
   -d '{"token": "github_pat_..."}'
 ```
 
-В ответе есть `login`, `kind`, `expiresAt`, `scopes`, `repos` и `updatedAt`, но не сам токен. Работающие sandbox с прежним токеном получают новый в течение минуты. Ошибки: `400` `GITHUB_TOKEN_KIND`, `400` `GITHUB_TOKEN_INVALID`, `400` `GITHUB_TOKEN_REPOS` (больше 10 репозиториев или такой, к которому у токена нет доступа), `400` `GITHUB_TOKEN_MISSING`, `502` `GITHUB_UNAVAILABLE`.
+Возвращает `login` (владелец токена), `kind`, `expiresAt`, `scopes`, `repos` и `updatedAt`. Сам токен не возвращает ни один endpoint.
 
-`GET …/github-token/repos` возвращает репозитории, доступные токену, до 500: `{"repos": [{"id", "fullName", "private"}], "more": false}`. `DELETE …/github-token` удаляет токен из окружения и в течение минуты — из его работающих sandbox. Токен действует, пока вы не удалите его на GitHub.
+### Получите список репозиториев токена GitHub [#list-the-repositories-of-a-github-token]
 
-<span id="rename-an-environment" />
+```http
+GET /api/projects/:id/sandbox-environments/:envId/github-token/repos
+```
 
-### Переименование окружения
+Возвращает `repos`, у каждого есть `id`, `fullName` и `private`. `more: true` означает, что токену доступны не только 500 репозиториев из списка, но и другие.
 
-`PATCH /api/projects/:id/sandbox-environments/:envId`
+```bash
+curl \
+  https://lizard.build/api/projects/proj_123/sandbox-environments/staging/github-token/repos \
+  -H "Authorization: Bearer $LIZARD_API_KEY"
+```
 
-```sh
+### Удалите токен GitHub [#delete-a-github-token]
+
+```http
+DELETE /api/projects/:id/sandbox-environments/:envId/github-token
+```
+
+Работающие sandbox теряют токен в течение минуты. На GitHub он действует, пока вы не удалите его там.
+
+```bash
+curl -X DELETE \
+  https://lizard.build/api/projects/proj_123/sandbox-environments/staging/github-token \
+  -H "Authorization: Bearer $LIZARD_API_KEY"
+```
+
+### Переименуйте окружение [#rename-an-environment]
+
+```http
+PATCH /api/projects/:id/sandbox-environments/:envId
+```
+
+Передайте новое `name`.
+
+```bash
 curl -X PATCH https://lizard.build/api/projects/proj_123/sandbox-environments/staging \
-  -H "X-API-Key: $LIZARD_API_KEY" -H "Content-Type: application/json" \
+  -H "Authorization: Bearer $LIZARD_API_KEY" \
+  -H "Content-Type: application/json" \
   -d '{"name": "preview"}'
 ```
 
-<span id="delete-an-environment" />
+### Удалите окружение [#delete-an-environment]
 
-### Удаление окружения
-
-`DELETE /api/projects/:id/sandbox-environments/:envId`
-
-Sandbox, уже созданные с ним, сохраняют свои переменные и теряют его токен GitHub.
-
-```sh
-curl -X DELETE https://lizard.build/api/projects/proj_123/sandbox-environments/preview -H "X-API-Key: $LIZARD_API_KEY"
+```http
+DELETE /api/projects/:id/sandbox-environments/:envId
 ```
 
-```json
-{ "ok": true, "id": "senv_4c1f9a0e7b2d6538aa", "deleted": true }
+У sandbox, запущенных с ним, переменные остаются, а его токен GitHub пропадает.
+
+```bash
+curl -X DELETE https://lizard.build/api/projects/proj_123/sandbox-environments/preview \
+  -H "Authorization: Bearer $LIZARD_API_KEY"
 ```
 
-<span id="proxy" />
+### Ошибки окружений [#environment-errors]
 
-## Прокси
+| Статус | Код | Причина |
+|---|---|---|
+| 404 | `SANDBOX_ENVIRONMENT_NOT_FOUND` | Нет окружения с таким ID или именем |
+| 400 | `SANDBOX_ENVIRONMENT_DEFAULT` | У `default` свои endpoint |
+| 400 | `SANDBOX_ENVIRONMENT_NAME` | Это имя использовать нельзя |
+| 400 | `SANDBOX_ENVIRONMENT_LIMIT` | В проекте уже 20 окружений |
+| 409 | `SANDBOX_ENVIRONMENT_EXISTS` | Имя занято |
+| 400 | `GITHUB_TOKEN_KIND` | Это не personal access token: он начинается с `github_pat_` или `ghp_` |
+| 400 | `GITHUB_TOKEN_INVALID` | GitHub не принял токен. Он неверный, истёк или удалён |
+| 400 | `GITHUB_TOKEN_REPOS` | Больше 10 репозиториев, или один из них токену недоступен |
+| 400, 404 | `GITHUB_TOKEN_MISSING` | В окружении ещё нет токена |
+| 403 | `ACCOUNT_SCOPE_REQUIRED` | Для endpoint с токеном нужен ключ без ограничения области доступа |
+| 502 | `GITHUB_UNAVAILABLE` | GitHub не ответил. Попробуйте снова |
 
-Каждое исходящее TCP-соединение sandbox может идти через указанный вами прокси (`http://`, `https://` или `socks5://`, при необходимости с `user:pass@`). Программам в sandbox не нужна настройка, и они не могут обойти прокси. Если прокси недоступен или отклоняет пароль, соединение не устанавливается; прямое соединение никогда не используется взамен. UDP (DNS, QUIC) через прокси не идёт. Прокси сохраняется при паузе и возобновлении и копируется в fork; API показывает его без пароля. Задайте его при создании через `proxy` или измените на работающем sandbox.
+## Прокси [#proxy]
 
-<span id="set-the-proxy" />
+Sandbox может отправлять все исходящие соединения TCP через ваш прокси. Программам в нём ничего настраивать не нужно. Если прокси не работает, соединения завершаются ошибкой. DNS и другой трафик UDP через него не идут. Чтобы задать прокси с самого начала, передайте `proxy`, когда [создаёте sandbox](#create-a-sandbox).
 
-### Задание прокси
+### Задайте прокси [#set-the-proxy]
 
-`PUT /api/sandboxes/:id/proxy`
+```http
+PUT /api/sandboxes/:id/proxy
+```
 
-| Имя | Тип | Обязательно | Значение |
+| Поле | Тип | По умолчанию | Что делает |
 |---|---|---|---|
-| `proxy` | string | да | URL прокси, до 2048 символов. |
+| `proxy` | string | обязательно | `http://`, `https://` или `socks5://`, публичный хост и порт, при необходимости с `user:pass@`. Без пути и параметров запроса. До 2048 символов |
 
-```sh
-curl -X PUT https://lizard.build/api/sandboxes/brave-otter-k3f9/proxy \
-  -H "X-API-Key: $LIZARD_API_KEY" -H "Content-Type: application/json" \
+```bash
+curl -X PUT https://lizard.build/api/sandboxes/$SB/proxy \
+  -H "Authorization: Bearer $LIZARD_API_KEY" \
+  -H "Content-Type: application/json" \
   -d '{"proxy": "http://user:secret@proxy.example.com:8080"}'
 ```
 
-```json
-{ "id": "brave-otter-k3f9", "sandboxId": "brave-otter-k3f9", "proxy": "http://user@proxy.example.com:8080" }
+В ответе прокси указан без пароля. Уже открытые соединения идут прежним путём.
+
+| Статус | Код | Причина |
+|---|---|---|
+| 400 | `INVALID_PROXY` | Этот URL использовать нельзя |
+| 400 | `PROXY_UNSUPPORTED` | У этого sandbox или в этом регионе не может быть прокси |
+| 409 | `SANDBOX_NOT_RUNNING` | Сначала возобновите sandbox |
+| 409 | `SANDBOX_BUSY` | Sandbox встаёт на паузу или меняется. Попробуйте снова |
+
+### Уберите прокси [#remove-the-proxy]
+
+```http
+DELETE /api/sandboxes/:id/proxy
 ```
 
-Уже открытые соединения сохраняют свой маршрут. Ошибки: `400` `INVALID_PROXY`, `400` `PROXY_UNSUPPORTED` (не Firecracker sandbox или регион это не поддерживает), `403` `PROXY_NOT_AVAILABLE`, `409` `SANDBOX_NOT_RUNNING`, `409` `SANDBOX_BUSY` (ставится на паузу или изменяется; повторите).
+Sandbox снова подключается напрямую.
 
-<span id="remove-the-proxy" />
-
-### Удаление прокси
-
-`DELETE /api/sandboxes/:id/proxy`
-
-Sandbox снова выходит в сеть напрямую.
-
-```sh
-curl -X DELETE https://lizard.build/api/sandboxes/brave-otter-k3f9/proxy -H "X-API-Key: $LIZARD_API_KEY"
+```bash
+curl -X DELETE https://lizard.build/api/sandboxes/$SB/proxy \
+  -H "Authorization: Bearer $LIZARD_API_KEY"
 ```
-
-```json
-{ "id": "brave-otter-k3f9", "sandboxId": "brave-otter-k3f9", "proxy": null }
-```
-
-Текущий прокси — это поле `proxy` в [Получении sandbox](#get-a-sandbox).

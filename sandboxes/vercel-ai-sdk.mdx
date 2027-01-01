@@ -1,0 +1,222 @@
+---
+title: "Vercel AI SDK sandbox: a tool that runs model code"
+description: "Give a Vercel AI SDK agent a Lizard sandbox: a tool() that runs Python, generateText with several steps, a Next.js route that streams, and the cleanup."
+---
+
+# Vercel AI SDK
+
+To let a Vercel AI SDK agent run code, give it a `tool()` that sends the code to a Lizard sandbox. The model calls and the agent loop stay in your Node.js process. The code the model writes runs in its own virtual machine, which you delete when the request ends.
+
+There is no extra package: the tool calls Lizard SDK, and it works with every model that supports tool calls. This page uses AI SDK 7.
+
+You need a Lizard account on Pro or the 7-day trial, an [API key](/api-keys), Node.js 22 or later, and a key for your model.
+
+## 1. Install the packages
+
+```bash
+npm install ai @ai-sdk/anthropic @lizard-build/sdk zod
+```
+
+## 2. Set your keys
+
+```bash
+export LIZARD_API_KEY="liz_..."
+export ANTHROPIC_API_KEY="sk-ant-..."
+```
+
+Your own process uses both keys. The sandbox gets neither.
+
+For another model, install its provider package. Or pass a name such as `'anthropic/claude-sonnet-5.6'` as `model` to go through Vercel AI Gateway, which reads `AI_GATEWAY_API_KEY`.
+
+## 3. Write the tools
+
+```ts filename="tools.ts"
+import type { CodeSandbox } from '@lizard-build/sdk';
+import { tool } from 'ai';
+import { z } from 'zod';
+
+// Long output costs tokens in every later step
+const cut = (text: string) => text.slice(0, 10_000);
+
+export function sandboxTools(sandbox: CodeSandbox) {
+  return {
+    runPython: tool({
+      description: 'Run Python. Variables stay between calls.',
+      inputSchema: z.object({ code: z.string() }),
+      execute: async ({ code }) => {
+        const { stdout, results, error } = await sandbox.runCode(code, {
+          timeoutMs: 60_000,
+        });
+        const values = results.flatMap((r) =>
+          r.type === 'result' && r.mime.startsWith('text/') ? [r.data] : [],
+        );
+        const failure =
+          error && `${error.name}: ${error.message}\n${error.traceback}`;
+        return cut([failure, stdout, ...values].filter(Boolean).join('\n'));
+      },
+    }),
+    runCommand: tool({
+      description: 'Run a shell command, such as pip install.',
+      inputSchema: z.object({ command: z.string() }),
+      execute: async ({ command }) => {
+        const run = await sandbox.process.exec(command, {
+          workdir: '/home/user', // where runPython works too
+          timeoutMs: 120_000,
+        });
+        return {
+          exitCode: run.exitCode,
+          stdout: cut(run.stdout),
+          stderr: cut(run.stderr),
+        };
+      },
+    }),
+  };
+}
+```
+
+A failed command or a Python error goes back to the model as text, so it can fix its code in the next step.
+
+## 4. Run an agent
+
+```ts filename="agent.mts"
+import { anthropic } from '@ai-sdk/anthropic';
+import { CodeSandbox } from '@lizard-build/sdk';
+import { generateText, isStepCount } from 'ai';
+import { sandboxTools } from './tools';
+
+const sandbox = await CodeSandbox.create({
+  project: 'my-project',
+  size: 'small',
+  timeoutMs: 600_000,
+  environment: 'none',
+});
+try {
+  const { text, steps } = await generateText({
+    model: anthropic('claude-sonnet-5-6'),
+    tools: sandboxTools(sandbox),
+    stopWhen: isStepCount(10),
+    prompt: 'What is the sum of the first 100 primes? Run code.',
+  });
+  console.log(text, `(${steps.length} steps)`);
+} finally {
+  await sandbox.kill();
+}
+```
+
+```bash
+npx tsx agent.mts
+```
+
+```output
+The sum of the first 100 primes is 24133. (2 steps)
+```
+
+One step is one call to the model with the tools it asked for. Without `stopWhen` the loop ends after the first step, before the model has seen the result.
+
+`finally` deletes the sandbox when the run ends or fails. If your process dies first, Lizard deletes it after `timeoutMs`, here 10 minutes. `environment: 'none'` keeps the variables of the project's default [environment](/sandboxes/environments) away from code you did not write.
+
+## Stream from a Next.js route
+
+The same tools work with `streamText`. Each request gets its own sandbox:
+
+```ts filename="app/api/chat/route.ts"
+import { anthropic } from '@ai-sdk/anthropic';
+import { CodeSandbox } from '@lizard-build/sdk';
+import {
+  consumeStream,
+  convertToModelMessages,
+  createUIMessageStreamResponse,
+  isStepCount,
+  streamText,
+  toUIMessageStream,
+  type UIMessage,
+} from 'ai';
+import { sandboxTools } from '@/tools';
+
+export const maxDuration = 300;
+
+export async function POST(req: Request) {
+  const body: { messages: UIMessage[] } = await req.json();
+  const messages = await convertToModelMessages(body.messages);
+  const sandbox = await CodeSandbox.create({
+    project: 'my-project',
+    size: 'small',
+    timeoutMs: maxDuration * 1000,
+    environment: 'none',
+  });
+  const result = streamText({
+    model: anthropic('claude-sonnet-5-6'),
+    messages,
+    tools: sandboxTools(sandbox),
+    stopWhen: isStepCount(10),
+    abortSignal: req.signal,
+  });
+  return createUIMessageStreamResponse({
+    stream: toUIMessageStream({
+      stream: result.stream,
+      onEnd: async () => {
+        await sandbox.kill();
+      },
+    }),
+    consumeSseStream: consumeStream,
+  });
+}
+```
+
+`onEnd` of `toUIMessageStream` runs in each case: the answer is complete, the model failed, or the user closed the page. For the last case the route needs `abortSignal` and `consumeSseStream`. If your server stops before `onEnd`, the sandbox ends with its lifetime, which here equals `maxDuration`.
+
+On the client, `useChat` from the package `@ai-sdk/react` gives you the messages to show, with their text and tool calls. A one-minute request on a Small sandbox costs about $0.0003.
+
+## Keep one sandbox for a whole chat
+
+To let the model find its files in the next message, pause the sandbox instead of deleting it. Save `sandbox.sandboxId` with the chat, and call `sandbox.pause()` in `onEnd` in place of `sandbox.kill()`. For the next message, open the same sandbox in place of `CodeSandbox.create`:
+
+```ts
+const sandbox = await CodeSandbox.connect('brave-otter-k3f9');
+await sandbox.resume();
+await sandbox.waitForStatus('running');
+await sandbox.setTimeout(maxDuration * 1000);
+```
+
+On Pro, set `onTimeout: 'pause'` in `CodeSandbox.create`, and the files also stay if your server stops before `onEnd`. On the trial, `setTimeout` cannot go past one hour after the sandbox was created.
+
+Files survive a pause, except those in `/tmp`. Python variables do not. Delete the sandbox when the user deletes the chat: until then you pay for its [paused disk](/sandboxes/pause-snapshot-fork).
+
+## Change what the sandbox can do
+
+| To | Do this |
+|---|---|
+| Get more CPU and memory | Set `size`: `medium` has 4 vCPU and 8 GB. See [Limits](/platform/limits#sandbox-sizes) |
+| Run JavaScript or Bash | Pass `{ language: 'javascript' }` or `'bash'` to `runCode` |
+| Have packages ready at start | Install them once, take a [snapshot](/sandboxes/pause-snapshot-fork) and pass its `snapshotId` to `create` |
+| Close the internet | Add `internetAccess: false`, or `allowedHosts` with the hosts you allow. See [Network access](/sandboxes/network) |
+| Show charts | Read the PNG images in `results`. See [Code interpreter](/sandboxes/code-interpreter) |
+
+The `interpreter` template that `CodeSandbox` starts has Python with pandas, NumPy, SciPy and Matplotlib.
+
+## Limits
+
+- **Time:** one `runCode` or `exec` call runs for 10 minutes at most.
+- **Output:** one call returns 512 KiB at most. `runCode` fails above that, and `exec` cuts the rest.
+- **Sandboxes at once:** 30 Small on Pro, 2 on the trial. A request above that fails, so queue it or show the user a message.
+- **Sandbox interface of the AI SDK:** version 7 has an experimental one, `experimental_sandbox`. Lizard has no adapter for it.
+
+## If something goes wrong
+
+| You see | Do this |
+|---|---|
+| `text` is empty after one step | Add `stopWhen: isStepCount(10)` |
+| `Anthropic API key is missing` | Set `ANTHROPIC_API_KEY`, or pass a model from another provider |
+| `A project is required to create a sandbox` | Pass `project` to `CodeSandbox.create` |
+| The model reads `ModuleNotFoundError` | It can call `runCommand` with `pip install`. If it does not, name the package in the prompt or use a snapshot |
+| The model reads `TimeoutError: execution timed out` | Raise `timeoutMs` of `runCode` |
+| `Sandbox already deleted` in a tool result | The lifetime ended during the run. Raise `timeoutMs` of `create` |
+| `SANDBOX_LIMIT_REACHED` | Too many sandboxes run at once. Check that each path calls `kill()` |
+
+## Related
+
+- [Code interpreter](/sandboxes/code-interpreter): results, charts and sessions of `runCode`
+- [Claude Agent SDK](/sandboxes/claude-agent-sdk): run the whole agent inside the sandbox
+- [App builder](/sandboxes/guides/app-builder): files, a dev server and a preview URL for each user
+- [Isolation and security](/sandboxes/security): what separates one sandbox from another
+- [Tool calling](https://ai-sdk.dev/docs/ai-sdk-core/tools-and-tool-calling) and [stopping streams](https://ai-sdk.dev/docs/advanced/stopping-streams) in the AI SDK docs

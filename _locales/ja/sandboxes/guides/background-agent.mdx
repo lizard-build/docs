@@ -1,0 +1,181 @@
+---
+title: "バックグラウンドのコーディングエージェントを sandbox で作る"
+description: "Codex cloud や Devin のような仕組みを自作。issue で sandbox が起動し、Claude Code か Codex が作業。PR は自分のコードで作成します。"
+---
+
+# バックグラウンドのコーディングエージェント
+
+Codex cloud や Devin のようなバックグラウンドのコーディングエージェントを作るには、タスクごとに sandbox を 1 つ起動します。リポジトリをクローンし、タスクを Claude Code か Codex に送り、イベントを追います。終わったらブランチをプッシュしてプルリクエストを作成します。自分で書くのは、トリガーとワーカー 1 つです。マシン、エージェント、1 つのリポジトリ用の GitHub トークンは Lizard が用意します。
+
+## 必要なインフラ [#what-infrastructure-do-you-need]
+
+| 構成要素 | この例での担当 |
+|---|---|
+| トリガー: API ルートまたは GitHub の Webhook | 自分のサーバー |
+| キューと、実行ごとのデータベースの行 | 自分のサーバー |
+| 実行ごとの専用マシン | sandbox |
+| コーディングエージェントとモデルのアカウント | Claude Code または Codex（自分のキーを使う） |
+| 1 つのリポジトリへのアクセス | Lizard が作成、更新する GitHub トークン |
+
+## 1. エージェントと GitHub を接続する [#1-connect-the-agent-and-github]
+
+```bash
+lizard link --project my-project
+lizard agents add anthropic   # or: openai, for Codex
+npm install @lizard-build/sdk
+export LIZARD_API_KEY="liz_..."
+```
+
+スコープを設定していない [API キー](/api-keys)を使います。GitHub で Lizard にログインし、プッシュ権限のあるリポジトリに [Lizard GitHub App をインストール](https://github.com/apps/lizardbuild/installations/select_target)します。App には contents と pull requests への書き込み権限が必要です。App を使わない場合は、[自分のトークンを使います](#own-token)。
+
+## 2. 実行を開始する [#2-start-a-run]
+
+`repo` を指定すると、リポジトリが `/workspace/your-app` にクローンされ、`git` と `gh` がログイン済みになります。SDK にはこのオプションがないので、クライアントから REST API を呼びます。
+
+```ts filename="runs.ts"
+import { Lizard } from '@lizard-build/sdk';
+
+const lizard = new Lizard({ project: 'my-project' });
+
+type Sent = { promptId: string; conversationId: string };
+type Run = { sandboxId: string; dir: string; next: number } & Partial<Sent>;
+type Created = { sandboxId: string; repo: { fullName: string } };
+
+export async function startRun(repo: string, branch: string, task: string) {
+  const { sandboxId, repo: clone } = await lizard.platform.post<Created>(
+    '/api/sandboxes',
+    {
+      projectId: await lizard.projectId(),
+      template: 'claude', // or 'codex'
+      size: 'small',
+      timeoutMs: 2 * 60 * 60 * 1000,
+      repo,
+    },
+  );
+  const dir = `/workspace/${clone.fullName.split('/')[1]}`;
+  const sandbox = await lizard.connect(sandboxId);
+  const ready = await sandbox.process.exec(
+    'until [ -d "$DIR" ]; do sleep 1; done; cd "$DIR" && git switch -c "$BRANCH"',
+    { envs: { DIR: dir, BRANCH: branch } },
+  );
+  if (ready.exitCode !== 0) {
+    await sandbox.kill();
+    throw new Error(ready.stderr || 'Repository setup failed');
+  }
+  return sendPrompt({ sandboxId, dir, next: 0 }, task);
+}
+
+export async function sendPrompt(run: Run, prompt: string): Promise<Run> {
+  const { promptId, conversationId } = await lizard.platform.post<Sent>(
+    `/api/sandboxes/${run.sandboxId}/prompt`,
+    {
+      provider: 'claude', // or 'codex'
+      prompt,
+      cwd: run.dir,
+      conversationId: run.conversationId,
+    },
+  );
+  return { ...run, promptId, conversationId };
+}
+```
+
+`sendPrompt` はすぐに戻り、エージェントは作業を続けます。`Run` をデータベースに保存してください。`next` は、最後に読んだイベントの番号です。sandbox は 2 時間後に削除されるので、`timeoutMs` にはタスクより長い時間を指定します。トライアルでは最長 1 時間です。
+
+issue から実行を開始するには、GitHub がアクション `labeled` の `issues` イベントを送ってきたときに `startRun('your-org/your-app', 'agent/issue-12', text)` を呼びます。GitHub が応答を待つのは 10 秒なので、先にジョブをキューに入れて応答を返します。署名を検証し、チームのメンバーだけが付けられるラベルを使ってください。実行を開始できる人は、プッシュ権限のあるエージェントに指示を出せるからです。
+
+## 3. 実行を追う [#3-follow-the-run]
+
+リクエストを開いたままにしないでください。ワーカーが数秒ごとに新しいイベントを取得します。`next` があれば、どのサーバーからでも続きを読めます。
+
+```ts
+type AgentEvent = { type: string; promptId: string } & Record<string, string>;
+
+export async function follow(run: Run) {
+  const answer = await lizard.platform.get<{ events: AgentEvent[]; next: number }>(
+    `/api/sandboxes/${run.sandboxId}/events?after=${run.next}`,
+  );
+  run.next = answer.next; // save it
+  for (const e of answer.events) console.log(e.type, e.input ?? e.text ?? '');
+  const ends = ['finished', 'failed', 'interrupted'];
+  return answer.events.find(
+    (e) => e.promptId === run.promptId && ends.includes(e.type),
+  );
+}
+```
+
+`follow` は、エージェントの作業中は `undefined` を返し、終わると最後のイベントを返します。`text` を持つ `finished`、`error` を持つ `failed`、どちらも持たない `interrupted` のいずれかです。
+
+## 4. プルリクエストを作成し、sandbox を削除する [#4-open-a-pull-request-and-delete-the-sandbox]
+
+```ts
+export async function openPullRequest(run: Run, title: string, body: string) {
+  const sandbox = await lizard.connect(run.sandboxId);
+  const pr = await sandbox.process.exec(
+    'git add -A && (git diff --cached --quiet || git commit -qm "$TITLE") &&' +
+      ' git push -qu origin HEAD &&' +
+      ' { gh pr view --json url -q .url 2>/dev/null ||' +
+      ' gh pr create --title "$TITLE" --body "$BODY"; }',
+    { workdir: run.dir, envs: { TITLE: title, BODY: body } },
+  );
+  if (pr.exitCode !== 0) throw new Error(pr.stderr);
+  return pr.stdout.trim(); // the address of the pull request
+}
+```
+
+続けて sandbox を削除します: `await (await lizard.connect(run.sandboxId)).kill()`。タイトルと本文は変数として渡すので、モデルやユーザーが書いた内容をシェルが実行することはありません。`git config user.name` を設定するまで、コミットの作者名は `Sandbox` になります。
+
+## 5. 同じ会話をあとで続ける [#5-continue-the-same-conversation-later]
+
+エージェントにレビューコメントへ対応させるには、プルリクエストの作成後に `kill()` の代わりに `sandbox.pause()` を呼びます。ファイルと会話は残ります。コメントが届いたら、sandbox を再開して次のプロンプトを送ります。
+
+```ts
+const sandbox = await lizard.connect(run.sandboxId);
+await sandbox.resume();
+await sandbox.waitForStatus('running');
+await sandbox.setTimeout(2 * 60 * 60 * 1000); // two hours from now, on Pro
+run = await sendPrompt(run, 'Rename the function as the reviewer asked.');
+```
+
+作業が終わると、`openPullRequest` は同じブランチにプッシュし、同じアドレスを返します。
+
+## GitHub トークンを安全に渡す仕組み [#how-does-the-github-token-get-in-safely]
+
+このトークンでアクセスできるのは `repo` に指定したリポジトリだけです。有効期間は 1 時間で、sandbox の実行中は更新されます。`repoWorkflows: true` を送らない限り、`.github/workflows` は変更できません。エージェントはこのトークンを読めるので、GitHub で main ブランチを保護してください。そうすれば、エージェントにできるのは変更の提案だけになります。
+
+### 自分のトークンを使う [#own-token]
+
+[GitHub トークンを環境に保存](/sandboxes/environments#github)し、`repo` を付けずにその `environment` を指定して sandbox を作成します。`git` と `gh` はログイン済みになり、選択したリポジトリは `/workspace` に入ります。エージェントはこのトークンも読めるので、必要なリポジトリだけに制限してください。
+
+トークンを sandbox のディスクに残さないためには、保存せずに、必要な `git` コマンドごとに渡します。
+
+```ts
+const helper =
+  '!f() { echo username=x-access-token; echo "password=$GITHUB_TOKEN"; }; f';
+await sandbox.process.exec(
+  `git -c credential.helper='${helper}' clone https://github.com/your-org/your-app`,
+  { workdir: '/workspace', envs: { GITHUB_TOKEN: process.env.GITHUB_TOKEN! } },
+);
+```
+
+プッシュも同じ方法です。エージェントが sandbox に残したコードは、プッシュ中にトークンを読めます。トークンはこの 1 つのリポジトリだけに制限してください。プルリクエストを作成するときは、自分のサーバーから GitHub API を呼びます。[分離とセキュリティ](/sandboxes/security)を参照してください。
+
+## 1 時間の待ち時間にかかる料金 [#what-does-an-hour-of-waiting-cost]
+
+Small の sandbox の料金は 1 時間 $0.0162 で、エージェントがモデルを待つ時間も含みます。トークンの料金はモデルのプロバイダーに支払います。[料金](/sandboxes/pricing)を参照してください。
+
+## うまくいかないとき [#if-something-goes-wrong]
+
+| 表示される内容 | 対処 |
+|---|---|
+| 409 `AGENT_NOT_CONNECTED` | このプロジェクトにキーを接続する: `lizard agents add anthropic` |
+| 403 `ACCOUNT_SCOPE_REQUIRED` | プロンプトの送信には、スコープを設定していない API キーが必要 |
+| 404 `GITHUB_REPO_NOT_REACHABLE` | リポジトリに Lizard GitHub App をインストールする |
+| `No commits between main and …` | エージェントは何も変更していない。最後の回答を読む |
+| 再開の直後に `git push` が拒否される | Lizard は 1 分以内にトークンを更新する。もう一度試す |
+| 実行の途中で 404 になる | 有効期間が終わった。`timeoutMs` を長くする |
+
+## 関連ページ [#related]
+
+- [エージェントの並列実行](/sandboxes/guides/parallel-agents): 多数のタスク、または 1 つのタスクの複数回の試行
+- [Claude Code](/sandboxes/guides/claude-code) と [Codex](/sandboxes/guides/codex): 同じことをターミナルから行う
+- [エージェントのエンドポイント](/rest-api/sandboxes#agents): プロンプトとイベントの全フィールド

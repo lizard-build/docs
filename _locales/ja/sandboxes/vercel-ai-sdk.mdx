@@ -1,0 +1,222 @@
+---
+title: "Vercel AI SDK の sandbox でコードを実行"
+description: "Vercel AI SDK のエージェントに Lizard の sandbox を使います。Python を実行する tool()、Next.js のストリーミング、後片付け。"
+---
+
+# Vercel AI SDK
+
+Vercel AI SDK のエージェントにコードを実行させるには、コードを Lizard の sandbox に送る `tool()` を渡します。モデルの呼び出しとエージェントのループは、自分の Node.js プロセスに残ります。モデルが書いたコードは専用の仮想マシンで動き、リクエストが終わったら、そのマシンを削除します。
+
+追加のパッケージは要りません。ツールは Lizard SDK を呼び出し、ツール呼び出しに対応するすべてのモデルで使えます。このページでは AI SDK 7 を使います。
+
+Pro か 7 日間のトライアルの Lizard アカウント、[API キー](/api-keys)、Node.js 22 以降、使うモデルのキーが必要です。
+
+## 1. パッケージをインストールする [#1-install-the-packages]
+
+```bash
+npm install ai @ai-sdk/anthropic @lizard-build/sdk zod
+```
+
+## 2. キーを設定する [#2-set-your-keys]
+
+```bash
+export LIZARD_API_KEY="liz_..."
+export ANTHROPIC_API_KEY="sk-ant-..."
+```
+
+どちらのキーも、自分のプロセスが使います。sandbox には渡されません。
+
+別のモデルを使うには、そのプロバイダーのパッケージをインストールします。または、`model` に `'anthropic/claude-sonnet-5.6'` のような名前を渡すと、Vercel AI Gateway を経由します。この場合は `AI_GATEWAY_API_KEY` が読み取られます。
+
+## 3. ツールを書く [#3-write-the-tools]
+
+```ts filename="tools.ts"
+import type { CodeSandbox } from '@lizard-build/sdk';
+import { tool } from 'ai';
+import { z } from 'zod';
+
+// Long output costs tokens in every later step
+const cut = (text: string) => text.slice(0, 10_000);
+
+export function sandboxTools(sandbox: CodeSandbox) {
+  return {
+    runPython: tool({
+      description: 'Run Python. Variables stay between calls.',
+      inputSchema: z.object({ code: z.string() }),
+      execute: async ({ code }) => {
+        const { stdout, results, error } = await sandbox.runCode(code, {
+          timeoutMs: 60_000,
+        });
+        const values = results.flatMap((r) =>
+          r.type === 'result' && r.mime.startsWith('text/') ? [r.data] : [],
+        );
+        const failure =
+          error && `${error.name}: ${error.message}\n${error.traceback}`;
+        return cut([failure, stdout, ...values].filter(Boolean).join('\n'));
+      },
+    }),
+    runCommand: tool({
+      description: 'Run a shell command, such as pip install.',
+      inputSchema: z.object({ command: z.string() }),
+      execute: async ({ command }) => {
+        const run = await sandbox.process.exec(command, {
+          workdir: '/home/user', // where runPython works too
+          timeoutMs: 120_000,
+        });
+        return {
+          exitCode: run.exitCode,
+          stdout: cut(run.stdout),
+          stderr: cut(run.stderr),
+        };
+      },
+    }),
+  };
+}
+```
+
+失敗したコマンドや Python のエラーはテキストとしてモデルに返るので、モデルは次のステップでコードを直せます。
+
+## 4. エージェントを実行する [#4-run-an-agent]
+
+```ts filename="agent.mts"
+import { anthropic } from '@ai-sdk/anthropic';
+import { CodeSandbox } from '@lizard-build/sdk';
+import { generateText, isStepCount } from 'ai';
+import { sandboxTools } from './tools';
+
+const sandbox = await CodeSandbox.create({
+  project: 'my-project',
+  size: 'small',
+  timeoutMs: 600_000,
+  environment: 'none',
+});
+try {
+  const { text, steps } = await generateText({
+    model: anthropic('claude-sonnet-5-6'),
+    tools: sandboxTools(sandbox),
+    stopWhen: isStepCount(10),
+    prompt: 'What is the sum of the first 100 primes? Run code.',
+  });
+  console.log(text, `(${steps.length} steps)`);
+} finally {
+  await sandbox.kill();
+}
+```
+
+```bash
+npx tsx agent.mts
+```
+
+```output
+The sum of the first 100 primes is 24133. (2 steps)
+```
+
+1 つのステップは、モデルの 1 回の呼び出しと、モデルが要求したツールの実行です。`stopWhen` がないと、モデルが結果を見る前に、最初のステップでループが終わります。
+
+`finally` は、実行が終わったときも失敗したときも sandbox を削除します。その前にプロセスが落ちた場合は、`timeoutMs`（ここでは 10 分）の後に Lizard が削除します。`environment: 'none'` を指定すると、プロジェクトのデフォルトの[環境](/sandboxes/environments)の変数は、自分が書いていないコードに渡りません。
+
+## Next.js のルートからストリーミングする [#stream-from-a-nextjs-route]
+
+同じツールを `streamText` でも使えます。リクエストごとに専用の sandbox を使います。
+
+```ts filename="app/api/chat/route.ts"
+import { anthropic } from '@ai-sdk/anthropic';
+import { CodeSandbox } from '@lizard-build/sdk';
+import {
+  consumeStream,
+  convertToModelMessages,
+  createUIMessageStreamResponse,
+  isStepCount,
+  streamText,
+  toUIMessageStream,
+  type UIMessage,
+} from 'ai';
+import { sandboxTools } from '@/tools';
+
+export const maxDuration = 300;
+
+export async function POST(req: Request) {
+  const body: { messages: UIMessage[] } = await req.json();
+  const messages = await convertToModelMessages(body.messages);
+  const sandbox = await CodeSandbox.create({
+    project: 'my-project',
+    size: 'small',
+    timeoutMs: maxDuration * 1000,
+    environment: 'none',
+  });
+  const result = streamText({
+    model: anthropic('claude-sonnet-5-6'),
+    messages,
+    tools: sandboxTools(sandbox),
+    stopWhen: isStepCount(10),
+    abortSignal: req.signal,
+  });
+  return createUIMessageStreamResponse({
+    stream: toUIMessageStream({
+      stream: result.stream,
+      onEnd: async () => {
+        await sandbox.kill();
+      },
+    }),
+    consumeSseStream: consumeStream,
+  });
+}
+```
+
+`toUIMessageStream` の `onEnd` は、回答が完了した場合、モデルが失敗した場合、ユーザーがページを閉じた場合のどれでも実行されます。最後の場合に対応するには、ルートに `abortSignal` と `consumeSseStream` が必要です。`onEnd` の前にサーバーが止まると、sandbox は有効期間の終わりに削除されます。ここでは有効期間は `maxDuration` と同じです。
+
+クライアントでは、`@ai-sdk/react` パッケージの `useChat` から、表示するメッセージとそのテキスト、ツール呼び出しを取得できます。Small の sandbox で 1 分のリクエストは約 $0.0003 です。
+
+## チャット全体で 1 つの sandbox を使う [#keep-one-sandbox-for-a-whole-chat]
+
+次のメッセージでもモデルがファイルを使えるようにするには、sandbox を削除せずに一時停止します。`sandbox.sandboxId` をチャットと一緒に保存し、`onEnd` で `sandbox.kill()` の代わりに `sandbox.pause()` を呼び出します。次のメッセージでは、`CodeSandbox.create` の代わりに同じ sandbox を開きます。
+
+```ts
+const sandbox = await CodeSandbox.connect('brave-otter-k3f9');
+await sandbox.resume();
+await sandbox.waitForStatus('running');
+await sandbox.setTimeout(maxDuration * 1000);
+```
+
+Pro では、`CodeSandbox.create` で `onTimeout: 'pause'` を設定すると、`onEnd` の前にサーバーが止まってもファイルが残ります。トライアルでは、`setTimeout` で sandbox の作成から 1 時間を超えて延ばすことはできません。
+
+`/tmp` 以外のファイルは、一時停止しても残ります。Python の変数は残りません。ユーザーがチャットを削除したら、sandbox も削除してください。それまでは、[一時停止中のディスク](/sandboxes/pause-snapshot-fork)の料金がかかります。
+
+## sandbox でできることを変える [#change-what-the-sandbox-can-do]
+
+| やりたいこと | 方法 |
+|---|---|
+| CPU とメモリを増やす | `size` を設定する。`medium` は 4 vCPU と 8 GB。[上限](/platform/limits#sandbox-sizes)を参照 |
+| JavaScript や Bash を実行する | `runCode` に `{ language: 'javascript' }` か `'bash'` を渡す |
+| 起動時にパッケージを用意しておく | 1 回インストールして[スナップショット](/sandboxes/pause-snapshot-fork)を作成し、その `snapshotId` を `create` に渡す |
+| インターネット接続を遮断する | `internetAccess: false` か、許可するホストを入れた `allowedHosts` を追加する。[ネットワークアクセス](/sandboxes/network)を参照 |
+| グラフを表示する | `results` の PNG 画像を読み取る。[コードインタープリター](/sandboxes/code-interpreter)を参照 |
+
+`CodeSandbox` が起動する `interpreter` テンプレートには、Python と pandas、NumPy、SciPy、Matplotlib が入っています。
+
+## 上限 [#limits]
+
+- **時間**: `runCode` と `exec` の呼び出しは、1 回につき最大 10 分です。
+- **出力**: 1 回の呼び出しが返すのは最大 512 KiB です。超えると、`runCode` は失敗し、`exec` は残りを切り捨てます。
+- **Sandboxes の同時実行**: Small なら、Pro で 30、トライアルで 2 つです。超えたリクエストは失敗するので、キューに入れるか、ユーザーにメッセージを表示してください。
+- **AI SDK の sandbox インターフェース**: バージョン 7 には、実験的な `experimental_sandbox` があります。Lizard にはそのアダプターがありません。
+
+## うまくいかないとき [#if-something-goes-wrong]
+
+| 表示される内容 | 対処 |
+|---|---|
+| 1 ステップの後に `text` が空になる | `stopWhen: isStepCount(10)` を追加する |
+| `Anthropic API key is missing` | `ANTHROPIC_API_KEY` を設定するか、別のプロバイダーのモデルを渡す |
+| `A project is required to create a sandbox` | `CodeSandbox.create` に `project` を渡す |
+| モデルに `ModuleNotFoundError` が返る | モデルは `runCommand` で `pip install` を呼び出せる。呼び出さない場合は、プロンプトでパッケージ名を伝えるか、スナップショットを使う |
+| モデルに `TimeoutError: execution timed out` が返る | `runCode` の `timeoutMs` を大きくする |
+| ツールの結果に `Sandbox already deleted` | 実行中に有効期間が終わった。`create` の `timeoutMs` を大きくする |
+| `SANDBOX_LIMIT_REACHED` | 同時に動いている sandbox が多すぎる。どの経路でも `kill()` を呼び出しているか確認する |
+
+## 関連ページ [#related]
+
+- [コードインタープリター](/sandboxes/code-interpreter): `runCode` の結果、グラフ、セッション
+- [Claude Agent SDK](/sandboxes/claude-agent-sdk): エージェント全体を sandbox の中で動かす
+- [アプリビルダー](/sandboxes/guides/app-builder): ユーザーごとのファイル、開発サーバー、プレビュー URL
+- [分離とセキュリティ](/sandboxes/security): sandbox どうしを分けているもの
+- AI SDK のドキュメントの [Tool calling](https://ai-sdk.dev/docs/ai-sdk-core/tools-and-tool-calling) と [stopping streams](https://ai-sdk.dev/docs/advanced/stopping-streams)

@@ -1,165 +1,141 @@
 ---
-title: "Managed Postgres: Verbindungszeichenfolge und Einrichtung"
-description: "Fügen Sie auf Lizard eine PostgreSQL-18-Datenbank hinzu, finden Sie ihre Verbindungszeichenfolge und PG-Variablen, verbinden Sie Services per Referenz, führen Sie Migrationen aus und erweitern Sie den Speicher."
+title: "Managed Postgres: verbinden, migrieren und sichern"
+description: "PostgreSQL-Datenbank auf Lizard anlegen, App mit Node.js oder Python über die Verbindungszeichenfolge verbinden, migrieren, Festplatte vergrößern und sichern."
 ---
-
-<span id="managed-postgres" />
 
 # Managed Postgres
 
-Managed Postgres auf Lizard (lizard.build) ist eine PostgreSQL-Datenbank, die Sie mit `lizard add postgres` zu einem Projekt hinzufügen. Neue Datenbanken laufen standardmäßig mit PostgreSQL 18. Lizard legt die Verbindungszeichenfolge in `DATABASE_URL` und ihre Bestandteile in `PGHOST`, `PGPORT`, `PGUSER`, `PGPASSWORD` und `PGDATABASE` ab, und Ihre Services lesen sie über eine Referenz wie `${{postgres.DATABASE_PRIVATE_URL}}`. Für CPU, Arbeitsspeicher und Speicher der Datenbank zahlen Sie dieselben [Tarife](/platform/billing#resource-rates) wie für Apps. Im Dashboard können Sie die Datenbank mit einem SQL-Editor abfragen. Einen Überblick und die Preise finden Sie auf der [Seite zu Managed Postgres](https://lizard.build/de/postgres).
+Legen Sie in Ihrem Projekt eine PostgreSQL-Datenbank an und verbinden Sie eine App damit. Sie brauchen [Lizard CLI](/install) und ein Projekt mit einer App, die hier `web` heißt.
 
-<span id="provision" />
-
-## Bereitstellen
+## 1. Datenbank anlegen [#1-create-the-database]
 
 ```bash
 lizard add postgres
 ```
 
-Das erste Postgres-Add-on heißt `postgres`, daher funktioniert `${{postgres.DATABASE_URL}}` sofort.
+Die erste heißt `postgres` und läuft mit PostgreSQL 18, in `us-east-1`, wenn Sie nicht `--region` angeben.
 
-<span id="environment-variables" />
+## 2. App verbinden [#2-connect-your-app]
 
-## Umgebungsvariablen
+```bash
+lizard secrets set DATABASE_URL='${{postgres.DATABASE_PRIVATE_URL}}' \
+  --service web
+```
 
-Das Add-on stellt einen Standardsatz an Verbindungsvariablen bereit:
+Das gibt der App `web` die private Verbindungszeichenfolge und startet sie neu. Lesen Sie sie in Ihrem Code, mit dem Paket `pg` für Node.js oder `psycopg[binary]` für Python:
 
-| Variable | Beschreibung |
-|----------|-------------|
-| `DATABASE_URL` | Vollständige Verbindungszeichenfolge über den öffentlichen Endpunkt (`postgresql://…`) |
-| `DATABASE_PRIVATE_URL` | Verbindungszeichenfolge über das private Netzwerk des Projekts (`<name>.lizard.internal:5432`) |
-| `PGHOST` | Host |
-| `PGPORT` | Port |
-| `PGUSER` | Benutzer |
-| `PGPASSWORD` | Passwort |
-| `PGDATABASE` | Datenbankname |
-| `POSTGRES_USER` | Alias für den Benutzer |
-| `POSTGRES_DB` | Alias für die Datenbank |
-| `POSTGRES_PASSWORD` | Alias für das Passwort |
-
-<span id="postgres-connection-string" />
-
-## Postgres-Verbindungszeichenfolge
-
-Jede Datenbank hat zwei Verbindungszeichenfolgen. Beide verwenden den Benutzer `postgres` und die Datenbank `postgres`:
-
-| Variable | Zugriff von | Format |
-|---|---|---|
-| `DATABASE_PRIVATE_URL` | Services im selben Projekt und in derselben Region | `postgresql://postgres:<password>@<name>.lizard.internal:5432/postgres` |
-| `DATABASE_URL` | Ihrem Rechner, CI oder einem Service in einem anderen Projekt oder einer anderen Region | `postgresql://postgres:<password>@<host>:<port>/postgres` |
-
-`<name>` ist der Name, den die Datenbank beim Vergeben der privaten Adresse hatte, `postgres` für die erste; eine Umbenennung der Datenbank ändert ihn nicht. Lizard vergibt den öffentlichen Host und Port beim Erstellen der Datenbank. Lesen Sie die Hosts aus `DATABASE_PRIVATE_URL`, `DATABASE_URL`, `PGHOST` und `PGPORT`, statt sie abzutippen.
-
-Die private Adresse funktioniert nur von Services im selben Projekt und in derselben Region aus; siehe [privates Netzwerk](/networking#private-networking). Ein Service in einer anderen Region muss `DATABASE_URL` verwenden. Damit er die private Adresse nutzen kann, erstellen Sie die Datenbank in der Region des Service: `lizard add postgres --region <code>`.
-
-Die meisten Treiber übernehmen die Zeichenfolge unverändert:
-
-```js
-// Node.js with pg
+```ts
 import pg from 'pg';
+
 const pool = new pg.Pool({ connectionString: process.env.DATABASE_URL });
+const { rows } = await pool.query('select now()');
 ```
 
 ```python
-# Python with psycopg
-import os, psycopg
-conn = psycopg.connect(os.environ["DATABASE_URL"])
+import os
+import psycopg
+
+with psycopg.connect(os.environ["DATABASE_URL"]) as conn:
+    print(conn.execute("select now()").fetchone())
 ```
 
-`psql` und andere libpq-Werkzeuge lesen die `PG*`-Variablen und verbinden sich daher ohne Argumente.
+Die meisten Bibliotheken und ORMs nehmen die Zeichenfolge, wie sie ist.
 
-<span id="how-do-i-see-the-connection-string" />
-
-### Wie sehe ich die Verbindungszeichenfolge?
-
-- **Dashboard:** Öffnen Sie die Datenbank in Ihrem Projekt. Der Tab **Overview** zeigt `DATABASE_URL` und die private URL mit Kopier-Schaltflächen. Der Tab **Secrets** listet jede Verbindungsvariable und die `${{…}}`-Referenz, die Sie in einen Service einfügen.
-- **CLI:** `lizard run --service postgres -- printenv DATABASE_URL` gibt die öffentliche Zeichenfolge aus. Sie enthält das Passwort, fügen Sie sie also nicht in Logs oder Chats ein.
-
-Die Zeichenfolge enthält Zugangsdaten. Verwenden Sie in Services eine Referenz auf die Zeichenfolge. So erhalten sie bei jedem Deploy den aktuellen Wert, ohne dass Sie ihn in ein Secret kopieren müssen.
-
-<span id="connect-a-service" />
-
-## Einen Service verbinden
-
-Referenzieren Sie die private Verbindungszeichenfolge im Service, der die Datenbank nutzt, und deployen Sie erneut:
+## 3. Von Ihrem Computer aus öffnen [#3-open-it-from-your-computer]
 
 ```bash
-lizard secrets set DATABASE_URL='${{postgres.DATABASE_PRIVATE_URL}}' --service api
-lizard redeploy --service api
+lizard run --service postgres -- sh -c 'psql "$DATABASE_URL"'
 ```
 
-Lizard löst die Referenz beim Deployment auf. Der Service erhält dabei die aktuellen Werte des Add-ons. Verwenden Sie stattdessen `DATABASE_URL` für Clients außerhalb des Projekts oder in einer anderen Region. Jeder Service im Projekt erhält außerdem die öffentliche `DATABASE_URL` des Add-ons mit der niedrigsten Priorität; eine explizite Referenz überschreibt sie.
+Dafür brauchen Sie `psql` auf Ihrem Computer. `lizard run` gibt ihm die öffentliche Adresse und das Passwort.
 
-Prüfen Sie die Verbindung von Ihrem Rechner aus, ohne die Verbindungszeichenfolge auszugeben:
+Im Dashboard öffnen Sie die Datenbank, um im Browser SQL auszuführen und Tabellen zu bearbeiten:
+
+![Tabellenansicht einer Postgres-Datenbank: links fünf Tabellen, rechts die Zeilen der Tabelle orders](/images/postgres-data.webp)
+
+## Welche Verbindungszeichenfolge verwende ich? [#which-connection-string-do-i-use]
+
+| Variable | Erreichbar von | Form |
+|---|---|---|
+| `DATABASE_PRIVATE_URL` | Diensten im selben Projekt und in derselben Region | `postgresql://postgres:…@postgres.lizard.internal:5432/postgres` |
+| `DATABASE_URL` | überall | `postgresql://postgres:…@<host>:<port>/postgres` |
+
+Benutzer und Datenbank heißen beide `postgres`. Das Dashboard zeigt beide Zeichenfolgen im Tab **Übersicht**, mit einem Button zum Kopieren. So geben Sie die öffentliche aus:
 
 ```bash
-lizard run --service postgres -- sh -c 'psql "$DATABASE_URL" -c "SELECT 1"'
+lizard run --service postgres -- printenv DATABASE_URL
 ```
 
-`lizard run --service postgres` führt den Befehl auf Ihrem Rechner mit den öffentlichen Verbindungswerten der Datenbank aus; dafür muss `psql` lokal installiert sein. `lizard run --service api` würde `${{…}}`-Referenzen als unveränderten Text weitergeben; siehe [`lizard run`](/cli/run).
+Sie enthält das Passwort. Halten Sie sie also aus Logs und Chats heraus. In Ihren Diensten verwenden Sie eine [Referenz](/variables#references) und keine Kopie.
 
-<span id="run-migrations-on-deploy" />
+Die einzelnen Teile gibt es auch: `PGHOST`, `PGPORT`, `PGUSER`, `PGPASSWORD`, `PGDATABASE` sowie `POSTGRES_USER`, `POSTGRES_PASSWORD`, `POSTGRES_DB`. Die Datenbank nimmt Verbindungen mit und ohne TLS an. Besteht Ihre Bibliothek darauf, hängen Sie `?sslmode=require` an die öffentliche Zeichenfolge an.
 
-## Migrationen beim Bereitstellen ausführen
-
-Verwenden Sie für Migrationen einen Befehl vor dem Deployment. Er wird nur ausgeführt, wenn auch ein Startbefehl gesetzt ist, und zwar als `sh -c "<pre> && exec <start>"` beim Start jedes Containers: jedes Replikats, jedes Neustarts. Gestalten Sie Migrationen so, dass sie sicher mehrfach und gleichzeitig ausgeführt werden können und sowohl mit der alten als auch mit der neuen Anwendungsversion kompatibel sind:
+## Migrationen bei jedem Deployment ausführen [#run-migrations-on-each-deploy]
 
 ```bash
-lizard service set api --set preDeployCommand="npm run migrate" --set startCommand="npm start"
-lizard redeploy --service api
+lizard service set web \
+  --set preDeployCommand="npm run migrate" \
+  --set startCommand="npm start"
+lizard redeploy --service web
 ```
 
-Für eine Django-App lautet der Befehl `python manage.py migrate`; siehe den [Django-Leitfaden](/framework-guides/django) und [Python-App-Hosting](https://lizard.build/de/blog/python-app-hosting#django-postgres-and-celery-need-separate-checks). Die Leitfäden zu [Umami](/guides/umami) und [Flowise](/guides/flowise) zeigen vollständige Apps auf Managed Postgres.
+Der erste Befehl läuft, bevor die App startet, und zwar bei jedem Start eines Containers. Bei mehreren Replikaten kann er zweimal gleichzeitig laufen. Verwenden Sie deshalb ein Migrationstool, das eine Sperre setzt. Der erste Befehl funktioniert nur zusammen mit einem Startbefehl. Ein Startbefehl ohne `dockerfilePath` ändert auch, [wie Lizard die App baut](/concepts/build-pipeline#build-start-and-pre-deploy-commands).
 
-<span id="browse-and-query-data" />
+## Version wählen [#choose-the-version]
 
-## Daten durchsuchen und abfragen
+Die CLI legt PostgreSQL 18 an. Für 15, 16 oder 17 verwenden Sie die REST API. `PROJECT_ID` ist die `projectId`, die `lizard status --json` in einem [verknüpften Ordner](/cli/projects#lizard-link) ausgibt.
 
-Öffnen Sie den **Postgres-Editor** im Dashboard (`lizard open`), um SQL auszuführen und Tabellen direkt zu durchsuchen. Für lokale Ad-hoc-Arbeiten führen Sie einen Befehl mit den Verbindungswerten des Add-ons aus:
+```bash tab=rest
+curl -X POST https://lizard.build/api/projects/$PROJECT_ID/addons \
+  -H "Authorization: Bearer $LIZARD_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{"type": "postgres", "config": {"version": "16"}}'
+```
+
+Das Dashboard legt PostgreSQL 15 an. Die Version können Sie später nicht ändern: Legen Sie eine neue Datenbank an und [kopieren Sie die Daten](/platform/storage-and-recovery#back-up-postgres).
+
+## Festplatte vergrößern [#grow-the-disk]
 
 ```bash
-lizard run --service postgres -- sh -c 'exec psql "$DATABASE_URL"'
+lizard scale --service postgres --storage 4096
 ```
 
-<span id="grow-storage" />
+Eine neue Datenbank hat 1 GB. Mit einem bezahlten Plan können Sie sie auf 2048, 4096, 8192 oder 16384 MB vergrößern. Eine Festplatte kann nicht schrumpfen. Die Datenbank ist offline, während Lizard die Daten kopiert. Beobachten Sie die Festplatte mit `lizard metrics --service postgres`.
 
-## Speicher erweitern
-
-Datenvolumes können nur vergrößert werden:
+## Weitere Datenbank hinzufügen [#add-another-database]
 
 ```bash
-lizard scale --service postgres --storage 8192
+lizard add postgres -n analytics
+lizard secrets set ANALYTICS_URL='${{analytics.DATABASE_PRIVATE_URL}}' \
+  --service web
 ```
 
-Erlaubte Größen sind 512, 1024, 2048, 4096, 8192 oder 16384 MB. Beim Vergrößern stoppt Lizard die Datenbank, kopiert ihre Daten auf ein größeres Volume und startet sie wieder. Rechnen Sie also mit einer kurzen Ausfallzeit. Setzen Sie eine pausierte Datenbank vorher mit [`lizard resume`](/cli/pause) fort.
+Bei zwei Datenbanken in einem Projekt geben Sie jedem Dienst eine eigene Referenz für `DATABASE_URL`. Sonst bekommt er die Zeichenfolge von irgendeiner der beiden.
 
-<span id="multiple-databases" />
+## Sichern [#back-up]
 
-## Mehrere Datenbanken
-
-Wenn Sie ein zweites Postgres hinzufügen, erhält es einen generierten Namen (z. B. `postgres-autumn-bear`). Referenzieren Sie es explizit:
+> Lizard hat keine Backups, die Sie selbst wiederherstellen können, und keine Point-in-Time-Recovery. Exportieren Sie die Datenbank nach Zeitplan und immer vor einer riskanten Migration.
 
 ```bash
-lizard add postgres
-lizard secrets set ANALYTICS_URL='${{postgres-autumn-bear.DATABASE_PRIVATE_URL}}' --service api
+lizard run --service postgres -- \
+  sh -c 'pg_dump "$DATABASE_URL" > backup.sql'
 ```
 
-<span id="backups-and-restore" />
+Verwenden Sie `pg_dump` in derselben Version wie die Datenbank oder neuer. Wie Sie die Datei wiederherstellen, steht unter [Backups und Wiederherstellung](/platform/storage-and-recovery).
 
-## Backups und Wiederherstellung
+## Wenn etwas nicht klappt [#if-something-goes-wrong]
 
-Gehen Sie nicht von geplanten Backups oder Point-in-Time-Recovery aus. Exportieren Sie die Datenbank vor einer riskanten Migration selbst und testen Sie die Wiederherstellung in einer separaten Datenbank. Zum Beispiel mit lokal installiertem `pg_dump` 18 oder neuer:
+| Was Sie sehen | Was Sie tun |
+|---|---|
+| `could not translate host name "postgres.lizard.internal"` | Die private Adresse funktioniert nur von Diensten im selben Projekt und in derselben Region aus. Verwenden Sie `DATABASE_URL`. |
+| `ECONNREFUSED` oder `connection refused` | Die Datenbank ist pausiert oder startet neu. Prüfen Sie `lizard ps`, dann `lizard resume postgres`. |
+| `pg_dump: error: aborting because of server version mismatch` | Installieren Sie ein neueres `pg_dump`. |
+| `No space left on device` im Datenbank-Log | [Vergrößern Sie die Festplatte](#grow-the-disk). |
+| Die App bekommt die falsche Datenbank | Setzen Sie `DATABASE_URL` am Dienst mit einer Referenz. |
 
-```bash
-lizard run --service postgres -- sh -c 'pg_dump "$DATABASE_URL" > backup.sql'
-```
+## Siehe auch [#related]
 
-Siehe [Speicher und Wiederherstellung](/platform/storage-and-recovery) für einen Plan zur Wiederherstellung.
-
-<span id="see-also" />
-
-## Siehe auch
-
-- [Managed Addons](/addons) — Benennung, Referenzen und die Dashboard-Browser.
-- [Service-übergreifende Referenzen](/variables/references) — Referenzsyntax und Auflösung.
+- [Backups und Wiederherstellung](/platform/storage-and-recovery): einen Dump oder eine gelöschte Datenbank wiederherstellen.
+- [Variablen](/variables): wie Referenzen funktionieren.
+- [Django](/framework-guides/django), [Rails](/framework-guides/rails) und [Umami](/guides/umami): Apps mit Managed Postgres.
+- [`lizard add`](/cli/apps#lizard-add): alle Optionen.

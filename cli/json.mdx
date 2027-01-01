@@ -1,101 +1,150 @@
 ---
-description: "Script the Lizard CLI: --json on every command, line-delimited events for streaming builds, schema discovery, and token auth in CI."
+title: "Lizard CLI JSON output for scripts and agents"
+description: "Use Lizard CLI from scripts, CI and coding agents: when it prints JSON, how errors look, exit codes, error codes to handle, and commands that stream."
 ---
 
-# JSON & Automation
+# JSON output
 
-The CLI is built to be scripted. Pass `--json` for machine-readable output, drive it from CI with a token, and discover any command's schema at runtime.
-
-The other reader of this output is an AI coding agent — [deploying from Claude Code](https://lizard.build/blog/deploy-from-claude-code#check-the-result-from-the-outside) shows the JSON log commands it runs to check a deploy.
-
-## `--json` everywhere
-
-Add `--json` to any command for structured output. The CLI also switches to JSON automatically when stdout isn't a TTY.
+Most commands print JSON with `--json` or when stdout isn't a terminal. Data goes to stdout. Progress, notes and warnings go to stderr.
 
 ```bash
-lizard ps --json
-lizard secrets list --json
-lizard metrics --json
+lizard sandbox list --json
+lizard ps | jq '.apps[].name'    # a pipe also gets JSON
 ```
 
-### Streaming commands
+There are exceptions:
 
-For streaming commands (`lizard up` without `--detach`), `--json` emits **one JSON object per line**:
+- `lizard run`, `lizard sandbox exec`, `lizard sandbox files cat` and `lizard browser download <id> <name> -o -` print the output or the file as it is, even with `--json`.
+- `lizard service show` and `lizard config apply --dry-run` always print JSON.
+- `lizard skills get`, `lizard browser cdp`, `lizard browser upload`, `--help` and `--version` print JSON only with `--json`, also in a pipe.
 
-```json
-{ "event": "log", "line": "Step 1/8 : FROM node:20" }
-{ "event": "log", "line": "..." }
-{ "event": "deployed", "status": "running", "url": "https://app.onlizard.com" }
-```
+## Errors
 
-The build stream ends with `done` or `error`. After `done`, `lizard up` without `--ci` emits a final `deployed`, `failed`, or `deploying` event with `status`. Only `deployed` carries `url` (which may be `null`). After `error` no final event follows, and the command exits `1`.
-
-### `logs --json` is a snapshot, not a stream
-
-`lizard logs --json` returns the **last 200 lines** (override with `--tail N`, max 1000) and exits. Don't wait on it expecting more output. For a specific incident, use `--restart latest` or `--restart <id>`.
-
-### Errors
-
-In JSON mode a failed command prints one error object on stdout and exits with a nonzero code (see the table under CI / headless usage):
+A command that fails exits with a code other than `0`. Most errors are one object on stdout:
 
 ```json
 {
   "error": {
     "code": "ERROR",
     "status": null,
-    "message": "Project \"my-projet\" not found.",
-    "body": null
+    "message": "No project linked. Run `lizard init` or pass --project <id>.",
+    "body": null,
+    "support": "Lizard bug? Optional: lizard support --help"
   }
 }
 ```
 
-`code` is the API's error code, a CLI code such as `NOT_AUTHENTICATED` or `PROJECT_DELETED`, or `ERROR` for a generic failure; flag mistakes give codes like `commander.unknownOption`. `status` is the HTTP status, or `null` when the CLI failed before the API answered. `body` holds the API's response, or `null`.
+A failed `--wait` or build can print its status or last event instead. Unknown options give JSON only with `--json`.
 
-With no sign-in, commands fail with `NOT_AUTHENTICATED` and exit `2`. Outside CI, `body.login` holds sign-in links (`authUrl`, `authUrls`) and an `instruction`: an agent can give the user the link, then run the command again.
+| Field | What it holds |
+|---|---|
+| `code` | A stable name to test for. `ERROR` when there is none |
+| `status` | HTTP status from the API, or `null` when the CLI itself refused |
+| `message` | What went wrong, for people |
+| `body` | The full API response, or `null` |
+| `support` | A hint, on most errors. `AGENT_SUPPORT=0` removes it |
 
-## Schema discovery
+## Exit codes
 
-Dump any command's exact arguments, options, and exit codes:
+| Code | Meaning | What a script can do |
+|---|---|---|
+| `0` | Success | Go on |
+| `1` | Any other error | Read `error.code` and `error.message` |
+| `2` | Not signed in, no access (`401`, `403`), or wrong options (`USAGE`) | Fix the key, plan or command |
+| `3` | Not found (`404`) | Check the ID |
+| `4` | Timeout (`408`, `504`, network) | Check what happened, then retry |
+| `5` | Cancelled by a person | Stop |
+
+`lizard run` and `lizard sandbox exec` exit with the code of the command they ran. `lizard run` exits `127` when that command does not exist.
+
+A failed `--wait`, build or deploy exits `1`.
+
+## Error codes worth handling
+
+| `error.code` | What happened | What to do |
+|---|---|---|
+| `NOT_AUTHENTICATED` | Nobody is signed in | Set `LIZARD_TOKEN`. Outside CI, `error.body.login` holds a link for the person to open |
+| `PAYMENT_REQUIRED` | No plan, trial usage spent, unpaid invoice or spending cap reached | Check [`error.body.status`](/rest-api#payment-required) and follow the link in the message |
+| `ACCOUNT_SCOPE_REQUIRED` | The key is limited to projects or workspaces, and this command needs the whole account | Use a key without a scope, or sign in |
+| `PROJECT_DELETED` | The project is in the trash | Use another project |
+| `SANDBOX_LIMIT_REACHED` | This start would exceed the vCPU or sandbox count limit | Pause or delete a sandbox |
+| `SANDBOX_RATE_LIMITED` | Too many sandbox starts | Wait `error.body.retryAfterS` seconds, if it is there |
+| `TRIAL_SIZE_RUNNING` | This start would exceed the trial's 4 vCPU | Pause or delete a sandbox |
+| `TRIAL_SANDBOX_LIFETIME` | A trial sandbox can live at most 1 hour | Shorten `--timeout`. Check `error.body.maxTimeoutMs` |
+| `WORKSPACE_SANDBOX_LIMIT`, `WORKSPACE_USAGE_LIMIT` | A [limit the workspace owner set](/cli/projects#lizard-workspace) is reached | Free something, or ask the owner |
+| `region_unavailable` | The region takes no new sandboxes | Use one from `error.body.availableRegions` |
+| `EXEC_TIMEOUT` | `lizard sandbox exec` waited 150 seconds; the command may still run | Start long jobs [in the background](/cli/sandbox#lizard-sandbox-exec) |
+| `UPGRADE_NOT_INSTALLED` | `lizard upgrade` could not replace the CLI | Run the command in the message |
+| `USAGE`, `MISSING_SUBCOMMAND`, `UNKNOWN_COMMAND`, `commander.…` | The command line is wrong | Fix the command. See [the schema](#find-commands-and-options) |
+
+## Confirmations
+
+Without a terminal, some commands that delete something or charge money need `-y`:
 
 ```bash
-lizard --help --json                 # whole tree + global flags + exit codes
+lizard service delete api -y --json
+```
+
+Others delete without asking, including `lizard browser profile delete`, `lizard sandbox rm`, `lizard sandbox snapshot-rm`, `lizard volume rm`, `lizard shared-volume rm`, `lizard keys rm` and `lizard workspace rm`.
+
+## Commands that stream
+
+`lizard logs --json` prints the last 200 lines, one object per line, and exits. `--tail` takes up to `1000`.
+
+`lizard up --json` prints one object per line while it builds:
+
+```json
+{"event": "log", "line": "..."}
+{"event": "done"}
+{"event": "deployed", "status": "running", "url": "https://..."}
+```
+
+| `event` | Meaning |
+|---|---|
+| `log` | A line of the build log |
+| `done` | The build and deploy finished. With `--ci`, this is the last line |
+| `error` | The build or deploy failed, or a newer deploy replaced it. See `message` |
+| `deployed` | The app runs. `url` is `null` for a worker |
+| `failed` | The app did not start |
+| `deploying` | The app was still starting when the CLI stopped waiting |
+
+`lizard sandbox prompt --json` prints the agent's events the same way, up to `finished`, `failed` or `interrupted`.
+
+## Wait for a deploy
+
+`--wait` makes `redeploy` and `restart` return when the new version is ready, so the exit code tells you the result:
+
+```bash
+if lizard redeploy --service api --wait --json > result.json; then
+  jq -r '.domain' result.json
+else
+  jq -r '.status // .error.message' result.json
+fi
+```
+
+Without `--wait`, they print `"status": "deploying"` or `"restarting"` and exit at once.
+
+## Use it in CI
+
+Store an API key as the secret `LIZARD_TOKEN`; [make one](/cli/account#lizard-keys) that reaches only the project it needs. The CLI reads it from the environment:
+
+```bash
+curl -fsSL https://lizard.build/install.sh | bash
+lizard init --name my-project
+lizard up --ci --service api
+```
+
+`up --ci` streams the build log and exits `1` if the build or deploy fails. If a long build is still running when the CLI stops waiting, it exits `0`. It does not check the app itself at the end.
+
+If a connection drops, the CLI repeats commands that only read, twice at most. It never repeats a command that changes something.
+
+## Find commands and options
+
+The CLI describes itself, so an agent does not have to guess:
+
+```bash
+lizard --help --json                 # every command
 lizard service set --help --json     # one command
 ```
 
-The response shape is `{ cli, version, agents, command: { arguments, options, subcommands }, globalOptions, exitCodes }`. Because it's generated from your installed binary, it always matches your version — prefer it over hard-coding flags.
-
-## CI / headless usage
-
-Authenticate with a token and link the project explicitly. Otherwise headless `up` deploys into your account's default project:
-
-```bash
-# Set LIZARD_TOKEN through your CI secret store.
-lizard init --name my-project
-lizard up --ci --service api --detach   # creates api on the first run
-```
-
-Check exit codes to branch your pipeline:
-
-| Code | Meaning |
-|------|---------|
-| `0` | success |
-| `1` | generic error |
-| `2` | auth — token missing/expired |
-| `3` | not found: the API has nothing with that ID |
-| `4` | timeout |
-| `5` | cancelled |
-
-A project or service name that matches nothing exits `1`. `lizard run`, `lizard sandbox exec` and `lizard sandbox ssh` exit with the command's own code (`127` when `run` can't find the command).
-
-`--wait` makes `redeploy` wait for the build and for the new deploy to become ready. Without it, JSON mode exits `0` as soon as Lizard accepts the build request.
-
-```bash
-if lizard redeploy --service api --wait --json; then
-  echo "Deploy succeeded"
-else
-  status=$?
-  echo "Deploy failed with code $status" >&2
-  lizard logs --build --json || true
-  exit "$status"
-fi
-```
+The answer has the `command` with its `arguments`, `options`, `aliases` and `subcommands`, then `globalOptions` and `exitCodes`.

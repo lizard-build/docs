@@ -1,0 +1,184 @@
+---
+title: "Perfiles de navegador: conserva cookies y sesiones"
+description: "Guarda en un perfil las cookies, sesiones y almacenamiento local de un navegador en la nube, inicia sesión a mano una vez y mueve archivos mientras está en marcha."
+---
+
+# Perfiles de navegador
+
+Un perfil conserva las cookies, las sesiones y el almacenamiento local entre navegadores. Inicia sesión una vez, y el siguiente navegador con ese perfil sigue con la sesión iniciada. Los ejemplos usan el cliente del [resumen](/browsers).
+
+## 1. Crea un perfil [#1-create-a-profile]
+
+```ts
+await lizard.browsers.profiles.create({ name: 'shop', country: 'us' });
+```
+
+```python
+lizard.browsers.profiles.create(name="shop", country="us")
+```
+
+```bash
+lizard browser profile create shop --country us
+```
+
+```bash tab=rest
+curl -X POST https://lizard.build/api/browser-profiles \
+  -H "Authorization: Bearer $LIZARD_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{"projectId": "proj_123", "name": "shop", "country": "us"}'
+```
+
+Con un `country`, los navegadores de este perfil salen desde ahí, así que los sitios ven tus inicios de sesión siempre desde el mismo país. `country` es opcional, y un navegador concreto puede [salir de otra manera](/browsers/proxies#with-a-profile).
+
+## 2. Inicia sesión a mano [#2-sign-in-by-hand]
+
+Inicia un navegador con el perfil y abre su vista en vivo:
+
+```ts
+const browser = await lizard.browsers.create({ profile: 'shop' });
+console.log(browser.liveUrl);
+```
+
+```python
+browser = lizard.browsers.create(profile="shop")
+print(browser.live_url)
+```
+
+```bash
+lizard browser launch --profile shop
+lizard browser open <id>
+```
+
+```bash tab=rest
+curl -X POST https://lizard.build/api/browsers \
+  -H "Authorization: Bearer $LIZARD_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{"projectId": "proj_123", "profile": "shop"}'
+```
+
+Los clics y el texto de la vista en vivo van al navegador en la nube. Inicia sesión en el sitio ahí.
+
+## 3. Detén el navegador para guardar el perfil [#3-stop-the-browser-to-save-the-profile]
+
+```ts
+await browser.stop();
+```
+
+```python
+browser.stop()
+```
+
+```bash
+lizard browser stop <id>
+```
+
+```bash tab=rest
+curl -X DELETE https://lizard.build/api/browsers/$BROWSER_ID \
+  -H "Authorization: Bearer $LIZARD_API_KEY"
+```
+
+El siguiente navegador que inicies con `profile: 'shop'` tiene la sesión iniciada. Un navegador que llega a su tiempo límite también guarda su perfil.
+
+## Cómo funcionan los perfiles [#how-profiles-work]
+
+- Un perfil debe existir antes de que uses su nombre. `profile: 'new'` crea uno con un nombre aleatorio, como `calm-otter`, y conserva el `country` de ese inicio.
+- Solo un navegador en marcha puede usar un perfil a la vez.
+- Un nombre es único en su proyecto, y las mayúsculas no importan.
+- En tu código, las sesiones están en el primer contexto, `chrome.contexts()[0]`.
+- Un perfil es un [Persistent Volume](/sandboxes/volumes) de 1 GB en tu proyecto. Cuesta $0.14 al mes, desde el día en que lo creas hasta que lo eliminas.
+
+## Administra perfiles [#manage-profiles]
+
+```ts
+const found = await lizard.browsers.profiles.list({ query: 'shop' });
+await lizard.browsers.profiles.update('shop', { country: 'de' });
+await lizard.browsers.profiles.rename('shop', 'shop-de');
+await lizard.browsers.profiles.delete('shop-de');
+```
+
+```python
+found = lizard.browsers.profiles.list(query="shop")
+lizard.browsers.profiles.update("shop", country="de")
+lizard.browsers.profiles.rename("shop", "shop-de")
+lizard.browsers.profiles.delete("shop-de")
+```
+
+```bash
+lizard browser profile list --query shop
+lizard browser profile update shop --country de
+lizard browser profile rename shop shop-de
+lizard browser profile delete shop-de
+```
+
+`country: null` (Python: `country=None`) quita el país de un perfil. Si eliminas un perfil, sus cookies y sesiones se eliminan para siempre.
+
+## Descarga archivos [#download-files]
+
+`downloads()` lista los archivos que descargó el navegador, primero los más recientes, y `download()` obtiene uno:
+
+```ts
+import { writeFile } from 'node:fs/promises';
+
+for (const file of await browser.downloads()) {
+  await writeFile(file.name, await browser.download(file.name));
+}
+```
+
+```python
+from pathlib import Path
+
+for file in browser.downloads():
+    Path(file.name).write_bytes(browser.download(file.name))
+```
+
+```bash
+lizard browser downloads <id>
+lizard browser download <id> report.pdf
+```
+
+Descarga tus archivos antes de detener el navegador. `download.saveAs()` de Playwright no funciona aquí, porque el archivo está en la máquina del navegador.
+
+## Sube archivos [#upload-files]
+
+Playwright envía archivos desde tu máquina, menos de 50 MB en una llamada:
+
+```ts
+await page.setInputFiles('input[type=file]', 'invoice.pdf');
+```
+
+```python
+page.set_input_files("input[type=file]", "invoice.pdf")
+```
+
+Puppeteer necesita una ruta en la máquina del navegador. `upload()` acepta un archivo de hasta 25 MB y devuelve esa ruta:
+
+```ts
+import { readFile } from 'node:fs/promises';
+
+const file = await browser.upload('invoice.pdf', await readFile('invoice.pdf'));
+const input = await page.$('input[type=file]');
+await input!.uploadFile(file.path);
+```
+
+```bash
+lizard browser upload <id> invoice.pdf   # prints the path
+```
+
+## Si algo sale mal [#if-something-goes-wrong]
+
+| Código | HTTP | Qué hacer |
+|---|---|---|
+| `PROFILE_IN_USE` | 409 | Un navegador en marcha usa este perfil. Detén primero ese navegador |
+| `PROFILE_NOT_FOUND` | 404 | Crea primero el perfil, o revisa el proyecto |
+| `PROFILE_NAME_TAKEN` | 409 | Elige otro nombre |
+| `INVALID_NAME` | 400 | No se permite `new` ni nombres que empiecen con `bprof_` |
+| `PROFILE_STORAGE_GONE` | 409 | Se eliminó el volumen del perfil. Elimina el perfil y crea uno nuevo |
+| `DOWNLOAD_NOT_FOUND` | 404 | Ninguna descarga terminada tiene este nombre. Revisa `downloads()` |
+| `FILE_TOO_LARGE` | 413 | Sube un archivo de 25 MB o menos |
+| `BROWSER_NOT_RUNNING` | 409 | Los archivos solo se pueden mover mientras el navegador está en marcha |
+
+## Consulta también [#related]
+
+- [Lizard Browsers](/browsers): inicia un navegador, opciones y precios
+- [Proxies](/browsers/proxies): el país desde el que sale un perfil
+- [`lizard browser profile`](/cli/browser#lizard-browser-profile): todos los comandos y opciones

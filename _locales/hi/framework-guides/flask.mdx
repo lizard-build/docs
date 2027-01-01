@@ -1,0 +1,116 @@
+---
+title: "Flask ऐप को Gunicorn से डिप्लॉय करें"
+description: "Flask ऐप एक कमांड से होस्ट करें: requirements.txt, Gunicorn शुरू करने वाली Procfile, ऐप फ़ैक्टरी, वर्कर प्रोसेस, Managed Postgres और आम एरर।"
+---
+
+# Flask
+
+Flask ऐप को Gunicorn पर होस्ट करें। Lizard `requirements.txt` ढूँढता है, Python 3.13 पर पैकेज इंस्टॉल करता है और आपकी `Procfile` से सर्वर शुरू करता है।
+
+## डिप्लॉय करें [#deploy]
+
+प्रोजेक्ट में ये तीन फ़ाइलें चाहिए:
+
+```python filename="app.py"
+from flask import Flask
+
+app = Flask(__name__)
+
+
+@app.get("/")
+def index():
+    return "Hello from Lizard\n"
+```
+
+```text filename="requirements.txt"
+flask
+gunicorn
+```
+
+```text filename="Procfile"
+web: gunicorn --bind 0.0.0.0:$PORT app:app
+```
+
+आपको [Lizard CLI](/install) और ऐसा Lizard अकाउंट चाहिए जो Pro पर हो या 7 दिन के ट्रायल में। यह कमांड `requirements.txt` वाले फ़ोल्डर में चलाएँ:
+
+```bash
+lizard up --service web
+```
+
+Lizard फ़ोल्डर अपलोड करता है, उसे बिल्ड करता है और ऐप का एड्रेस प्रिंट करता है। इसकी जगह `main` पर हर पुश से डिप्लॉय करना हो, तो [GitHub कनेक्ट करें](/deploy/github) और रिपॉज़िटरी जोड़ें:
+
+```bash
+lizard git connect
+lizard add -r your-org/your-app -n web
+```
+
+## प्रोजेक्ट में क्या चाहिए [#what-the-project-needs]
+
+- **स्टार्ट कमांड:** `app:app` में पहला शब्द फ़ाइल है और दूसरा Flask ऑब्जेक्ट। ऐप फ़ैक्टरी के लिए सिंगल कोट्स लगाएँ: `gunicorn --bind 0.0.0.0:$PORT 'app:create_app()'`।
+- **पोर्ट:** `PORT` Lizard सेट करता है। `Procfile` न हो, तो Lizard इस ऐप को Gunicorn से पोर्ट 8000 पर शुरू करता है, इसलिए `lizard up --service web --port 8000` से डिप्लॉय करें।
+- **Python वर्शन:** `.python-version` में `3.12` या कोई और वर्शन लिखें।
+- **वर्शन:** जिन पैकेज के साथ आपने टेस्ट किया, उनके वर्शन पिन करें, जैसे `pip freeze > requirements.txt` से।
+- **uv, Poetry या Pipenv:** [पैकेज मैनेजर](/framework-guides/python#package-managers) देखें।
+
+`flask run` और `app.run()` डेवलपमेंट सर्वर शुरू करते हैं। इन्हें सिर्फ़ अपने कंप्यूटर पर इस्तेमाल करें।
+
+## डेटाबेस जोड़ें [#add-a-database]
+
+प्रोजेक्ट में Managed Postgres जोड़ें। जब `lizard ps` उसे `running` दिखाए, तो सर्विस को उसका एड्रेस दें:
+
+```bash
+lizard add postgres
+lizard secrets set DATABASE_URL='${{postgres.DATABASE_PRIVATE_URL}}' --service web
+```
+
+सिंगल कोट्स रहने दें: [रेफ़रेंस](/variables#references) की असली वैल्यू आपका शेल नहीं, Lizard भरता है। अगर `lizard add` ने `postgres` की जगह कोई और नाम दिखाया हो, तो वही नाम लिखें। `requirements.txt` में `flask-sqlalchemy`, `flask-migrate` और `psycopg[binary]` जोड़ें। SQLAlchemy को एड्रेस में ड्राइवर का नाम चाहिए। `app.py` में सबसे ऊपर पुरानी लाइनों की जगह ये लाइनें लिखें, और अपने रूट इनके नीचे रखें:
+
+```python filename="app.py"
+import os
+
+from flask import Flask
+from flask_migrate import Migrate
+from flask_sqlalchemy import SQLAlchemy
+
+app = Flask(__name__)
+app.config["SQLALCHEMY_DATABASE_URI"] = os.environ["DATABASE_URL"].replace(
+    "postgresql://", "postgresql+psycopg://", 1
+)
+db = SQLAlchemy(app)
+Migrate(app, db)
+```
+
+अपने कंप्यूटर पर requirements इंस्टॉल करें और माइग्रेशन वहीं से चलाएँ:
+
+```bash
+lizard run --service postgres -- flask db upgrade
+```
+
+`lizard run` कमांड को ऐसा `DATABASE_URL` देता है जो Lizard के बाहर से भी चलता है। नए प्रोजेक्ट में पहले इसी तरह `flask db init` और `flask db migrate` चलाएँ।
+
+## वेरिएबल सेट करें [#set-variables]
+
+```bash
+lizard secrets set SECRET_KEY="$(openssl rand -hex 32)" WEB_CONCURRENCY=2 --service web
+```
+
+इन्हें `os.environ["SECRET_KEY"]` से पढ़ें। बदलाव होने पर ऐप नए बिल्ड के बिना रीस्टार्ट होता है। `WEB_CONCURRENCY` Gunicorn खुद पढ़ता है: यह वर्कर प्रोसेस की संख्या है, डिफ़ॉल्ट रूप से एक।
+
+## अगर कुछ गड़बड़ हो [#if-something-goes-wrong]
+
+| क्या दिखता है | क्या करें |
+|---|---|
+| ऐप हेल्थ चेक कभी पास नहीं करता | पोर्ट या होस्ट फ़िक्स किया हुआ है। `Procfile` में `--bind 0.0.0.0:$PORT` लिखें। [हेल्थ चेक पास नहीं होता](/deploy/troubleshooting#never-healthy) देखें |
+| लॉग में `Running on http://127.0.0.1:5000` | Lizard ने सीधे फ़ाइल चलाई। `Procfile` जोड़ें |
+| `gunicorn: not found` | `requirements.txt` में `gunicorn` जोड़ें |
+| `Failed to find attribute 'app' in 'app'` | Flask ऑब्जेक्ट का नाम कुछ और है, या वह फ़ैक्टरी से आता है। `Procfile` बदलें |
+| `Syntax error: "(" unexpected` | `Procfile` की लाइन में डबल कोट्स हैं। सिंगल कोट्स लगाएँ |
+| `url_for(..., _external=True)` `http://` वाले लिंक देता है | ऐप को Werkzeug के `ProxyFix(app.wsgi_app, x_proto=1, x_host=1)` में रैप करें |
+| डिप्लॉय के बाद अपलोड की हुई फ़ाइलें गायब हो जाती हैं | कंटेनर की डिस्क हर बार खाली शुरू होती है। फ़ाइलें [Managed Object Storage](/addons/storage) में रखें |
+
+## ये भी देखें [#related]
+
+- [Managed Postgres](/addons/postgres)
+- [वर्कर](/deploy/workers): बैकग्राउंड जॉब चलाएँ
+- [Python स्क्रिप्ट](/framework-guides/python): Python प्रोजेक्ट के सारे नियम
+- [FastAPI](/framework-guides/fastapi) और [Django](/framework-guides/django)

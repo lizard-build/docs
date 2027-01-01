@@ -1,0 +1,138 @@
+---
+title: "LangChain-Sandbox für Deep Agents und LangGraph-Tools"
+description: "Shell-, Datei- und Python-Tools eines LangChain-Agenten in einer Lizard-Sandbox ausführen: langchain-lizard für Deep Agents, ein Tool mit Lizard SDK für LangGraph."
+---
+
+# LangChain
+
+Geben Sie einem LangChain-Agenten eine eigene Linux-Maschine für Befehle, Dateien und Python. Ihr Prozess ruft das Modell auf, und die Tools des Agenten laufen in einer Lizard-Sandbox, getrennt von Ihrem Rechner und Ihren Schlüsseln.
+
+| Sie bauen mit | Nutzen Sie |
+|---|---|
+| [Deep Agents](#deep-agents), `create_deep_agent` | Das Paket `langchain-lizard`. Alle Shell- und Datei-Tools des Agenten arbeiten in der Sandbox |
+| [LangChain oder LangGraph](#langgraph), `create_agent` oder Ihrem eigenen Graphen | Ein Tool mit Lizard SDK, das Python-Code vom Modell ausführt |
+
+Sie brauchen ein Lizard-Konto mit Pro oder der 7-tägigen Testphase, einen [API-Schlüssel](/api-keys), Python 3.11 oder neuer und einen Schlüssel für Ihr Modell.
+
+## Deep Agents in einer Sandbox [#deep-agents]
+
+Installieren Sie das Paket und setzen Sie Ihre Schlüssel. Dieses Beispiel nutzt Claude:
+
+```bash
+pip install langchain-lizard
+export LIZARD_API_KEY="liz_..."
+export ANTHROPIC_API_KEY="sk-ant-..."
+```
+
+Sie erstellen die Sandbox, verpacken sie in `LizardSandbox` und übergeben das als `backend`:
+
+```python filename="agent.py"
+from deepagents import create_deep_agent
+from langchain_lizard import LizardSandbox
+from lizard import Sandbox
+
+task = "Write /workspace/fib.py that prints ten Fibonacci numbers. Run it."
+
+with Sandbox.create(
+    "interpreter",
+    project="my-project",
+    size="small",
+    timeout_ms=600_000,
+) as sandbox:
+    agent = create_deep_agent(
+        model="anthropic:claude-sonnet-5-6",
+        backend=LizardSandbox(sandbox),
+    )
+    result = agent.invoke({"messages": [{"role": "user", "content": task}]})
+    print(result["messages"][-1].text)
+```
+
+`execute`, `read_file`, `write_file`, `edit_file`, `delete`, `ls`, `glob` und `grep` arbeiten jetzt auf der Festplatte der Sandbox, für den Agenten und seine Subagenten. Der `with`-Block löscht die Sandbox an seinem Ende, auch nach einem Fehler.
+
+### Welche Versionen nimmt langchain-lizard an? [#which-versions-does-langchain-lizard-accept]
+
+Es nimmt `deepagents` ab 0.7.24 bis unter 0.8 an. Es braucht außerdem Lizard SDK unter 0.2, während andere Seiten hier SDK 1.0 nutzen. pip kann nicht beide installieren. Geben Sie diesem Agenten deshalb eine eigene virtuelle Umgebung. Optionen wie `on_timeout` und `idle_timeout_ms` gibt es im älteren SDK nicht.
+
+### Optionen [#options]
+
+| Option | Standard | Was sie festlegt |
+|---|---|---|
+| `LizardSandbox(sandbox, timeout=…)` | `60` | Wie viele Sekunden ein Befehl laufen darf, von 1 bis 600. Der Agent kann pro Befehl eine andere Zeit verlangen |
+| `Sandbox.create("…")` | `"base"` | Die [Vorlage](/sandboxes/templates). Nehmen Sie `interpreter` oder `claude`: Auf `base` findet das `grep` des Agenten nichts |
+| `size` | Medium, in der Testphase Small | vCPU, Arbeitsspeicher und Festplatte der Sandbox |
+| `timeout_ms` | `300_000` | Wie lange die Sandbox lebt. Befehle verlängern das nicht |
+| `project` | keiner, Pflicht | Name, Slug oder ID Ihres Projekts |
+
+### Die Sandbox für den nächsten Lauf behalten [#keep-the-sandbox-for-the-next-run]
+
+`LizardSandbox` löscht nie eine Sandbox. Ohne den `with`-Block lebt sie, bis ihr `timeout_ms` abläuft oder Sie `sandbox.kill()` aufrufen. Speichern Sie `sandbox.sandbox_id` und verbinden Sie sich später aus einem beliebigen Prozess damit:
+
+```python
+sandbox = Sandbox.connect("brave-otter-k3f9")
+backend = LizardSandbox(sandbox, timeout=300)
+
+backend.upload_files([("/workspace/data.csv", b"a,b\n1,2\n")])
+[report] = backend.download_files(["/workspace/report.md"])
+print(report.content or report.error)
+```
+
+Pfade müssen absolut sein. Bei einer fehlenden Datei steht `file_not_found` in `error`, es gibt keine Exception.
+
+## LangChain und LangGraph mit einem einzigen Tool [#langgraph]
+
+Ohne Deep Agents brauchen Sie kein zusätzliches Paket. Ein Tool mit [Lizard SDK](/sandboxes/code-interpreter) führt den Python-Code des Modells aus, und Variablen bleiben zwischen Aufrufen erhalten:
+
+```bash
+pip install langchain langchain-anthropic lizard-sdk
+```
+
+```python filename="tool_agent.py"
+from langchain.agents import create_agent
+from langchain.tools import tool
+from lizard import CodeSandbox
+
+with CodeSandbox.create(
+    project="my-project", size="small", timeout_ms=600_000
+) as sandbox:
+
+    @tool
+    def run_python(code: str) -> str:
+        """Run Python in a sandbox. Variables stay between calls."""
+        run = sandbox.run_code(code, timeout_ms=30_000)
+        if run.error:
+            return f"{run.error.name}: {run.error.message}"
+        values = [r.data for r in run.results if r.mime.startswith("text/")]
+        return "\n".join(filter(None, [run.stdout, *values]))
+
+    agent = create_agent("anthropic:claude-sonnet-5-6", tools=[run_python])
+    question = "Use pandas to get the mean of 3, 5 and 10."
+    result = agent.invoke({"messages": [{"role": "user", "content": question}]})
+    print(result["messages"][-1].text)
+```
+
+In einem eigenen Graphen übergeben Sie dieselbe Funktion an `ToolNode([run_python])` aus `langgraph.prebuilt`.
+
+## Limits [#limits]
+
+- Ein Befehl eines Deep Agent läuft höchstens 600 Sekunden. Starten Sie längere Arbeit mit `nohup` und `&` im Hintergrund.
+- Ein Befehl gibt höchstens 512 KiB zurück, stdout und stderr zusammen. Der Rest wird abgeschnitten. Schreiben Sie große Ausgaben deshalb in eine Datei.
+- stderr kommt nach stdout, nicht vermischt wie in einem Terminal.
+- Wie viele Sandboxes gleichzeitig laufen, hängt von Ihrem Plan ab: siehe [Limits](/platform/limits).
+
+## Wenn etwas nicht klappt [#if-something-goes-wrong]
+
+| Was Sie sehen | Was Sie tun |
+|---|---|
+| `httpx.ReadTimeout`, und der Lauf endet | Ein Befehl lief länger als erlaubt. Erhöhen Sie `timeout` von `LizardSandbox`, oder starten Sie die Arbeit im Hintergrund |
+| `Lizard API key is required` | Setzen Sie `LIZARD_API_KEY`, oder übergeben Sie `api_key=` an `Sandbox.create` |
+| `Project "…" not found` | Wählen Sie eines der Projekte, die in der Meldung stehen |
+| `NotFoundError` mit dem Hinweis, dass die Sandbox nicht gefunden wurde | Ihre Lebensdauer ist abgelaufen. Erstellen Sie sie mit einem längeren `timeout_ms` |
+| `grep` antwortet immer mit `No matches found` | Die Sandbox läuft mit `base`. Erstellen Sie sie aus `interpreter` |
+| pip meldet einen Konflikt bei `lizard-sdk` | Installieren Sie `langchain-lizard` in einer eigenen virtuellen Umgebung |
+
+## Siehe auch [#related]
+
+- [Code Interpreter](/sandboxes/code-interpreter): Ergebnisse, Diagramme und Kontexte von `run_code`
+- [Claude Agent SDK](/sandboxes/claude-agent-sdk) und [Pydantic AI](/sandboxes/pydantic-ai): dasselbe mit einem anderen Framework
+- [Quellcode von langchain-lizard](https://github.com/lizard-build/langchain-lizard) auf GitHub
+- [langchain-lizard auf PyPI](https://pypi.org/project/langchain-lizard/)

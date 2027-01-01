@@ -1,0 +1,122 @@
+---
+title: "Sandbox для smolagents: код CodeAgent в облаке"
+description: "Запускайте Python, который пишет CodeAgent из smolagents, в sandbox Lizard: установите smolagents-lizard, передайте LizardExecutor, добавьте пакеты и лимиты."
+---
+
+# smolagents
+
+`CodeAgent` из библиотеки smolagents от Hugging Face пишет код на Python и запускает его. С `smolagents-lizard` этот код работает в sandbox Lizard, а не на вашем компьютере. Агент и вызов модели остаются в вашем процессе.
+
+Нужны аккаунт Lizard с тарифом Pro или пробным периодом на 7 дней, [API-ключ](/api-keys), Python 3.11 или новее и [токен Hugging Face](https://huggingface.co/settings/tokens) для модели.
+
+## 1. Установите пакет [#1-install-the-package]
+
+```bash
+pip install smolagents-lizard
+```
+
+Пакет работает только со smolagents 1.26 и устанавливает эту версию. Ему также нужен Lizard SDK ниже 0.2, поэтому используйте отдельное виртуальное окружение, если другому вашему коду нужен SDK 1.0.
+
+## 2. Задайте ключи [#2-set-your-keys]
+
+```bash
+export LIZARD_API_KEY="liz_..."
+export LIZARD_PROJECT_ID="proj_123"
+export HF_TOKEN="hf_..."
+```
+
+`LIZARD_PROJECT_ID` принимает ID проекта, а не его имя. [Lizard CLI](/install) показывает его по команде `lizard project list --json`. Эти ключи остаются в вашем процессе. Sandbox получает только то, что даёт ему [окружение](/sandboxes/environments) проекта по умолчанию: переменные, инструкции и доступ к GitHub.
+
+## 3. Запустите агента [#3-run-an-agent]
+
+```python filename="agent.py"
+from smolagents import CodeAgent, InferenceClientModel
+from smolagents_lizard import LizardExecutor
+
+with LizardExecutor() as executor:
+    agent = CodeAgent(
+        tools=[],
+        model=InferenceClientModel(),
+        executor=executor,
+        additional_authorized_imports=["*"],
+    )
+    print(agent.run("Use pandas to get the mean of 3, 5 and 10."))
+```
+
+`additional_authorized_imports=["*"]` говорит модели, что она может импортировать любой пакет. Без этого в промпте названы только несколько модулей стандартной библиотеки. Это подсказка модели, а не запрет: в sandbox работает любой импорт.
+
+pandas, NumPy, SciPy и Matplotlib уже установлены. Модель может добавить другие пакеты через `pip`, или установите их сами до запуска:
+
+```python
+with LizardExecutor(additional_imports=["polars", "duckdb"]) as executor:
+    ...
+```
+
+## Дайте агенту инструменты [#give-the-agent-tools]
+
+Инструменты, которые вы передаёте в `CodeAgent`, тоже работают в sandbox. smolagents отправляет туда их исходный код, поэтому инструмент должен импортировать всё нужное внутри своего тела:
+
+```python
+from smolagents import tool
+
+
+@tool
+def word_count(text: str) -> int:
+    """Counts the words of a text.
+
+    Args:
+        text: The text to count.
+    """
+    import re
+    return len(re.findall(r"\w+", text))
+```
+
+Инструмент не может читать файлы, переменные и ключи на вашем компьютере. Управляемые агенты (managed agents) с этим исполнителем не работают.
+
+## Параметры [#options]
+
+Передайте их в `LizardExecutor`:
+
+| Параметр | По умолчанию | Что задаёт |
+|---|---|---|
+| `additional_imports` | нет | Пакеты, которые `pip` установит перед первым шагом |
+| `size` | `"small"` | `"mini"`, `"small"`, `"medium"`, `"large"` или `"big"`. В пробном периоде Large и Big недоступны |
+| `lifetime_ms` | `900_000` | Сколько живёт sandbox, по умолчанию 15 минут |
+| `command_timeout_ms` | `60_000` | Сколько может работать один шаг кода, до `120_000` |
+| `project_id` | `LIZARD_PROJECT_ID` | ID вашего проекта |
+| `api_key` | `LIZARD_API_KEY` | Ваш API-ключ |
+
+Цены — на странице [Шаблоны и размеры](/sandboxes/templates#sizes). Sandbox всегда запускается из шаблона `interpreter`.
+
+## Сколько живёт sandbox? [#how-long-does-the-sandbox-live]
+
+`LizardExecutor()` сразу создаёт sandbox, а в конце блока `with` он удаляется. Без `with` вызовите `executor.cleanup()`. Если ваш процесс упадёт, sandbox удалится, когда закончится `lifetime_ms`.
+
+До этого переменные и файлы сохраняются от шага к шагу и от одного `agent.run` к следующему. Второй `CodeAgent` с тем же исполнителем тоже их видит.
+
+## Лимиты [#limits]
+
+- Итоговым ответом могут быть текст, числа, списки, словари, даты, массивы NumPy, байты и изображения. Если на вашем компьютере нет NumPy, массив приходит как список. Для DataFrame возвращайте `df.to_dict()`.
+- Шаги длиннее двух минут должны запускать работу в фоне и проверять её позже.
+- Код запускает только `CodeAgent`, поэтому для `ToolCallingAgent` исполнитель бесполезен.
+
+## Если что-то пошло не так [#if-something-goes-wrong]
+
+| Что вы видите | Что сделать |
+|---|---|
+| `Set LIZARD_PROJECT_ID or pass project_id.` | Укажите в переменной ID проекта |
+| `NotFoundError: Project … not found.` | В `LIZARD_PROJECT_ID` должен быть ID, а не имя |
+| `TimeoutError: execution timed out after 60s` | Увеличьте `command_timeout_ms`. Переменные из прошлых шагов сохраняются |
+| `Cannot safely serialize object of type …` | Тип итогового ответа нельзя передать из sandbox. Возвращайте простые данные |
+| `CalledProcessError` для `pip install` | Имени из `additional_imports` нет среди пакетов на PyPI. Sandbox удалён |
+| `The Lizard executor is closed.` | Блок `with` закончился. Создайте новый `LizardExecutor` |
+| `Tool validation failed for CodeAgent` | Вы передали `managed_agents`. Дайте каждому агенту своего исполнителя и вызывайте агентов из своего кода |
+
+Ошибки в собственном коде модель тоже видит и на следующем шаге пробует снова.
+
+## Смотрите также [#related]
+
+- [Интерпретатор кода](/sandboxes/code-interpreter): часть Lizard SDK, которая запускает код
+- [LangChain](/sandboxes/langchain) и [Pydantic AI](/sandboxes/pydantic-ai): то же с другим фреймворком
+- [Исходный код smolagents-lizard](https://github.com/lizard-build/integrations/tree/main/packages/smolagents-lizard) на GitHub
+- [smolagents-lizard на PyPI](https://pypi.org/project/smolagents-lizard/)

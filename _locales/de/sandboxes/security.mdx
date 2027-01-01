@@ -1,0 +1,112 @@
+---
+title: "Sandbox-Sicherheit: Isolation, Netzwerk, Secrets und Daten"
+description: "So isoliert Lizard jede Sandbox: eigene microVM, eigener Kernel, was Code darin erreicht, Umgang mit Secrets, wer Zugriff hat und wann Dateien gelöscht werden."
+---
+
+# Isolation und Sicherheit
+
+Jede Lizard-Sandbox ist eine Firecracker-microVM mit eigenem Linux-Kernel, eigener Festplatte und eigenem Arbeitsspeicher. Code, der darin als `root` läuft, sieht weder andere Sandboxes noch Ihre Apps oder Ihren Computer. Standardmäßig kann er das Internet erreichen, und das können Sie abschalten.
+
+## Was kann Code in einer Sandbox erreichen? [#what-can-code-in-a-sandbox-reach]
+
+| | Standardmäßig | So ändern Sie es |
+|---|---|---|
+| Dateien, Programme und Arbeitsspeicher dieser Sandbox | Ja, als `root` | |
+| Andere Sandboxes, auch im selben Projekt | Nein | Über ein [Shared Volume](/sandboxes/shared-volumes) oder eine Vorschau-URL |
+| Private Adressen Ihrer Apps und Datenbanken | Nein. Öffentliche Adressen funktionieren, mit ihrem Passwort | |
+| Das Internet | Ja | [Abschalten oder nur bestimmte Hosts erlauben](/sandboxes/network) |
+| Ihr Lizard-Konto | Kein Schlüssel in der Sandbox | Mit `--with-token` [einen Schlüssel für ihr Projekt mitgeben](/api-keys) |
+| Variablen und GitHub-Token Ihres Projekts | Die aus der Umgebung `default` | [Eine andere Umgebung wählen oder keine](/sandboxes/environments#none) |
+| Anmeldungen Ihrer Coding-Agenten | Die, die Sie mit dem Projekt verbunden haben | [Einige wählen oder keine](/sandboxes/environments#none) |
+
+Lizard blockiert Traffic außerhalb der Maschine. Ein Programm darin kann die Regeln deshalb nicht aufheben, auch nicht als `root`. Niemand kann sich aus dem Internet mit der Sandbox verbinden, bis Sie [einen Port öffnen](/sandboxes/preview-urls), und diese Adresse braucht ein Token.
+
+## Ist es sicher, Code auszuführen, dem Sie nicht vertrauen? [#is-it-safe-to-run-code-you-do-not-trust]
+
+Ja, dafür ist eine Sandbox da. Die Maschine hält den Code von allem anderen fern, aber der Code kann alles nutzen, was Sie hineingeben. Fünf Regeln:
+
+1. **Eine Sandbox pro Nutzer oder Aufgabe.** Führen Sie nicht den Code von zwei Kunden in einer Maschine aus.
+2. **Keine Secrets in der Sandbox.** Jedes Programm in der Sandbox kann ihre Variablen und Dateien lesen. Behalten Sie API-Schlüssel auf Ihrem Server, und schicken Sie nur die Daten hinein, die der Code braucht.
+3. **Kein Internet oder nur die nötigen Hosts.** Code mit Zugriff auf Daten und auf das Internet kann die Daten nach außen senden.
+4. **Eine kurze Lebensdauer.** Lizard löscht die Maschine dann auch, wenn Ihr Programm abstürzt.
+5. **Das Ergebnis als Daten lesen.** Text, der aus einer Sandbox zurückkommt, kann Anweisungen für Ihr Modell enthalten.
+
+Diese Sandbox hat kein Internet, bekommt nichts aus der Umgebung des Projekts und lebt höchstens fünf Minuten:
+
+```ts
+import { Sandbox } from '@lizard-build/sdk';
+
+const sandbox = await Sandbox.create('interpreter', {
+  project: 'my-project',
+  environment: 'none',
+  internetAccess: false,
+  timeoutMs: 5 * 60 * 1000,
+});
+```
+
+```python
+from lizard import Sandbox
+
+sandbox = Sandbox.create(
+    "interpreter",
+    project="my-project",
+    environment="none",
+    internet_access=False,
+    timeout_ms=5 * 60 * 1000,
+)
+```
+
+```bash
+lizard sandbox create -t interpreter -p my-project \
+  -e none --agents none --no-internet --timeout 5m
+```
+
+```bash tab=rest
+curl -X POST https://lizard.build/api/sandboxes \
+  -H "Authorization: Bearer $LIZARD_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{"template": "interpreter", "projectId": "proj_123",
+       "environment": "none", "agents": [],
+       "internetAccess": false, "timeoutMs": 300000}'
+```
+
+## Wie geben Sie einem Agenten ein Secret? [#how-do-you-give-an-agent-a-secret]
+
+Ein Agent kann jeden Schlüssel lesen, den Sie ihm geben. Beschränken Sie, was dieser Schlüssel kann:
+
+- **Nutzen Sie einen eigenen Schlüssel für diese Arbeit**, mit einem Ausgabenlimit beim Anbieter, und nicht Ihren Hauptschlüssel.
+- **Erlauben Sie nur die Hosts, die der Agent braucht**, damit sich der Schlüssel schwerer anderswohin senden lässt. Kleine Datenmengen können trotzdem in DNS-Anfragen nach außen gelangen: siehe [Netzwerkzugriff](/sandboxes/network#allow-only-some-hosts).
+- **Geben Sie ihm einen Schlüssel für ein einzelnes Projekt**, wenn der Agent etwas bereitstellen muss. Siehe [API-Schlüssel](/api-keys).
+- **Entfernen Sie ihn danach.** Löschen Sie die Sandbox, und widerrufen Sie dann den Schlüssel bei seinem Anbieter.
+
+Lizard speichert Variablen, Umgebungen und die Anmeldungen von Agenten verschlüsselt und legt sie im Klartext in die Sandbox.
+
+## Wer kann eine Sandbox öffnen? [#who-can-open-a-sandbox]
+
+- **Jedes Mitglied ihres Workspace** kann darin Befehle ausführen und ihre Dateien lesen. Siehe [Rollen](/platform/team#roles).
+- **API-Schlüssel** erreichen die Sandboxes der Workspaces oder Projekte, auf die sie beschränkt sind. Ein Schlüssel ohne Beschränkung erreicht alle.
+- **Jeder mit einer Vorschau-URL und ihrem Token** kann die Ports öffnen, die Sie freigegeben haben. Das Token bleibt gleich, solange die Sandbox existiert.
+
+## Was passiert mit den Dateien? [#what-happens-to-the-files]
+
+| Was Sie tun | Die Dateien |
+|---|---|
+| Die Sandbox löschen, oder ihre Lebensdauer endet | Werden gelöscht. Es gibt keinen Papierkorb und keine Wiederherstellung |
+| Die Sandbox pausieren oder mit Pro [am Ende pausieren lassen](/sandboxes#pause-at-the-end-instead-of-deleting) | Bleiben, bis Sie die Sandbox löschen |
+| Einen Snapshot erstellen | Eine Kopie bleibt, bis Sie den Snapshot löschen |
+| Die Dateien auf einem Persistent Volume speichern | Bleiben, bis Sie das Volume löschen |
+
+Die Dateien bleiben in der [Region](/sandboxes/templates#regions), die Sie gewählt haben, in den USA oder in Deutschland. Eine Maschine geht nie an einen anderen Kunden: Jede Sandbox startet neu aus ihrer Vorlage oder Ihrem Snapshot.
+
+## Welche Zertifikate hat Lizard? [#which-certificates-does-lizard-have]
+
+Lizard hat noch keinen SOC-2-Bericht und nimmt keine HIPAA-Daten an. Für die DSGVO gibt es ein [Data Processing Addendum](https://lizard.build/dpa). Dessen Annex 2 listet die Sicherheitsmaßnahmen auf, darunter Verschlüsselung bei Speicherung und Übertragung. Es gibt auch eine [Liste der Unterauftragsverarbeiter](https://lizard.build/subprocessors).
+
+Um ein Sicherheitsproblem zu melden, schreiben Sie an den [Support](/platform/support).
+
+## Siehe auch [#related]
+
+- [Netzwerkzugriff](/sandboxes/network): kein Internet, erlaubte Hosts, eigener Proxy.
+- [Code Interpreter](/sandboxes/code-interpreter): Code ausführen, den ein Modell geschrieben hat.
+- [So funktioniert Lizard](/concepts/architecture): was wo läuft.
+- [Was ist eine microVM?](https://lizard.build/blog/microvm): wie sie sich von einem Container unterscheidet, in unserem Blog.

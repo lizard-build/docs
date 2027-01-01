@@ -1,0 +1,177 @@
+---
+title: "Claves de API: crea, limita y elimina una clave de Lizard"
+description: "Crea una clave de API de Lizard para el SDK, la CLI en CI, la API REST o MCP, limítala a un proyecto o espacio de trabajo y dale a un sandbox su propia clave."
+---
+
+# Claves de API
+
+Con una clave de API, un programa inicia sesión en Lizard donde nadie puede abrir un navegador: tu código, un job de CI, un servidor, un sandbox. Todas las claves empiezan con `liz_`.
+
+## Crea una clave [#create]
+
+En el panel, abre **Configuración → Claves de API**, elige **Nueva clave de API**, ponle un nombre y elige **Acceso completo a la cuenta** o **Restringido**. O crea una desde código o una terminal. Esta clave accede a un solo proyecto:
+
+```ts
+import { Lizard } from '@lizard-build/sdk';
+
+const lizard = new Lizard({});
+const key = await lizard.apiKeys.create({
+  name: 'github-actions',
+  projects: ['proj_123'],
+});
+console.log(key.key);
+```
+
+```python
+from lizard import Lizard
+
+lizard = Lizard()
+key = lizard.api_keys.create(name="github-actions", projects=["proj_123"])
+print(key.key)
+```
+
+```bash
+lizard keys create github-actions --project my-project
+```
+
+```bash tab=rest
+curl -X POST https://lizard.build/api/account/api-keys \
+  -H "Authorization: Bearer $LIZARD_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{"name": "github-actions", "scopes": [{"type": "project", "id": "proj_123"}]}'
+```
+
+Esta es la misma clave en el panel:
+
+![Formulario de nueva clave de API: nombre github-actions, acceso Restringido, proyecto my-project seleccionado y el botón Crear clave](/images/api-key-new.webp)
+
+Copia la clave cuando Lizard la muestre. Lizard guarda solo un hash y no puede volver a mostrarla.
+
+> Una clave sin proyecto ni espacio de trabajo puede hacer casi todo lo que puedes hacer tú, en todos los espacios de trabajo a los que perteneces. No la pongas en repositorios, logs ni sandboxes.
+
+## Usa una clave [#use]
+
+| Dónde | Cómo |
+|---|---|
+| Lizard SDK | Define `LIZARD_API_KEY` o pasa `apiKey` (en Python, `api_key`) |
+| Lizard CLI | Define `LIZARD_TOKEN` o `LIZARD_API_KEY`. Si defines las dos, se usa `LIZARD_TOKEN` |
+| API REST | Envía `Authorization: Bearer liz_...` o `X-API-Key: liz_...` |
+| [Lizard MCP](/mcp) | Envía `Authorization: Bearer liz_...` |
+
+En tu propia máquina rara vez necesitas una. `lizard login` inicia sesión en Lizard CLI, y Lizard SDK usa esa misma sesión cuando `LIZARD_API_KEY` no está definida.
+
+## ¿A qué puede acceder una clave? [#scopes]
+
+| Clave | Accede a |
+|---|---|
+| Acceso completo a la cuenta | Todos tus espacios de trabajo y proyectos, actuales y futuros |
+| Limitada a espacios de trabajo | Todo lo que hay en esos espacios de trabajo, también los proyectos nuevos |
+| Limitada a proyectos | Las apps, bases de datos, secretos y sandboxes de esos proyectos. Para los sandboxes, debes ser miembro del espacio de trabajo |
+
+Una clave puede tener varios proyectos y espacios de trabajo: repite `--project` y `--workspace`. No puedes cambiar a qué accede una clave. Crea una nueva y elimina la antigua.
+
+Una clave limitada no puede:
+
+- ver tarjetas, facturas ni el uso de toda la cuenta, ni cambiar el plan
+- crear, listar ni eliminar claves de API
+- crear un espacio de trabajo, cambiar el nombre de uno, eliminarlo ni cambiar sus límites
+- ver ni cambiar miembros
+- conectar GitHub, listar tus repositorios ni desplegar uno privado que aún no use ninguna app a su alcance
+- gestionar las credenciales que guarda `lizard agents` ni programar prompts
+
+Estas llamadas responden 403, la mayoría con `ACCOUNT_SCOPE_REQUIRED`. Un proyecto o espacio de trabajo al que la clave no accede responde 404 cuando lo lees, como si no existiera, y 403 cuando intentas cambiarlo, moverlo, eliminarlo o crear un proyecto en él.
+
+Ninguna clave, limitada o no, puede configurar runners de GitHub Actions. Usa el panel, o `lizard gha` después de `lizard login`.
+
+`lizard whoami` con una clave limitada muestra a qué accede la clave, no de quién es la cuenta.
+
+## Dale a un sandbox su propia clave [#sandbox]
+
+Crea el sandbox así, y `lizard` tendrá la sesión iniciada dentro de él. Un agente puede desplegar desde ahí una app o iniciar más sandboxes. Los ejemplos del SDK leen tu propia clave de `LIZARD_API_KEY`.
+
+```ts
+import { Sandbox } from '@lizard-build/sdk';
+
+const sandbox = await Sandbox.create('claude', {
+  project: 'my-project',
+  lizardToken: process.env.LIZARD_API_KEY,
+});
+```
+
+```python
+import os
+from lizard import Sandbox
+
+sandbox = Sandbox.create(
+    "claude",
+    project="my-project",
+    lizard_token=os.environ["LIZARD_API_KEY"],
+)
+```
+
+```bash
+lizard sandbox create -t claude --with-token --timeout 1h
+```
+
+```bash tab=rest
+curl -X POST https://lizard.build/api/sandboxes \
+  -H "Authorization: Bearer $LIZARD_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{"template": "claude", "projectId": "proj_123", "withSessionKey": true}'
+```
+
+Lizard crea una clave nueva para este sandbox. Tu propia clave o sesión nunca entra en él: `lizardToken` en el SDK solo pide la nueva. Todas las plantillas excepto `base` tienen Lizard CLI.
+
+| Pregunta | Para la clave propia del sandbox |
+|---|---|
+| A qué accede | A este sandbox, a los sandboxes que inicia y a las apps, bases de datos y secretos del proyecto |
+| A qué no accede | A otros sandboxes del proyecto: responden 404 |
+| Qué no puede hacer | Lo que ninguna clave limitada puede hacer. Tampoco crear, eliminar, conectar ni desconectar un [Shared Volume](/sandboxes/shared-volumes) (403, `SHARED_VOLUME_SANDBOX_KEY`) |
+| Cuándo termina | Con el sandbox, en un minuto aproximadamente. Una pausa la conserva |
+| Su nombre en la lista de claves | `sandbox-session:brave-otter-k3f9` |
+
+- **Todo lo que hay en el sandbox puede leer la clave.** Para código en el que no confías, crea el sandbox sin ella.
+- **Un sandbox iniciado desde dentro** recibe una clave solo si también la pides ahí. Su clave no accede al sandbox que lo inició.
+- **Un fork** tiene la misma clave que su origen, porque copia los archivos.
+- **Los sandboxes que inició** siguen en marcha después de que termine la clave, hasta que se acabe su propio tiempo de vida.
+
+### Deja que un sandbox gestione los demás [#orchestrator]
+
+La clave propia del sandbox no puede acceder a los demás sandboxes del proyecto. Crea una clave de proyecto fuera y defínela en el sandbox como `LIZARD_TOKEN`:
+
+```bash
+lizard keys create orchestrator --project my-project
+```
+
+Esta clave accede a todos los sandboxes del proyecto y funciona hasta que la eliminas.
+
+## Elimina una clave [#delete]
+
+Elige **Revocar clave** en **Configuración → Claves de API**, o ejecuta:
+
+```bash
+lizard keys list
+lizard keys rm github-actions
+```
+
+La clave suele dejar de funcionar de inmediato, y en todas las regiones en 60 segundos como máximo. La lista muestra cuándo se usó cada clave por última vez. No muestra el comienzo de la clave, así que distínguelas por el nombre.
+
+Para reemplazar una clave sin interrupciones: crea la nueva, ponla donde se usa la antigua, comprueba que **Último usado** de la antigua ya no cambia y luego elimínala.
+
+## Si algo sale mal [#if-something-goes-wrong]
+
+| Qué ves | Qué hacer |
+|---|---|
+| 401 `Unauthorized` | La clave es incorrecta o se eliminó. Comprueba que no haya espacios ni comillas alrededor |
+| `NOT_AUTHENTICATED` de Lizard CLI en CI | Define `LIZARD_TOKEN` en el entorno del job |
+| 403 `ACCOUNT_SCOPE_REQUIRED` | La llamada necesita una clave con acceso completo a la cuenta, o que tú inicies sesión |
+| 403 `No access to project …` al crear una clave | Debes haber creado el proyecto o que te hayan agregado a él directamente. Si solo eres miembro de su espacio de trabajo, limita la clave al espacio de trabajo |
+| 404 para algo que existe | La clave no accede a su proyecto o espacio de trabajo |
+| 403 `SESSION_REQUIRED` | Lo pidió una app en la que iniciaste sesión con OAuth. Usa una clave de API o el panel |
+
+## Consulta también [#related]
+
+- [`lizard keys`](/cli/account#lizard-keys): todos los comandos y opciones
+- [API REST](/rest-api): encabezados, errores e ID
+- [Equipo](/platform/team): da acceso a personas en lugar de claves
+- [Entornos](/sandboxes/environments): pon tus propios secretos en un sandbox

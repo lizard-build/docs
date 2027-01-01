@@ -1,0 +1,403 @@
+---
+title: "Lizard CLI: Apps bereitstellen, skalieren und verwalten"
+description: "Befehle für Apps und Datenbanken: hinzufügen, bereitstellen, neu starten, Einstellungen ändern, skalieren, pausieren, schlafen lassen, GitHub verbinden."
+---
+
+# Apps
+
+Diese Befehle erstellen und ändern Dienste: Apps, Worker und verwaltete Datenbanken. Sie gelten für das Projekt und den Dienst, [mit denen dieser Ordner verknüpft ist](/cli#how-the-cli-finds-the-project), oder für die, die Sie nennen.
+
+| Sie möchten | Befehl |
+|---|---|
+| Diesen Ordner bereitstellen | `lizard up` |
+| Ein GitHub-Repository bereitstellen | `lizard add -r your-org/your-app` |
+| Eine Datenbank hinzufügen | `lizard add postgres` |
+| Mit dem neuesten Commit neu bauen | `lizard redeploy api` |
+| Eine Einstellung ändern | `lizard service set api --set branch=main` |
+
+## `lizard add`
+
+Fügt dem Projekt eine Datenbank, einen Dienst aus einem GitHub-Repository oder einen leeren Dienst hinzu.
+
+```bash
+lizard add [types...] [options]
+```
+
+| Argument oder Option | Wirkung |
+|---|---|
+| `[types...]` | `postgres`, `redis`, `s3`; einer oder mehrere |
+| `-a, --addon <type...>` | Dieselben Typen als Option |
+| `-r, --repo <repo>` | Erstellt einen Dienst aus einem GitHub-Repository: `your-org/your-app` oder die URL |
+| `-s, --service <name>` | Erstellt einen leeren Dienst mit diesem Namen |
+| `-n, --name <name>` | Name im Dashboard und in Referenzen wie `${{name.KEY}}`: bis zu 40 Zeichen aus `a`–`z`, `0`–`9` und `-`, ohne `-` am Anfang oder Ende |
+| `-v, --variables <KEY=value>` | Variable für den neuen Dienst; für weitere wiederholen. Datenbanken ignorieren sie |
+| `--region <code>` | [Region](#lizard-regions). Standard: `us-east-1` |
+| `--no-deploy` | Mit `-r`: erstellt den Dienst, baut ihn aber noch nicht |
+| `-w, --workspace <ws>` | Hat hier keine Wirkung. Wählen Sie den Workspace mit [`lizard link`](/cli/projects#lizard-link) |
+| `--list` | Zeigt die Datenbanktypen |
+| `--instance-name <name>` | Älterer Name von `--name` |
+
+`add` hat kein `--project`: Der Befehl nutzt das verknüpfte Projekt oder Ihr Standardprojekt. Im Terminal fragt `lizard add` ohne Argumente, was Sie hinzufügen möchten.
+
+```bash
+lizard add postgres redis
+lizard add -r your-org/your-app -n api -v LOG_LEVEL=info
+```
+
+In einem verknüpften Ordner wird der neue Dienst zum verknüpften Dienst, eine Datenbank dagegen nicht. Bei einem öffentlichen Repository mit `Dockerfile` bekommt der Dienst den Port aus der Zeile `EXPOSE`. Bei einem privaten müssen Sie zuerst [GitHub verbinden](#lizard-git).
+
+## `lizard up`
+
+Lädt einen Ordner hoch, baut ihn und stellt ihn bereit.
+
+```bash
+lizard up [path] [options]
+```
+
+| Argument oder Option | Wirkung |
+|---|---|
+| `[path]` | Ordner, der hochgeladen wird. Standard: dieser Ordner |
+| `-s, --service <name>` | Dienst für das Deployment. Die CLI erstellt ihn, wenn das Projekt keinen mit diesem Namen hat |
+| `-p, --project <id>` | Projekt. Hat der Ordner keine Verknüpfung, verknüpft der Befehl ihn auch damit und erstellt das Projekt, wenn es fehlt |
+| `-d, --detach` | Kehrt nach dem Hochladen zurück |
+| `-c, --ci` | Gibt nur das Build-Log aus und endet, wenn der Build endet |
+| `--build-command <cmd>` | Befehl, der die App baut |
+| `--start-command <cmd>` | Befehl, der sie startet |
+| `--pre-deploy-command <cmd>` | Befehl, der bei jedem Start einer Instanz vor dem Startbefehl läuft. Braucht einen Startbefehl |
+| `--port <number>` | Port, auf dem die App lauscht; `0` für einen Worker. Standard für einen neuen Dienst: `EXPOSE` im `Dockerfile`, sonst `3000` |
+| `--region <code>` | Region für einen neuen Dienst. Standard: `us-east-1` |
+| `--no-gitignore` | Lädt auch Dateien hoch, die in `.gitignore` stehen |
+
+```bash
+lizard up
+lizard up ./web --service web --port 8080
+```
+
+Ohne `-s` nutzt `up` den verknüpften Dienst oder einen, dessen Name aus `package.json` oder vom Ordner kommt. Wenn Sie `-p` in einem Ordner angeben, der mit einem anderen Projekt verknüpft ist, geben Sie auch `-s` an. Ein Dienst, der bisher von GitHub gebaut wurde, wird nach `up` aus Ihrem Upload gebaut.
+
+Schlägt ein Build oder Deployment fehl, ist der Exit-Code `1`, auch mit `--ci`. Läuft das Deployment noch, wenn `up` endet, prüfen Sie es mit `lizard up status <app-id>`.
+
+In einem Git-Repository lädt `up` jede Datei hoch, die Git verfolgt, und neue Dateien, die nicht in `.gitignore` stehen. Außerhalb von Git oder mit `--no-gitignore` lädt der Befehl alles hoch, außer Build-Ordnern wie `node_modules` und `dist`, Logs und Dateien, die nach Secrets aussehen, etwa `.env` und private Schlüssel. Eine Datei `.lizardignore`, geschrieben wie `.gitignore`, schließt weitere Dateien aus. Siehe [Aus einem Ordner bereitstellen](/deploy/upload).
+
+### `lizard up status`
+
+Zeigt Zustand, URL und neuesten Build einer App.
+
+```bash
+lizard up status <app-id>
+```
+
+## `lizard redeploy`
+
+Baut eine App neu, aus dem neuesten Commit oder Upload und mit ihren aktuellen Einstellungen und Variablen.
+
+```bash
+lizard redeploy [name-or-id] [options]
+```
+
+| Argument oder Option | Wirkung |
+|---|---|
+| `[name-or-id]`, `-s, --service <name>` | App, die gebaut wird |
+| `-p, --project <id>` | Name, Slug oder ID des Projekts |
+| `--detach` | Kehrt sofort zurück |
+| `--wait` | Wartet, bis die neue Version bereit ist. Endet mit `1`, wenn sie fehlschlägt |
+| `--timeout <seconds>` | Mit `--wait`: wie lange nach dem Build gewartet wird. Standard: `120` |
+
+```bash
+lizard redeploy api --wait
+```
+
+`redeploy` nutzt den verknüpften Dienst nicht. Ohne Namen nimmt der Befehl die einzige App des Projekts. Gibt es mehrere, fragt er nach; geben Sie in einem Skript den Namen an. Eine pausierte App müssen Sie zuerst [fortsetzen](#lizard-resume).
+
+## `lizard restart`
+
+Startet eine App neu, ohne neuen Build.
+
+```bash
+lizard restart [name-or-id] [options]
+```
+
+| Argument oder Option | Wirkung |
+|---|---|
+| `[name-or-id]`, `-s, --service <name>` | App, die neu startet |
+| `-p, --project <id>` | Name, Slug oder ID des Projekts |
+| `--detach` | Kehrt sofort zurück |
+| `--wait` | Wartet, bis die App bereit ist. Endet mit `1`, wenn sie fehlschlägt |
+| `--timeout <seconds>` | Mit `--wait`: wie lange gewartet wird. Standard: `120` |
+
+Der Befehl findet die App genauso wie [`lizard redeploy`](#lizard-redeploy).
+
+## `lizard service`
+
+Zeigt und ändert die Einstellungen eines Dienstes. `lizard service <name>` ist die ältere Form von `lizard service link <name>`.
+
+### `lizard service set`
+
+Ändert Einstellungen und wendet sie an.
+
+```bash
+lizard service set [service] --set <field>=<value> [options]
+lizard service set -f <file> [options]
+```
+
+| Argument oder Option | Wirkung |
+|---|---|
+| `[service]`, `-s, --service <name>` | Dienst, der geändert wird. Mit `--set` erforderlich |
+| `--set <field>=<value>` | Eine Änderung; für weitere wiederholen |
+| `-f, --file <path>` | Liest die Änderungen aus einer JSON-Datei. Geht auch über stdin |
+| `-p, --project <id>` | Name, Slug oder ID des Projekts |
+| `--force` | Wendet die Änderungen an, auch wenn jemand gleichzeitig die Einstellungen geändert hat |
+
+Im Terminal fragt die CLI ohne `--set` oder Datei, was Sie ändern möchten.
+
+| Feld | Wert | Wann es gilt |
+|---|---|---|
+| `name` | Neuer Name | Sofort |
+| `sourceType` | `github` oder `upload` | Neuer Build |
+| `repoUrl`, `branch` | Repository und Branch | Neuer Build |
+| `rootDirectory` | Ordner der App im Repository | Neuer Build |
+| `dockerfilePath` | Pfad zum `Dockerfile` | Neuer Build |
+| `buildCommand` | Befehl, der die App baut | Neuer Build |
+| `cpuLimit`, `memoryLimit` | `2000m` (2 vCPU), `4Gi` | Neustart |
+| `variables.<KEY>` | Wert einer Variable | Neustart. Neuer Build bei `NEXT_PUBLIC_…` und `VITE_…` |
+| `watchPatterns` | Pfade, die ein Deployment auslösen: `src/**,package.json` | Nächster Push |
+| `startCommand` | Befehl, der die App startet | Nächstes Deployment |
+| `preDeployCommand` | Befehl, der bei jedem Start vor `startCommand` läuft. Braucht einen `startCommand` | Nächstes Deployment |
+| `containerPort` | Port, `0` für einen Worker | Nächstes Deployment |
+
+Ein neuer Build startet nur dann von selbst, wenn die App läuft und Sie im selben Befehl weder CPU noch Arbeitsspeicher ändern. Sonst, und bei den Feldern, die auf das nächste Deployment warten, führen Sie `lizard redeploy` aus:
+
+```bash
+lizard service set api --set startCommand="node dist/index.js"
+lizard redeploy api
+```
+
+Eine Datei kann mehrere Dienste ändern. Ihre Schlüssel sind die Namen der Dienste:
+
+```json filename="services.json"
+{
+  "services": {
+    "api": {
+      "startCommand": "node dist/index.js",
+      "variables": { "LOG_LEVEL": "info" }
+    }
+  },
+  "sharedVariables": { "REGION": "us" }
+}
+```
+
+Wenn die CLI `config revision mismatch` ausgibt, hat in der Zwischenzeit jemand das Projekt geändert. Sehen Sie mit `lizard service show` nach. Führen Sie den Befehl dann noch einmal aus oder ergänzen Sie `--force`.
+
+### `lizard service show`
+
+Gibt die Einstellungen eines Dienstes oder des ganzen Projekts als JSON aus.
+
+```bash
+lizard service show [service]
+```
+
+| Argument oder Option | Wirkung |
+|---|---|
+| `[service]`, `-s, --service <name>` | Nur dieser Dienst |
+| `-p, --project <id>` | Name, Slug oder ID des Projekts |
+
+### `lizard service link`
+
+Verknüpft einen Dienst mit diesem Ordner. Der Ordner muss ein [verknüpftes Projekt](/cli/projects#lizard-link) haben. Ohne Namen fragt der Befehl nach; geben Sie in einem Skript den Namen an.
+
+```bash
+lizard service link [name]
+```
+
+### `lizard service rename`
+
+Benennt eine App oder Datenbank um.
+
+```bash
+lizard service rename <new-name> [options]
+```
+
+| Argument oder Option | Wirkung |
+|---|---|
+| `<new-name>` | Der neue Name |
+| `-s, --service <name>` | Dienst, der umbenannt wird. Standard: der verknüpfte |
+| `-p, --project <id>` | Name, Slug oder ID des Projekts |
+
+Referenzen auf den alten Namen wie `${{postgres.DATABASE_URL}}` funktionieren dann nicht mehr. Passen Sie sie nach dem Umbenennen an.
+
+### `lizard service delete`
+
+Löscht einen Dienst. Alias: `lizard service rm`.
+
+```bash
+lizard service delete [service] [options]
+```
+
+| Argument oder Option | Wirkung |
+|---|---|
+| `[service]`, `-s, --service <name>` | Dienst, der gelöscht wird. Standard: der verknüpfte |
+| `-p, --project <id>` | Name, Slug oder ID des Projekts |
+| `-y, --yes` | Keine Rückfrage |
+
+> Eine App, die von GitHub gebaut wurde, wird sofort gelöscht. Eine Datenbank oder eine App, die Sie mit `lizard up` bereitgestellt haben, bleibt 3 Tage im Papierkorb, und bis dahin können Sie sie im Dashboard wiederherstellen.
+
+### `lizard service logs`
+
+Gibt die Logs einer App aus und kann in älteren Zeilen zurückblättern. [`lizard logs`](/cli/logs#lizard-logs) hat Filter und Neustarts.
+
+```bash
+lizard service logs [service] [options]
+```
+
+| Argument oder Option | Wirkung |
+|---|---|
+| `[service]`, `-s, --service <name>` | App. Standard: die verknüpfte |
+| `-p, --project <id>` | Name, Slug oder ID des Projekts |
+| `--build` | Zeigt das neueste Build-Log. `--tail` und `--page` wirken sich darauf nicht aus |
+| `-n, --tail <n>` | Gibt die letzten Zeilen aus und endet: eine Zahl bis `2000` oder `all` für 2 000 |
+| `--page <n>` | Gibt eine ältere Seite mit 200 Zeilen aus; `1` ist die neueste |
+
+## `lizard port`
+
+Zeigt oder setzt den Port, auf dem eine App lauscht.
+
+```bash
+lizard port [port] [options]
+```
+
+| Argument oder Option | Wirkung |
+|---|---|
+| `[port]` | `1`–`65535` oder `0` für einen Worker ohne Port. Lassen Sie den Wert weg, um den Port zu sehen |
+| `-s, --service <name>` | App. Standard: die verknüpfte |
+| `-p, --project <id>` | Name, Slug oder ID des Projekts |
+
+Die Änderung gilt ab dem nächsten Deployment:
+
+```bash
+lizard port 8080 -s api
+lizard redeploy api
+```
+
+## `lizard scale`
+
+Setzt Replikate und Größe einer App oder die Größe einer Datenbank.
+
+```bash
+lizard scale [service] [options]
+```
+
+| Argument oder Option | Wirkung |
+|---|---|
+| `[service]`, `-s, --service <name>` | App oder Datenbank. Standard: die verknüpfte |
+| `-p, --project <id>` | Name, Slug oder ID des Projekts |
+| `--replicas <n>` | Anzahl der Instanzen. Nur für Apps |
+| `--cpu <cores>` | Wie viele vCPU der Dienst höchstens nutzen kann: `1`, `2`, `3` oder `4` |
+| `--memory <mb>` | Wie viel Arbeitsspeicher er höchstens nutzen kann, in MB: `128`–`8192` |
+| `--storage <mb>` | Festplatte einer Datenbank: `512`, `1024`, `2048`, `4096`, `8192` oder `16384`. Sie kann nur wachsen |
+
+Geben Sie mindestens eine Option an.
+
+```bash
+lizard scale api --replicas 3 --cpu 2 --memory 2048
+lizard scale postgres --storage 4096
+```
+
+Mit Lizard Pro kann eine App 5 Replikate haben. Die CLI nimmt bis zu `10` an, für Konten mit höherem Limit. In der [Testphase](/platform/limits#trial) kann eine App 1 Replikat, 2 vCPU und 4096 MB haben, und Sie können eine Datenbank nicht vergrößern. Siehe [Skalierung](/deploy/scaling).
+
+## `lizard pause`
+
+Hält eine App oder Datenbank an. URL, Passwort, Einstellungen und die Daten auf ihren Volumes bleiben erhalten.
+
+```bash
+lizard pause [service] [options]
+```
+
+| Argument oder Option | Wirkung |
+|---|---|
+| `[service]`, `-s, --service <name>` | App oder Datenbank. Standard: die verknüpfte |
+| `-p, --project <id>` | Name, Slug oder ID des Projekts |
+
+Für einen pausierten Dienst zahlen Sie weder CPU noch Arbeitsspeicher; seine Festplatte zählt weiter. Seine URL antwortet mit `503`, eine Datenbank lehnt Verbindungen ab, und neue Deployments und Neustarts schlagen mit `409` fehl, bis Sie ihn fortsetzen. Managed Object Storage können Sie nicht pausieren. Um alles zu pausieren, verwenden Sie [`lizard project pause`](/cli/projects#lizard-project-pause).
+
+## `lizard resume`
+
+Startet einen Dienst, den Sie pausiert haben. Argument und Optionen sind dieselben.
+
+```bash
+lizard resume [service] [-s <name>] [-p <project>]
+```
+
+Ein Dienst, den Lizard wegen der Abrechnung pausiert hat, startet wieder, sobald Sie den Plan unter [Abrechnung](/platform/billing) in Ordnung gebracht haben, nicht mit diesem Befehl.
+
+## `lizard sleep`
+
+Hält einen Dienst an, wenn ihn niemand nutzt, und startet ihn bei der nächsten Anfrage. Alias: `lizard serverless`.
+
+```bash
+lizard sleep [service] [options]
+```
+
+| Argument oder Option | Wirkung |
+|---|---|
+| `[service]`, `-s, --service <name>` | App oder Datenbank. Standard: die verknüpfte |
+| `-p, --project <id>` | Name, Slug oder ID des Projekts |
+| `--on` | Schaltet den Schlafmodus ein und startet den Dienst neu, falls nötig |
+| `--off` | Lässt den Dienst immer laufen |
+| `--idle <minutes>` | Minuten ohne Traffic, bis er schläft: `5`–`1440`. Standard: `10` |
+
+Ohne Option zeigt der Befehl die aktuelle Einstellung.
+
+```bash
+lizard sleep web --on --idle 30
+```
+
+Das funktioniert für Apps mit einem Replikat und einem Port, für Managed Postgres ab Version 14 und für Managed Redis. Eine offene Verbindung hält einen Dienst wach.
+
+## `lizard git`
+
+Verbindet GitHub und legt den Branch fest, aus dem ein Dienst gebaut wird.
+
+### `lizard git connect`
+
+Installiert die Lizard GitHub App, damit Lizard private Repositorys bauen kann.
+
+```bash
+lizard git connect
+```
+
+Mit `--json` oder ohne Terminal gibt der Befehl die `installUrl` aus, die Sie öffnen müssen, oder `"alreadyConnected": true`.
+
+### `lizard git status`
+
+Zeigt die GitHub-Verbindung und die Repositorys, aus denen dieses Projekt baut.
+
+```bash
+lizard git status [-p <project>]
+```
+
+| Option | Wirkung |
+|---|---|
+| `-p, --project <id>` | Name, Slug oder ID des Projekts |
+
+### `lizard git checkout`
+
+Stellt einen Dienst auf einen anderen Branch um und stellt ihn bereit.
+
+```bash
+lizard git checkout <service> <branch> [options]
+```
+
+| Argument oder Option | Wirkung |
+|---|---|
+| `<service>` | App, nach Name |
+| `<branch>` | Branch, aus dem gebaut wird |
+| `--detach` | Kehrt ohne das Build-Log zurück |
+| `-p, --project <id>` | Name, Slug oder ID des Projekts |
+
+## `lizard regions`
+
+Listet die Regionen mit ihren Codes auf. Verwenden Sie einen Code mit `--region` in `lizard add`, `lizard up`, `lizard sandbox create` und `lizard volume create`.
+
+```bash
+lizard regions
+```

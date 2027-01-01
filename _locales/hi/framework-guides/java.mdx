@@ -1,0 +1,125 @@
+---
+title: "Java या Spring Boot ऐप डिप्लॉय करें"
+description: "Spring Boot ऐप या कोई भी runnable jar बिना Dockerfile के होस्ट करें: Maven और Gradle wrapper, Java 21, पोर्ट, Managed Postgres, Flyway और Java 25।"
+---
+
+# Java
+
+Spring Boot ऐप या कोई और Java या Kotlin सर्वर होस्ट करें। Lizard `pom.xml`, `build.gradle` या `build.gradle.kts` ढूँढता है, प्रोजेक्ट को उसके Maven या Gradle wrapper से Java 21 पर बिल्ड करता है और jar चलाता है।
+
+## डिप्लॉय करें [#deploy]
+
+आपको [Lizard CLI](/install) और ऐसा Lizard अकाउंट चाहिए जो Pro पर हो या 7 दिन के ट्रायल में। Spring Boot में पहले यह लाइन जोड़ें, ताकि ऐप उस पोर्ट पर लिसन करे जो Lizard सेट करता है:
+
+```properties filename="src/main/resources/application.properties"
+server.port=${PORT:8080}
+```
+
+फिर प्रोजेक्ट के रूट फ़ोल्डर में यह चलाएँ:
+
+```bash
+lizard up --service web
+```
+
+Lizard फ़ोल्डर अपलोड करता है, उसे बिल्ड करता है और ऐप का एड्रेस प्रिंट करता है। इसकी जगह `main` पर हर पुश से डिप्लॉय करना हो, तो [GitHub कनेक्ट करें](/deploy/github) और रिपॉज़िटरी जोड़ें:
+
+```bash
+lizard git connect
+lizard add -r your-org/your-app -n web
+```
+
+## प्रोजेक्ट में क्या चाहिए [#what-the-project-needs]
+
+[Spring Initializr](https://start.spring.io) से Java 21 और Spring Web के साथ बने प्रोजेक्ट में सब कुछ होता है। यह एक पूरा ऐप है:
+
+```java filename="src/main/java/com/example/demo/DemoApplication.java"
+package com.example.demo;
+
+import org.springframework.boot.SpringApplication;
+import org.springframework.boot.autoconfigure.SpringBootApplication;
+import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.RestController;
+
+@SpringBootApplication
+@RestController
+public class DemoApplication {
+
+	public static void main(String[] args) {
+		SpringApplication.run(DemoApplication.class, args);
+	}
+
+	@GetMapping("/")
+	public String hello() {
+		return "Hello from Lizard\n";
+	}
+}
+```
+
+- **Wrapper:** `mvnw` को `.mvn/` के साथ, या `gradlew` को `gradle/wrapper/` के साथ कमिट करें, उसके अंदर की `.jar` भी। बिल्ड में कोई और Maven या Gradle नहीं होता।
+- **Java वर्शन:** ज़्यादा से ज़्यादा 21। उससे नए के लिए [Java 25](#java-25) देखें।
+- **Jar:** `target/` या `build/libs/` में एक runnable jar। Spring Boot प्लगइन इसे बनाता है।
+- **Spring के बिना:** `PORT` को `System.getenv("PORT")` से पढ़ें और `0.0.0.0` पर लिसन करें।
+- **टेस्ट:** बिल्ड इन्हें नहीं चलाता।
+
+अगर प्रोजेक्ट में Maven और Gradle, दोनों की फ़ाइलें हैं, तो Lizard Maven इस्तेमाल करता है। उनके पास `package.json` हो, तो Lizard Node.js ऐप बिल्ड करता है: फ़्रंटएंड को उसके अपने फ़ोल्डर में ले जाएँ, या Dockerfile जोड़ें।
+
+## Java 25 [#java-25]
+
+किसी और Java वर्शन के लिए, या कई मॉड्यूल वाले प्रोजेक्ट के लिए यह Dockerfile जोड़ें। Lizard अपने बिल्ड की जगह इसे इस्तेमाल करता है और पोर्ट `EXPOSE` से लेता है:
+
+```dockerfile filename="Dockerfile"
+FROM eclipse-temurin:25-jdk-alpine AS build
+WORKDIR /app
+COPY . .
+RUN chmod +x mvnw && ./mvnw package -DskipTests
+
+FROM eclipse-temurin:25-jre-alpine
+WORKDIR /app
+COPY --from=build /app/target/*.jar app.jar
+EXPOSE 8080
+CMD ["java", "-jar", "app.jar"]
+```
+
+Gradle में `./gradlew bootJar` चलाएँ और `build/libs/` से कॉपी करें। कई मॉड्यूल हों, तो runnable jar कॉपी करें, जैसे `/app/web/target/*.jar`।
+
+## डेटाबेस जोड़ें [#add-a-database]
+
+प्रोजेक्ट में Spring Data JPA या JDBC, PostgreSQL ड्राइवर और, माइग्रेशन के लिए, Flyway जोड़ें।
+
+प्रोजेक्ट में Managed Postgres जोड़ें। जब `lizard ps` उसे `running` दिखाए, तो सर्विस को उसके एड्रेस के हिस्से अलग-अलग दें, क्योंकि Java आम कनेक्शन स्ट्रिंग नहीं लेता:
+
+```bash
+lizard add postgres
+lizard secrets set \
+  SPRING_DATASOURCE_URL='jdbc:postgresql://${{postgres.LIZARD_PRIVATE_DOMAIN}}:5432/postgres' \
+  SPRING_DATASOURCE_USERNAME=postgres \
+  SPRING_DATASOURCE_PASSWORD='${{postgres.PGPASSWORD}}' --service web
+```
+
+सिंगल कोट्स रहने दें: [रेफ़रेंस](/variables#references) की असली वैल्यू आपका शेल नहीं, Lizard भरता है। अगर `lizard add` ने `postgres` की जगह कोई और नाम दिखाया हो, तो वही नाम लिखें। ऐप के शुरू होने पर Flyway `src/main/resources/db/migration` की फ़ाइलें चलाता है।
+
+## वेरिएबल सेट करें [#set-variables]
+
+```bash
+lizard secrets set SPRING_PROFILES_ACTIVE=prod --service web
+```
+
+Spring Boot [वेरिएबल](/variables) को properties के रूप में पढ़ता है: `SPRING_PROFILES_ACTIVE` से `spring.profiles.active` सेट होता है। बदलाव होने पर सर्विस नए बिल्ड के बिना रीस्टार्ट होती है। बिल्ड को ये वैल्यू नहीं मिलतीं।
+
+## अगर कुछ गड़बड़ हो [#if-something-goes-wrong]
+
+| क्या दिखता है | क्या करें |
+|---|---|
+| `mvn: not found` या `gradle: not found` | Wrapper नहीं है। `mvn wrapper:wrapper` या `gradle wrapper` चलाएँ और फ़ाइलें कमिट करें |
+| `./gradlew: Permission denied` | `lizard up` से पहले `chmod +x gradlew` चलाएँ। GitHub के लिए `git update-index --chmod=+x gradlew` चलाएँ, फिर कमिट और पुश करें |
+| `release version 25 not supported`, या मेल खाता toolchain नहीं मिलता | प्रोजेक्ट का Java वर्शन 21 पर सेट करें, या ऊपर वाली Dockerfile इस्तेमाल करें |
+| `no main manifest attribute, in app.jar` | यह jar एक लाइब्रेरी है। Spring Boot प्लगइन इस्तेमाल करें, या `Main-Class` सेट करें |
+| ऐप हेल्थ चेक कभी पास नहीं करता | `server.port` वाली लाइन जोड़ें। [हेल्थ चेक पास नहीं होता](/deploy/troubleshooting#never-healthy) देखें |
+| `OOMKilled` | सर्विस को ज़्यादा मेमोरी दें। [मेमोरी कम पड़ गई](/deploy/troubleshooting#out-of-memory) देखें |
+
+## ये भी देखें [#related]
+
+- [Managed Postgres](/addons/postgres)
+- [स्केलिंग और रीजन](/deploy/scaling): CPU, मेमोरी और रेप्लिका
+- [बिल्ड कैसे काम करते हैं](/concepts/build-pipeline): Lizard बिल्ड का तरीका कैसे चुनता है
+- [जाँचे गए वर्शन](/framework-guides/validation)

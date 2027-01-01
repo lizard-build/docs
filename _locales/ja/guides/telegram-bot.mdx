@@ -1,101 +1,159 @@
 ---
-description: "Telegram のロングポーリング bot を Lizard worker として実行します。トークンを設定し、HTTP ルーティングを無効にし、レプリカを 1 つに保ち、メッセージと再試行を確認します。"
+title: "Python の Telegram ボットを常時稼働でホストする"
+description: "Telegram ボットを Lizard で常時稼働。ロングポーリングの Python コード、Dockerfile、トークンの保存、ポートなしのデプロイを解説。"
 ---
 
-<span id="run-a-telegram-bot" />
+# Telegram ボット
 
-# Telegram bot を実行する
+テキストメッセージに昼も夜も返信する Telegram ボットを公開します。ボットは Telegram に新しいメッセージを問い合わせる（ロングポーリング）ので、ドメインもポートも不要です。Lizard では[ワーカー](/deploy/workers)として動きます。ログイン済みの [Lizard CLI](/install) が必要です。
 
-ロングポーリング bot はバックグラウンド worker です。Telegram に更新を問い合わせるため、公開 HTTP エンドポイントは不要です。`containerPort=0` と、bot トークンごとに 1 つのレプリカで実行してください。
+すでにあるボットをデプロイする場合は、手順 1 を行い、手順 2 を飛ばして、[ライブラリを使うボット](#library)を読んでください。
 
-**テスト状況:** モック化した Telegram レスポンスを使った 7 件のローカルテストは成功しています。クラウド上の実際の bot では、このガイドをまだ確認していません。実運用の前に、別のテスト用 bot を使用し、以下のメッセージ確認と再起動確認を完了してください。[シナリオテスト結果](/guides/validation)を参照してください。
+## 1. トークンを取得する [#1-get-a-token]
 
-<span id="before-you-start" />
+Telegram で [@BotFather](https://t.me/BotFather) とのチャットを開き、`/newbot` を送って質問に答えます。するとトークンが届きます。トークンを持つ人は誰でもボットを操作できるので、コードには書かないでください。
 
-## 始める前に
+## 2. ボットを書く [#2-write-the-bot]
 
-BotFather で bot を作成し、そのトークンは非公開にしてください。Python 3.13、Lizard CLI、およびデプロイ可能なプロジェクトが必要です。ロングポーリングを使う bot には有効な webhook があってはいけません。更新の受信方法を変更する前に、現在の設定を確認してください。
+フォルダを作り、2 つのファイルを入れます。ボットは、受け取ったテキストの先頭に `Echo:` を付けて返します。使うのは Python の標準ライブラリだけです。
 
-[サンプルファイル](https://github.com/lizard-build/docs/tree/23635ba7e162bafce75d3f6206553b3ef2c0c48e/_examples/telegram-worker)には、`worker.py`、Dockerfile、ローカル unit test が含まれています。テストは Telegram を呼び出しません。echo handler は offset をメモリ内に保存するため、厳密な exactly-once 処理システムではありません。
+```python filename="worker.py"
+import json
+import os
+import signal
+import threading
+import urllib.error
+import urllib.request
 
-<span id="check-locally" />
+stopping = threading.Event()
 
-## ローカルで確認する
 
-サンプルディレクトリで次を実行します:
+def api_call(token, method, payload):
+    request = urllib.request.Request(
+        f"https://api.telegram.org/bot{token}/{method}",
+        data=json.dumps(payload).encode(),
+        headers={"Content-Type": "application/json"},
+    )
+    with urllib.request.urlopen(request, timeout=35) as response:
+        body = json.load(response)
+    if not body.get("ok"):
+        raise RuntimeError("Telegram rejected the request")
+    return body["result"]
 
-```bash
-python3 -m unittest -v
+
+def process_updates(updates, send):
+    next_offset = None
+    for update in updates:
+        message = update.get("message", {})
+        if "text" in message and "chat" in message:
+            reply = "Echo: " + message["text"]
+            for start in range(0, len(reply), 4096):
+                send("sendMessage", {
+                    "chat_id": message["chat"]["id"],
+                    "text": reply[start:start + 4096],
+                })
+        next_offset = update["update_id"] + 1
+    return next_offset
+
+
+def main():
+    token = os.environ["TELEGRAM_BOT_TOKEN"]
+    offset = None
+    for sig in (signal.SIGTERM, signal.SIGINT):
+        signal.signal(sig, lambda *_: stopping.set())
+    print("Telegram worker started", flush=True)
+    while not stopping.is_set():
+        try:
+            payload = {"timeout": 25, "allowed_updates": ["message"]}
+            if offset is not None:
+                payload["offset"] = offset
+            updates = api_call(token, "getUpdates", payload)
+            next_offset = process_updates(
+                updates,
+                lambda method, data: api_call(token, method, data),
+            )
+            if next_offset is not None:
+                offset = next_offset
+        except Exception:
+            # A request exception may contain the token URL. Do not print it.
+            print("Telegram request failed; retrying in 5 seconds", flush=True)
+            stopping.wait(5)
+
+
+if __name__ == "__main__":
+    main()
 ```
 
-この確認では、テキスト返信、無視される更新、空のポーリング、送信失敗を対象にしています。返信を送るつもりがある場合に限り、`TELEGRAM_BOT_TOKEN` を設定して bot をローカルで実行してください。ホストされた worker を開始する前に、そのローカルプロセスを停止してください。
+```dockerfile filename="Dockerfile"
+FROM python:3.13-slim
+WORKDIR /app
+COPY worker.py .
+CMD ["python", "-u", "worker.py"]
+```
 
-<span id="deploy-as-a-worker" />
+ボットの返信を変えるには、`process_updates` を編集します。[GitHub のサンプル](https://github.com/lizard-build/docs/tree/main/_examples/telegram-worker)にはテストもあります。
 
-## worker としてデプロイする
+## 3. ワーカーとしてデプロイする [#3-deploy-it-as-a-worker]
+
+フォルダの中で、プロジェクトと空のサービスを作成します。
 
 ```bash
-lizard init --name telegram-bot
+lizard init --name my-project
 lizard add --service bot
 ```
 
-コマンドで認証が必要と表示された場合は、`lizard login` でサインインしてください。デプロイ前に、**bot service** に `TELEGRAM_BOT_TOKEN` を設定してください。ダッシュボードの変数エディタを使うことも、値をローカルの `.env` ファイルに入れてインポートすることもできます:
+次の行は単独で実行します。トークンの入力を待ち、入力した文字は表示しません。トークンを貼り付けて Enter を押します。
 
 ```bash
-lizard secrets import --service bot < .env
-lizard run --service bot -- python3 check_bot.py
+read -rs TELEGRAM_BOT_TOKEN
+```
+
+トークンを Lizard に保存し、デプロイします。
+
+```bash
+lizard secrets set TELEGRAM_BOT_TOKEN="$TELEGRAM_BOT_TOKEN" --service bot
 lizard up --service bot --port 0
 ```
 
-事前チェックでは `getMe` でトークンを確認し、有効な webhook を持つ bot は拒否されます。その webhook は削除も変更もされません。2 つ目のポーリングプロセスも競合する可能性があります。デプロイ前に、ローカルで動いているコピーがあれば停止してください。
+`--port 0` は、サービスにポートがないことを Lizard に伝えます。コードを変えたら、もう一度 `lizard up --service bot` を実行します。
 
-git リポジトリ内では、サンプルの `.gitignore` によって `.env*` はアップロードされません。git の外では CLI が `.env` をアップロードするため、先にサンプルのディレクトリで `git init` を実行してください。どちらの場合も、`.dockerignore` によってこのファイルはイメージに含まれません。トークンをソースファイルやスクリーンショットに含めないでください。コマンドが正常終了しても、最後のデプロイイベントとログを確認してください。
-
-既存の service の場合は、worker mode を明示的に設定してください:
+## 4. メッセージを送る [#4-send-it-a-message]
 
 ```bash
-lizard service set bot --set containerPort=0
+lizard logs --service bot
 ```
 
-実行中の service で worker mode を変更した後は、`lizard redeploy --service bot` で反映してください。別の build を要求する前に、デプロイイベントを確認してください。worker mode では HTTP ポートチェックとロードバランサーのルートをスキップします。このプロセスを HTTP アプリのように見せるためだけにダミーの web server を追加しないでください。
+ログに `Telegram worker started` と表示されます。Telegram でボットに `hello` と送ると、`Echo: hello` と返ってきます。
 
-<span id="verify-the-result" />
+## トークンごとに 1 つだけ動かす [#run-one-copy-per-token]
 
-## 結果を確認する
+Telegram は、同じトークンを使う 2 つ目のボットの読み取りを拒否します。デプロイの前に手元のコンピューターのボットを止め、サービスのレプリカは 1 つのままにします。新しいデプロイでは、Lizard が古いボットを止めてから新しいボットを起動するので、ボットは少しの間止まります。Telegram はメッセージを最大 24 時間保持し、ボットは復帰後に返信します。
 
-```bash
-lizard ps --json
-lizard logs --service bot --json
-lizard events --json
-```
+ボットがどこまで処理したかを覚えているのは、動いている間だけです。クラッシュの後は、最後のメッセージに 2 回返信することがあります。ボットで支払いや注文を受け付ける前に、処理を終えたメッセージの `update_id` を [Managed Postgres](/addons/postgres) に保存し、処理済みのものは飛ばすようにします。
 
-ログには `Telegram worker started` が表示されるはずです。bot にメッセージを送信し、echo 返信が 1 回だけ返ることを確認してください。その後、承認されたテスト時間帯に worker を停止して再起動し、再接続することを確認してください。実行中と表示されている worker でも、このアプリケーションレベルの確認は必要です。
+## ライブラリを使うボット [#library]
 
-<span id="common-failures" />
+`python-telegram-bot`、`aiogram`、`grammY`、`Telegraf` で作ったボットは、ポーリングを使うかぎり、手順 3 のコマンドでデプロイできます。Dockerfile がない場合、Lizard は次のものを起動します。
 
-## よくある失敗
+- **Python:** `app.py`、`main.py`、`server.py` のどれか。`requirements.txt` のパッケージも入ります。別のファイルを使う場合は、`web: python bot.py` の行を書いた `Procfile` を追加します。ワーカーの場合も、Lizard が読むのは `web:` の行だけです。
+- **Node.js:** `package.json` の `start` スクリプト。
 
-| 症状 | 確認事項 |
+Webhook でメッセージを受け取るボットは Web アプリです。ポートを付けてデプロイし、`setWebhook` でサービスのアドレスを Telegram に伝えます。
+
+## うまくいかないとき [#if-something-goes-wrong]
+
+| 表示される内容 | 対処 |
 |---|---|
-| プロセスがすぐに終了する | 使用する service に `TELEGRAM_BOT_TOKEN` を設定してください。 |
-| HTTP ヘルスチェックがいつまでも通らない | worker mode では `containerPort=0` を使う必要があります。 |
-| 更新が止まる、または競合エラーが表示される | このトークンを使うポーリングプロセスは 1 つだけにしてください。ローカルプロセス、別のレプリカ、有効な webhook がないか確認してください。 |
-| 障害後に返信が繰り返される | このデモは offset を永続化せず、update ID の重複排除も行いません。取り消し不能な操作を扱う前に、永続的な冪等性を追加してください。 |
-| 再試行が頻繁に発生する | ネットワークアクセス、トークンの有効性、Telegram の制限、handler を確認してください。リクエスト URL は出力しないでください。トークンが含まれています。 |
+| `KeyError: 'TELEGRAM_BOT_TOKEN'` | このサービスにトークンがない。`--service bot` を付けて設定する。 |
+| `Telegram request failed; retrying in 5 seconds` が繰り返し出る | トークンを確認する: `curl "https://api.telegram.org/bot$TELEGRAM_BOT_TOKEN/getMe"`。トークンに問題がなければ、ボットがもう 1 つ動いているか、ボットに Webhook があるか、Telegram が返信を拒否している。 |
+| ボットが以前 Webhook を使っていた | Webhook を削除する: `curl "https://api.telegram.org/bot$TELEGRAM_BOT_TOKEN/deleteWebhook"`。 |
+| ポートで何も待ち受けていないためデプロイが失敗する | `lizard port 0 --service bot`、続けて `lizard redeploy --service bot` を実行する。 |
+| ボットが古いメッセージにもう一度返信する | そのメッセージを Telegram に確認済みと伝える前に、ボットが止まったか返信に失敗した。上のように `update_id` を保存する。 |
 
-<span id="state-and-cost" />
+## 関連ページ [#related]
 
-## 状態とコスト
-
-永続的な bot 状態が必要な場合は、[Managed Postgres](/addons/postgres) に接続してください。処理済み update ID を保存し、handler を再試行しても安全になるようにしてください。ロングポーリングでは、メッセージの間も worker がアクティブなままになることがあります。見積もりはメッセージ数だけではなく、[pricing](https://lizard.build/ja/pricing) と実際のリソース使用量に基づいて行ってください。
-
-<span id="related-guides" />
-
-## 関連ガイド
-
-- [バックグラウンド worker](/deploy/workers)
-- [ログ](/observability/logs)
-- [制限](/platform/limits)
-- [Telegram getUpdates リファレンス](https://core.telegram.org/bots/api#getupdates)
-
-確認済みバージョン、クラウド結果、残っている制限については、[シナリオテスト結果](/guides/validation)を参照してください。
+- [ワーカー](/deploy/workers): ポートを使わないサービス。
+- [Discord ボット](/guides/discord-bot): Discord で同じことをする。
+- [変数](/variables): 1 つのサービスのシークレット。
+- [ログとメトリクス](/observability): ボットの動きを確認する。
+- [Telegram Bot API](https://core.telegram.org/bots/api#getupdates): `getUpdates` が返す内容。

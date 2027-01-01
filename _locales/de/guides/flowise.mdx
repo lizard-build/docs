@@ -1,95 +1,49 @@
 ---
-description: "Stelle Flowise mit PostgreSQL bereit, bewahre seinen Verschlüsselungsschlüssel für Anmeldedaten auf und prüfe gespeicherte Flows nach Neustarts und Upgrades."
+title: "Flowise mit Managed Postgres selbst hosten"
+description: "Flowise, den visuellen Builder für KI-Agenten, auf Lizard bereitstellen: Managed Postgres, privater Dateispeicher, Dockerfile, Secrets, erstes Konto und Updates."
 ---
 
-<span id="run-flowise-with-postgresql" />
+# Flowise
 
-# Flowise mit PostgreSQL ausführen
+Betreiben Sie Ihre eigene Kopie von [Flowise](https://flowiseai.com), einem visuellen Builder für KI-Agenten und Chat-Flows, unter einer HTTPS-Adresse. Flows, Konten und gespeicherte Zugangsdaten liegen in Managed Postgres, hochgeladene Dateien in Managed Object Storage. Sie brauchen eine angemeldete [Lizard CLI](/install) und OpenSSL auf Ihrem Computer.
 
-Diese Anleitung richtet einen Flowise-Service auf Lizard ein, mit PostgreSQL für Flows, Konten und verschlüsselte Anmeldedaten. Sie baut eine feste npm-Version und setzt den Verschlüsselungsschlüssel als Service-Secret.
-
-Das grundlegende Setup deckt Flows ab, die APIs verwenden. Hochgeladene Dateien und lokale Vektor-Stores benötigen separaten persistenten Speicher; siehe [Dateispeicher](#file-storage), bevor du diese Funktionen verwendest.
-
-<span id="prerequisites" />
-
-## Voraussetzungen
-
-- Ein Lizard-Konto mit Pro oder der 7-tägigen Pro-Testphase (Karte erforderlich). Solange die Testphase nicht gestartet ist, geben `lizard add` und `lizard up` einen Checkout-Link zurück; `lizard billing start` öffnet ihn.
-- OpenSSL auf deinem Computer.
-- Genügend Arbeitsspeicher für deine Flowise-Workload; der Test-Service verwendet 4 GiB.
-
-Installiere Lizard CLI und schließe die Browser-Anmeldung ab:
+## 1. Projekt anlegen [#1-create-the-project]
 
 ```bash
-curl -fsSL https://lizard.build/install.sh | bash
-lizard login
-```
-
-<span id="create-the-project" />
-
-## Das Projekt erstellen
-
-```bash
-mkdir flowise-on-lizard
-cd flowise-on-lizard
-lizard init --name flowise-on-lizard
-lizard add postgres --name flowise-db
+mkdir flowise && cd flowise
+lizard init --name flowise
+lizard add postgres s3
 lizard add --service flowise
+lizard domain --service flowise    # prints the address
 ```
 
-Verwende `--workspace <workspace>` mit `lizard init`, wenn du einen Workspace auswählen musst. Warte, bis die Datenbank läuft.
+## 2. Image angeben [#2-name-the-image]
 
-<span id="build-a-fixed-flowise-version" />
+Lizard führt das Image von Flowise über ein zweizeiliges Dockerfile aus:
 
-## Eine feste Flowise-Version bauen
-
-Erstelle `Dockerfile` mit dem folgenden Inhalt. Dies folgt dem Flowise-Docker-Build und fixiert das npm-Paket auf `3.1.4`:
-
-```dockerfile
-FROM node:24-alpine AS build
-RUN apk add --no-cache git python3 py3-pip py3-setuptools make g++ build-base cairo-dev pango-dev
-ENV PUPPETEER_SKIP_DOWNLOAD=true
-RUN npm install -g flowise@3.1.4 --legacy-peer-deps
-
-FROM node:24-alpine
-RUN apk add --no-cache chromium git python3 py3-pip py3-setuptools make g++ build-base cairo-dev pango-dev curl
-ENV PUPPETEER_EXECUTABLE_PATH=/usr/bin/chromium-browser
-COPY --from=build /usr/local/lib/node_modules /usr/local/lib/node_modules
-COPY --from=build /usr/local/bin /usr/local/bin
-RUN chown -R node:node /usr/local/lib/node_modules /usr/local/bin
-USER node
+```dockerfile filename="Dockerfile"
+FROM flowiseai/flowise:3.1.4
 EXPOSE 3000
-ENTRYPOINT ["flowise", "start"]
 ```
 
-`--legacy-peer-deps` verhindert die Installation optionaler Peer-Integrationen, einschließlich einer alten nativen SQLite-Abhängigkeit. Dieses Rezept ist auf PostgreSQL und API-basierte Flows ausgelegt; installiere und teste zusätzliche Abhängigkeiten für Nodes, die sie benötigen, separat.
+Tragen Sie dort eine Versionsnummer ein, nicht `latest`. So entscheiden Sie selbst, wann Sie aktualisieren.
 
-Wähle die Dockerfile explizit aus:
-
-```bash
-lizard service set flowise --set dockerfilePath=Dockerfile
-```
-
-<span id="configure-postgresql-and-encryption" />
-
-## PostgreSQL und Verschlüsselung konfigurieren
-
-Verweise beim Flowise-Service auf die Datenbankvariablen:
+## 3. Datenbank verbinden [#3-connect-the-database]
 
 ```bash
 lizard secrets set \
   DATABASE_TYPE=postgres \
-  DATABASE_HOST='${{flowise-db.LIZARD_PRIVATE_DOMAIN}}' \
+  DATABASE_HOST='${{postgres.LIZARD_PRIVATE_DOMAIN}}' \
   DATABASE_PORT=5432 \
-  DATABASE_USER='${{flowise-db.PGUSER}}' \
-  DATABASE_PASSWORD='${{flowise-db.PGPASSWORD}}' \
-  DATABASE_NAME='${{flowise-db.PGDATABASE}}' \
+  DATABASE_USER='${{postgres.PGUSER}}' \
+  DATABASE_PASSWORD='${{postgres.PGPASSWORD}}' \
+  DATABASE_NAME='${{postgres.PGDATABASE}}' \
   --service flowise
 ```
 
-Behalte die einfachen Anführungszeichen bei, damit deine Shell die Referenzen nicht expandiert. Lizard löst sie auf, wenn der Service startet. `LIZARD_PRIVATE_DOMAIN` und Port `5432` erreichen die Datenbank über das private Netzwerk des Projekts, von Services im selben Projekt und in derselben Region.
+Behalten Sie die einfachen Anführungszeichen bei: Lizard setzt die [Werte](/variables#references) ein, nicht Ihre Shell.
 
-Erzeuge die folgenden Secrets einmal während der Einrichtung:
+## 4. Schlüssel setzen [#4-set-the-keys]
 
 ```bash
 lizard secrets set \
@@ -98,68 +52,65 @@ lizard secrets set \
   JWT_REFRESH_TOKEN_SECRET="$(openssl rand -hex 32)" \
   EXPRESS_SESSION_SECRET="$(openssl rand -hex 32)" \
   TOKEN_HASH_SECRET="$(openssl rand -hex 32)" \
-  SECURE_COOKIES=true \
+  APP_URL='https://${{LIZARD_PUBLIC_DOMAIN}}' \
   --service flowise
 ```
 
-Bewahre diese Werte sicher auf. Insbesondere `FLOWISE_SECRETKEY_OVERWRITE` muss erhalten bleiben: Flowise benötigt denselben Schlüssel, um bereits in PostgreSQL gespeicherte Anmeldedaten zu entschlüsseln. Erzeuge die Secrets beim Neustart, Redeploy oder Upgrade nicht neu.
+> Setzen Sie die Schlüssel einmal und bewahren Sie eine Kopie von `FLOWISE_SECRETKEY_OVERWRITE` auf. Flowise verschlüsselt damit die Zugangsdaten, die Sie speichern. Ohne diesen Schlüssel bringt auch ein Backup der Datenbank sie nicht zurück.
 
-<span id="deploy-and-create-your-account" />
+Mit den anderen vier bleiben Benutzer nach einem Deployment angemeldet. `APP_URL` ist die Adresse, die Flowise in seine Links setzt.
 
-## Bereitstellen und dein Konto erstellen
+## 5. Dateispeicher verbinden [#5-connect-the-file-storage]
 
-```bash
-lizard up --service flowise --port 3000
-```
-
-Der erste Build installiert Flowise und seine Abhängigkeiten, daher kann er mehrere Minuten dauern. Öffne die von der Bereitstellung zurückgegebene HTTPS-URL und erstelle das erste Eigentümerkonto, bevor du die URL weitergibst. Melde dich im Editor an.
-
-Setze die öffentliche URL für Links, die Flowise erzeugt, und ersetze dabei das Beispiel durch deine tatsächliche HTTPS-URL:
+Dateien, die ein Container schreibt, sind nach dem nächsten Deployment weg. So bleiben Uploads und Dokumente im privaten Bucket von `s3`:
 
 ```bash
-lizard secrets set APP_URL=https://YOUR-SERVICE.onlizard.com --service flowise
+lizard secrets set \
+  STORAGE_TYPE=s3 \
+  S3_ENDPOINT_URL='${{s3.S3_ENDPOINT}}' \
+  S3_FORCE_PATH_STYLE=true \
+  S3_STORAGE_REGION='${{s3.S3_REGION}}' \
+  S3_STORAGE_BUCKET_NAME='${{s3.S3_DEFAULT_BUCKET}}' \
+  S3_STORAGE_ACCESS_KEY_ID='${{s3.S3_ACCESS_KEY_ID}}' \
+  S3_STORAGE_SECRET_ACCESS_KEY='${{s3.S3_SECRET_ACCESS_KEY}}' \
+  --service flowise
 ```
 
-Diese Änderung startet den Service neu. Konfiguriere SMTP separat, wenn du E-Mails zum Zurücksetzen von Passwörtern oder Einladungen benötigst.
+Das gilt nicht für Vector Stores, die auf die lokale Festplatte schreiben, zum Beispiel Faiss. Verwenden Sie einen, der auf einem Server läuft, zum Beispiel Pinecone oder Qdrant.
 
-<span id="verify-persistence" />
-
-## Persistenz prüfen
-
-Erstelle und speichere einen Flow. Füge eine Test-Anmeldedatenkonfiguration hinzu und starte dann Flowise neu:
+## 6. Bereitstellen und Konto anlegen [#6-deploy-and-make-your-account]
 
 ```bash
-lizard restart --service flowise
+lizard up --service flowise
 ```
 
-Warte, bis der Service läuft, melde dich erneut an und prüfe, dass der Flow und die Anmeldedaten erhalten bleiben. Führe einen Flow aus, der die Anmeldedaten verwendet, um zu bestätigen, dass Flowise sie weiterhin entschlüsseln kann. Wiederhole die Prüfung nach einem Redeploy:
+Das Image ist 1.5 GB groß. Das erste Deployment kann deshalb mit `Deploy is taking longer than expected` enden. Warten Sie, bis `lizard ps` Flowise als `running` anzeigt, und führen Sie dann `lizard redeploy --service flowise` aus.
 
-```bash
-lizard redeploy --service flowise
-```
+> Öffnen Sie die Adresse direkt nach dem Deployment und legen Sie das erste Konto an. Es wird zum Inhaber. Bis dahin kann es jeder übernehmen, der die Adresse findet.
 
-Erstelle Backups sowohl von PostgreSQL als auch vom Verschlüsselungsschlüssel. Ein Datenbank-Backup ohne den Schlüssel kann gespeicherte Anmeldedaten nicht wiederherstellen.
+Um die Einrichtung zu prüfen, speichern Sie einen Flow mit Zugangsdaten, führen Sie `lizard restart --service flowise` aus und starten Sie den Flow erneut.
 
-<span id="file-storage" />
+## Flowise aktualisieren [#update-flowise]
 
-## Dateispeicher
+1. Lesen Sie die [Release Notes](https://github.com/FlowiseAI/Flowise/releases).
+2. [Sichern Sie die Datenbank](/platform/storage-and-recovery#back-up-postgres). Eine neue Version ändert die Tabellen, und die alte Version funktioniert damit vielleicht nicht mehr.
+3. Ändern Sie die Version im Dockerfile und führen Sie `lizard up --service flowise` erneut aus.
 
-PostgreSQL speichert nicht jede Datei, die Flowise schreibt. Dieses Setup bindet kein persistentes Dateivolume ein, daher können lokale Uploads, lokale Vektor-Datenbanken und Datei-Logs verschwinden, wenn der Container ersetzt wird.
+## Wenn etwas nicht klappt [#if-something-goes-wrong]
 
-Bevor du Uploads oder Dokument-Workflows verwendest, konfiguriere einen privaten S3-Bucket mit den [Speichervariablen](https://docs.flowiseai.com/configuration/environment-variables) von Flowise. Setze `STORAGE_TYPE=s3`, `S3_STORAGE_BUCKET_NAME`, `S3_STORAGE_ACCESS_KEY_ID`, `S3_STORAGE_SECRET_ACCESS_KEY` und `S3_STORAGE_REGION`. Für einen S3-kompatiblen Anbieter setze außerdem `S3_ENDPOINT_URL` und `S3_FORCE_PATH_STYLE=true`.
+| Was Sie sehen | Was Sie tun |
+|---|---|
+| `S3 storage configuration is missing` | Die Region oder der Bucket ist leer. Vergleichen Sie Ihre Referenzen mit Schritt 5. `lizard run --service s3 -- printenv S3_REGION S3_DEFAULT_BUCKET` gibt die Werte aus, die sie liefern müssen. |
+| Ein Node fehlt, und im Log steht `Error during initDatabase with file` | Diese Version von Flowise kann den Node nicht laden. Verwenden Sie einen anderen Node oder eine andere Version. |
+| `OOMKilled` | Erhöhen Sie den Arbeitsspeicher: `lizard scale --service flowise --memory 8192`. Dafür brauchen Sie einen bezahlten Plan. |
+| Gespeicherte Zugangsdaten funktionieren nicht mehr | `FLOWISE_SECRETKEY_OVERWRITE` hat sich geändert. Setzen Sie wieder den alten Wert. |
+| Links führen zur alten Adresse, nachdem Sie [eine Domain hinzugefügt](/networking#add-your-own-domain) haben | Setzen Sie `APP_URL` auf die neue Adresse. |
+| Es kommen keine E-Mails an | Flowise braucht Ihren Mailserver für Einladungen und das Zurücksetzen von Passwörtern. Setzen Sie die Variablen `SMTP_*`. |
 
-Lizard's Managed Object Storage erstellt einen privaten `default`-Bucket, der sich für Flowise-Dokumente eignet. Lass ihn privat: Wenn du ihn im S3-Browser des Dashboards öffentlich machst, wird jede darin enthaltene Datei zugänglich. Das PostgreSQL-Setup oben richtet weder Dateispeicher, lokale Vektor-Stores noch Queue-Worker ein oder testet sie.
+## Siehe auch [#related]
 
-<span id="troubleshooting-and-updates" />
-
-## Fehlerbehebung und Updates
-
-```bash
-lizard events --service flowise
-lizard logs --build --service flowise
-lizard logs --service flowise
-```
-
-Wenn ein erster Bereitstellen ein Timeout erreicht, während das Image noch geladen wird, prüfe `lizard events`. Sobald der Container gestartet wurde, versuche `lizard up --service flowise --port 3000` erneut, oder führe `lizard redeploy --service flowise` aus, um den letzten Upload neu zu bauen, auch nach einem fehlgeschlagenen ersten Build.
-
-Für Updates sichere die Datenbank, lies die Release-Hinweise von Flowise, ändere die npm-Version in der Dockerfile und lade sie dann erneut mit `lizard up` hoch. Prüfe die neue Version und führe die Persistenzprüfungen durch, bevor du dich auf das Update verlässt.
+- [Managed Postgres](/addons/postgres): mit den Daten verbinden und die Festplatte vergrößern.
+- [Managed Object Storage](/addons/storage): hochgeladene Dateien ansehen.
+- [Backups und Wiederherstellung](/platform/storage-and-recovery): die Datenbank sichern und wiederherstellen.
+- [Umami](/guides/umami): eine weitere App mit Managed Postgres.
+- [Flowise-Variablen](https://docs.flowiseai.com/configuration/environment-variables): alle Einstellungen.

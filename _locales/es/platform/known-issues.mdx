@@ -1,53 +1,62 @@
 ---
-description: "Limitaciones actuales del ciclo de vida de Sandboxes, límites de recuperación de despliegues y precedencia de la configuración de compilación que debes revisar antes de usar estas funciones."
+title: "Problemas conocidos de los sandboxes y despliegues de Lizard"
+description: "Qué no pueden hacer hoy los sandboxes, volúmenes, despliegues y dominios de Lizard, y qué hacer en su lugar: pausa, fork, SSH, rollback, Dockerfiles y comodines."
 ---
-
-<span id="known-issues" />
 
 # Problemas conocidos
 
-Esta página enumera comportamientos de Lizard que debes revisar antes de usar estas funciones: la pausa y el vencimiento de los sandboxes, los redeploys que no son rollbacks, la precedencia de Dockerfile y los problemas corregidos con la fecha en que se verificaron. Una corrección de código en revisión no es una garantía sobre un servicio en ejecución.
+Qué no puede hacer Lizard hoy y qué hacer en su lugar. Las cantidades, como las vCPU a la vez, están en [Límites](/platform/limits).
 
-<span id="sandbox-pause-and-expiration" />
+## Sandboxes [#sandboxes]
 
-## Pausa y vencimiento del sandbox
+| Qué puedes encontrar | Qué hacer |
+|---|---|
+| `connect` no despierta un sandbox en pausa. Solo lee su estado | Llama antes a `resume` |
+| Una pausa termina todos los procesos y las conexiones de red. Los archivos se conservan | Vuelve a iniciar tus servidores después de reanudar |
+| Si falla una pausa, el sandbox sigue en marcha y cuesta dinero | Lee el motivo en `pauseError` y luego vuelve a pausarlo o elimínalo |
+| Solo puedes hacer un fork de un sandbox en marcha y sin volumen. Con un volumen, recibes un 409 | [Crea un snapshot](/sandboxes/pause-snapshot-fork) o copia los archivos |
+| No puedes subir tu propia imagen de plantilla | Instala tus herramientas en un sandbox y crea un snapshot |
+| `lizard sandbox ssh` abre un shell, pero no usa el protocolo SSH. `ssh`, `scp` y el reenvío de puertos no funcionan | Usa los [comandos de archivos](/sandboxes/commands-and-files) y las [URL de vista previa](/sandboxes/preview-urls) |
 
-`connect` no reanuda un sandbox pausado ni uno detenido, y fork devuelve HTTP 409 cuando hay un volumen adjunto; consulta el [ciclo de vida](/sandboxes#lifecycle) del sandbox.
+## Volúmenes [#volumes]
 
-La pausa termina los procesos en ejecución y cierra las conexiones de red abiertas. Si una pausa falla, el sandbox sigue en marcha e indica el motivo en `pauseError`.
+> Un Persistent Volume está en el disco de un solo servidor. Si se pierde ese servidor, también se pierden sus archivos. Guarda en otro sitio una copia de los archivos que no puedas reemplazar, por ejemplo en [Managed Object Storage](/addons/storage).
 
-Una pausa conserva todo el disco. Tras una detención (kill o expiración), solo se conservan los archivos de un volumen de Persistent Volumes adjunto en `/workspace` o de un snapshot que hayas tomado; un snapshot guarda todo el disco. Los volúmenes usan almacenamiento local de un nodo; exporta los archivos que deban sobrevivir a la pérdida del nodo. Consulta [almacenamiento y facturación](/sandboxes#storage-and-billing).
+- Solo puedes conectar un Persistent Volume a un sandbox al crear el sandbox, y solo un sandbox puede usarlo a la vez.
+- Para compartir archivos entre sandboxes en marcha, usa un [Shared Volume](/sandboxes/shared-volumes).
 
-<span id="redeploy-is-not-rollback" />
+## Despliegues [#deploys]
 
-## Redeploy no es rollback
+### No se puede volver a una compilación anterior [#there-is-no-rollback-to-an-older-build]
 
-`lizard redeploy` vuelve a compilar el código fuente seleccionado con la configuración actual. No selecciona una compilación anterior. Una compilación fallida y un inicio fallido tienen efectos distintos; inspecciona el servicio activo y sus logs antes de elegir un paso de recuperación. No asumas que todos los runtimes mantienen la versión anterior sirviendo tráfico tras un inicio fallido.
+`lizard redeploy` compila de nuevo tu código con la configuración de hoy. Para volver atrás, revierte el commit y haz push, o sube la versión antigua con `lizard up`.
 
-<span id="dockerfile-precedence" />
+Qué le hace un despliegue fallido a la versión que está en marcha:
 
-## Precedencia de Dockerfile
+| Qué falló | App web sin volumen | Worker, o app con volumen |
+|---|---|---|
+| La compilación | Sigue en marcha | Sigue en marcha |
+| El inicio | Sigue en marcha | Se detiene. No está disponible hasta que despliegues una versión que se inicie |
 
-Los comandos explícitos de compilación o inicio tienen prioridad sobre un Dockerfile del repositorio. Borra esas anulaciones al seleccionar `dockerfilePath`. Una actualización de la configuración puede iniciar por sí misma una compilación, así que revisa los eventos antes de enviar otro redeploy. Consulta la [solución de problemas de Dockerfile](/deploy/troubleshooting/incomplete-dockerfile).
+### Los comandos de compilación tienen prioridad sobre un Dockerfile [#build-commands-win-over-a-dockerfile]
 
-<span id="templates-and-mcp" />
+Si un servicio tiene su propio comando de compilación o de inicio, Lizard lo usa e ignora el `Dockerfile` del repositorio. Para compilar desde el Dockerfile, borra estos comandos. Si defines `dockerfilePath`, la imagen sale de ese archivo, y un comando de inicio sigue reemplazando su `CMD`. Consulta [Desplegar con un Dockerfile](/deploy/dockerfile).
 
-## Plantillas y MCP
+### Un cambio de configuración puede iniciar una compilación [#a-settings-change-can-start-a-build]
 
-La disponibilidad de las plantillas depende de la región y de la capacidad del pool, y la CLI pública no permite subir plantillas propias. Comprueba las versiones dentro del sandbox. El catálogo está en [runtime y plantillas](/sandboxes#runtime-and-templates).
+Cambiar el repositorio, la rama o la configuración de compilación de un servicio en marcha puede iniciar una compilación por sí solo. Revisa `lizard events` antes de ejecutar `lizard redeploy`, o puede que compiles dos veces.
 
-Lizard Skill usa Lizard CLI y no expone un transporte MCP. Para clientes MCP, usa el servidor alojado de Lizard MCP; consulta [Lizard MCP](/agents#lizard-mcp). Alojar tu propio servidor MCP remoto es un despliegue de aplicación independiente; consulta la [guía](/guides/deploy-mcp-server).
+## Dominios [#domains]
 
-<span id="service-port-changes-fixed-and-verified-on-2026-09-09" />
+Lizard no admite dominios comodín como `*.example.com`. [Agrega cada nombre](/networking) por separado.
 
-## Cambios de puerto del servicio: corregido y verificado el 2026-09-09
+## Informa de un problema [#report-a-problem]
 
-La comprobación del 7 de septiembre detectó HTTP 503 después de cambiar un servicio subido del puerto `3000` al `80`, a pesar de que el proceso estaba listo. La corrección en producción ahora aplica el puerto elegido al servicio en ejecución y conserva un puerto explícito durante la subida y la recompilación. Una comprobación en vivo del cambio de puerto se aprobó el 9 de septiembre. Revisa la URL pública después de un despliegue, además del estado del servicio.
+Si falla algo que no está en esta página, [abre un ticket](/platform/support).
 
-<span id="upload-archives-and-failed-build-exit-codes-fixed" />
+## Consulta también [#related]
 
-## Archivos subidos y códigos de salida de compilaciones fallidas: corregido
-
-Lizard CLI 0.3.95 excluye las entradas de metadatos `._*` de macOS de las subidas de código fuente y devuelve un código de salida distinto de cero para compilaciones fallidas en la nube. Actualiza las versiones anteriores de la CLI; `COPYFILE_DISABLE` ya no es necesario. Las [comprobaciones de frameworks](/framework-guides/validation) cubren subidas desde macOS con la CLI actual.
-
-Una compilación exitosa por sí sola no demuestra que la aplicación funcione. Revisa la URL pública, las rutas, los formularios y las operaciones de datos después del despliegue.
+- [Límites](/platform/limits): tamaños, tiempos de vida y qué permite cada plan
+- [Copias de seguridad y recuperación](/platform/storage-and-recovery): qué se conserva y de qué debes hacer una copia de seguridad
+- [Arreglar un despliegue fallido](/deploy/troubleshooting): del error a la solución
+- [Solución de problemas de GitHub Actions](/ci/troubleshooting): jobs que esperan o fallan

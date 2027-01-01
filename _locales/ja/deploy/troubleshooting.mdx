@@ -1,0 +1,125 @@
+---
+title: "失敗したデプロイを直す: エラーメッセージと原因"
+description: "Lizard のビルドログやデプロイログのエラーから対処を探せます。ポートの未応答、起動時のクラッシュ、クローンの失敗などを解説。"
+---
+
+# 失敗したデプロイを直す
+
+まずビルドログを確認します。ビルドの内容と新しいバージョンの起動が記録され、アプリがクラッシュした場合は最後の 50 行も入っています。
+
+```bash
+lizard logs --build --service web
+```
+
+ダッシュボードでは、サービスを開き、**概要**でデプロイを選びます。
+
+![サービス web のデプロイの詳細: ステータスは完了、トリガーは Git Push、ブランチは main。下にビルドログの先頭](/images/service-deploys.webp)
+
+次に、下の表からメッセージを探します。ポートがありボリュームがないアプリは、デプロイが失敗しても止まりません。前のバージョンが動き続けます。
+
+| ログのメッセージ | 参照先 |
+|---|---|
+| `Deploy is taking longer than expected` | [healthy にならない](#never-healthy) |
+| `Deploy failed: CrashLoopBackOff` | [起動時にアプリが止まる](#crash) |
+| `OOMKilled` | [メモリ不足](#out-of-memory) |
+| `Could not clone the repository` | [Lizard がリポジトリを読み取れない](#clone) |
+| `pnpm`、`bun`、フォルダ、イメージの `not found` | [ビルドが失敗する](#build-fails) |
+| `Build cancelled: a newer deploy was triggered` | [ビルドが 2 つある](#two-builds) |
+| 問題はないのに URL が開かない | [稼働中なのに応答がない](#no-answer) |
+
+## healthy にならない [#never-healthy]
+
+ビルドは成功したのに、ログが `Deploy is taking longer than expected` で終わっています。新しいバージョンの準備が時間内に終わらなかったという意味です。Web アプリでは、ポートの間違いがよくある原因です。Lizard が使うポートとログに出ているポートを比べます。
+
+```bash
+lizard port --service web
+lizard logs --service web
+```
+
+| 原因 | 対処 |
+|---|---|
+| アプリが別のポートで待ち受けている | ポートを `PORT` から読み取るか、ポートを設定する: `lizard port 8000 --service web`、続けて `lizard redeploy --service web`。 |
+| アプリが `127.0.0.1` で待ち受けている | `0.0.0.0` で待ち受ける。例: `uvicorn main:app --host 0.0.0.0 --port $PORT`。 |
+| Web アプリではない | [ワーカー](/deploy/workers)にする: `lizard port 0 --service web`、続けて再デプロイ。 |
+| アプリの起動が遅い | 後から起動することもあるので、`lizard ps` を確認する。これを防ぐには、先にポートを開き、その後でデータを読み込む。 |
+
+`lizard up` で作った新しいサービスは、`--port` も `EXPOSE` の行もなければポート 3000 になります。Dockerfile のない FastAPI、Django、Flask のアプリは 8000、PHP と `nginx` は 80、多くの Java アプリは 8080 を使います。
+
+## 起動時にアプリが止まる [#crash]
+
+ログに `Deploy failed: CrashLoopBackOff`、終了コード、アプリの最後の数行が出ます。まずその数行を読みます。
+
+| 最後の行の内容 | 対処 |
+|---|---|
+| モジュールかパッケージがない | `package.json` か `requirements.txt` に追加する。Django と Flask のアプリには `gunicorn` も必要。 |
+| 変数がない、またはデータベースの URL が空 | [変数を設定](/variables)する。または[値が空か古い](/variables#reference-not-applied)を参照。 |
+| `bash: start.sh: No such file or directory` | Lizard が対応するスタックを見つけられなかった。`rootDirectory` を確認するか、[Dockerfile](/deploy/dockerfile) を追加する。 |
+| 何も出ず、終了コードが 0 | プログラムが終了した。Web アプリもワーカーも動き続ける必要がある。 |
+
+後から起きたクラッシュについては、`lizard logs --restart latest --service web` を実行します。
+
+## メモリ不足 [#out-of-memory]
+
+`OOMKilled (exit 137)` は、アプリが上限を超えるメモリを使ったことを示します。[トライアル](/platform/limits#trial)では、アプリごとに 4096 MB まで使えます。Pro では 8192 MB まで増やせます。
+
+```bash
+lizard scale --service web --memory 8192
+```
+
+## Lizard がリポジトリを読み取れない [#clone]
+
+| ログのメッセージ | 対処 |
+|---|---|
+| `branch "main" was not found` または `Remote branch main not found` | ブランチの名前が違う: `lizard git checkout web master`。 |
+| `the repository was not found` | オーナーと名前を確認する。 |
+| `the repository needs authentication or access was denied` | `lizard git connect` を実行する。GitHub を接続済みの場合は、GitHub にある Lizard GitHub App の設定で、リポジトリへのアクセスを許可する。 |
+| `the clone timed out` | `lizard redeploy --service web` を実行する。 |
+
+## ビルドが失敗する [#build-fails]
+
+| ログのメッセージ | 対処 |
+|---|---|
+| `build context '…' does not exist in the source` | `rootDirectory` が間違っている。リポジトリのルートからのパスを指定する。 |
+| `Dockerfile '…' not found` | `dockerfilePath` は `rootDirectory` からのパス。それが空の場合は、ルートからのパス。 |
+| `pnpm: not found` | 両方のコマンドを設定する: `lizard service set web --set buildCommand="pnpm run build" --set startCommand="pnpm start"`。 |
+| `bun: not found` | Bun のイメージから始まる [Dockerfile](/deploy/dockerfile) を追加する。 |
+| `python:3.11,<3-slim` や `node:lts/iron-slim` のようなイメージ | `.python-version` か `.nvmrc` に数字だけを書く。[言語のバージョン](/concepts/build-pipeline#runtime-versions)を参照。 |
+| `neither 'setup.py' nor 'pyproject.toml' found` | `requirements.txt` を追加するか、`pyproject.toml` と同じ場所に `uv.lock` を追加する。 |
+| `Build timed out after 30 minutes` | ビルドを短くするか、1 つのイメージでビルドする量を減らす。 |
+| 自分のビルドスクリプトのエラー | 手元のコンピューターで、リポジトリを新しくクローンし、同じコマンドを実行する。 |
+
+設定を直した後は、`lizard redeploy --service web` を実行します。ただし、[すでにビルドが始まっている](#two-builds)場合は不要です。コードを直した後は、プッシュするか `lizard up` を実行します。
+
+## Lizard が別の Dockerfile を使う [#lizard-uses-another-dockerfile-than-mine]
+
+サービスにビルドコマンドか起動コマンドがあると、Lizard は独自の Dockerfile を生成します。GitHub のサービスでは、ビルド済みのファイルをコピーするだけの Dockerfile がある場合も同じです。自分の Dockerfile を使うには、`dockerfilePath` を設定します。[Lizard が Dockerfile を使わない](/deploy/dockerfile#incomplete-dockerfile)を参照してください。
+
+## ビルドが 2 つある [#two-builds]
+
+最初のビルドのログが `--- Build cancelled: a newer deploy was triggered ---` で終わっています。故障ではありません。2 つ目のデプロイが始まり、最初のものと入れ替わりました。`lizard service set` の直後に `lizard redeploy` を実行すると、よく起こります。
+
+リポジトリ、ブランチ、`rootDirectory`、`dockerfilePath`、`buildCommand` を変更すると、動いているサービスではそれだけでビルドが始まります。`lizard redeploy` は、ポートや `startCommand` のように次のデプロイまで反映されない変更の後にだけ実行します。完全な一覧は[ビルドが始まるきっかけ](/concepts/build-pipeline#what-starts-a-build)にあります。ビルドが動いているかどうかは、`lizard events` で確認できます。
+
+## 稼働中なのに応答がない [#no-answer]
+
+| 表示される内容 | 原因と対処 |
+|---|---|
+| HTTP 503 | アプリが一時停止中の可能性がある。`lizard resume web` を実行する。 |
+| 応答がなく、`lizard port` に `worker mode` と表示される | ポートが 0 になっている。実際のポートを設定する: `lizard port 3000 --service web`、続けて再デプロイ。 |
+| 古いバージョンが表示される | 最後のデプロイが失敗し、前のバージョンがまだ動いている。ビルドログを確認する。 |
+| `onlizard.com` は開くが、独自ドメインが開かない | [ドメインとネットワーク](/networking#if-something-goes-wrong)を参照。 |
+| 設定を変えても反映されない | 変更はデプロイを待っている。`lizard redeploy --service web` を実行する。 |
+
+## コマンドが拒否される [#a-command-is-refused]
+
+| 表示される内容 | 対処 |
+|---|---|
+| Checkout のリンク付きの HTTP 402 | アカウントにプランがない。`lizard billing start` を実行する。 |
+| `TRIAL_APP_LIMIT` または `TRIAL_ADDON_LIMIT` | トライアルの[上限](/platform/limits)に達した。何かを削除するか、Pro を開始する。 |
+| `The app is paused: resume it first` | `lizard resume web` |
+| `No prior build to redeploy` | サービスにまだコードがない。`lizard up` を実行するか、リポジトリを接続する。 |
+| `config revision mismatch` | ほかの人が同時に設定を変更した。コマンドをもう一度実行する。 |
+
+## それでも解決しない場合 [#still-stuck]
+
+プロジェクトとサービスの名前、ビルドログの最後の数行を添えて、[サポート](/platform/support)に連絡してください。

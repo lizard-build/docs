@@ -1,66 +1,99 @@
 ---
-description: "Wählen Sie Speicher für Anwendungsdaten und Sandbox-Dateien. Verstehen Sie Anhänge, Host-Ausfälle, Exporte und Wiederherstellung, bevor Sie eine Ressource löschen oder ersetzen."
+title: "Datenbanken, Apps, Projekte sichern und wiederherstellen"
+description: "Managed Postgres, Buckets und Volumes auf Lizard sichern, einen Dump einspielen und Gelöschtes (Datenbank, App, Projekt) binnen drei Tagen aus dem Papierkorb holen."
 ---
 
-<span id="storage-and-recovery" />
+# Backups und Wiederherstellung
 
-# Speicher und Wiederherstellung
+Lizard behält Ihre Datenbanken, Buckets und Volumes, wenn eine App oder Datenbank neu startet, schläft oder pausiert ist. Es gibt keine Backups, die Sie selbst wiederherstellen können, und keine Point-in-Time-Recovery. Gelöschte Zeilen oder eine fehlerhafte Migration machen Sie nur mit einer eigenen Kopie rückgängig.
 
-Wählen Sie den Speicher danach aus, welche Daten einen Prozessneustart, ein neues Deployment oder einen Host-Ausfall überstehen müssen. Das sind unterschiedliche Ereignisse. Persistenter Speicher bietet für sich allein weder ein Backup noch einen Wiederherstellungspunkt oder Hochverfügbarkeit.
+## Was behält Lizard? [#what-does-lizard-keep]
 
-| Daten | Wo sie gespeichert werden sollten | Grenze |
+| Daten | Nach einem Neustart oder Deployment | Nachdem Sie sie gelöscht haben |
 |---|---|---|
-| Anwendungsdaten | Managed Postgres oder eine andere Datenbank | Ein Neustart ist etwas anderes als das Wiederherstellen gelöschter oder beschädigter Daten. Testen Sie einen separaten Export- und Wiederherstellungsweg. |
-| Cache- und Queue-Daten | Managed Redis | Entscheiden Sie, ob die Workload ihren Zustand neu aufbauen kann oder einen eigenen Wiederherstellungsplan braucht. Managed Redis hat weder eine Eviction-Richtlinie noch ein Append-only-File: Wenn der Arbeitsspeicher ausgeht, startet es neu und neuere Schreibvorgänge können verloren gehen. Speichern Sie Daten, die Sie nicht verlieren dürfen, in Managed Postgres. |
-| Von Anwendungen gemeinsam genutzte Dateien | Managed Object Storage | Der automatisch erstellte Bucket `default` ist privat. Machen Sie einen Bucket nur dann im Bucket-Browser des Dashboards öffentlich, wenn jeder seine Dateien lesen darf. |
+| Managed Postgres | Bleibt erhalten | 3 Tage im Papierkorb |
+| Managed Redis | Bleibt bis zum letzten Snapshot erhalten; [neuere Schreibvorgänge können verloren gehen](/addons/redis#what-happens-when-memory-is-full) | 3 Tage im Papierkorb |
+| Managed Object Storage | Bleibt erhalten | Der Speicher: 3 Tage im Papierkorb. Einzelne Dateien: weg |
+| App-Volume | Bleibt erhalten | Keine Wiederherstellung |
+| Andere Dateien, die eine App schreibt | Verloren | |
+| App, bereitgestellt mit `lizard up` | | 3 Tage im Papierkorb |
+| App, bereitgestellt von GitHub | | Sofort weg. Stellen Sie das Repository neu bereit |
+| Projekt | | 3 Tage im Papierkorb |
+| Workspace | | Sofort weg |
+| Sandboxes, Persistent Volumes und Sandbox-Snapshots | [Siehe Sandboxes](/sandboxes/pause-snapshot-fork) | Sofort weg |
 
-Für Sandbox-Dateien gelten andere Regeln: Nur Dateien auf einem angehängten Volume aus Persistent Volumes unter `/workspace` oder in einem selbst erstellten Snapshot überdauern eine Sandbox. Siehe [Speicher und Abrechnung](/sandboxes#storage-and-billing).
+## Postgres sichern [#back-up-postgres]
 
-<span id="keep-files-after-a-sandbox-ends" />
+Führen Sie `pg_dump` auf Ihrem Computer mit den Variablen der Datenbank aus:
 
-## Dateien nach dem Ende einer Sandbox behalten
+```bash
+lizard run --service postgres -- \
+  sh -c 'pg_dump "$DATABASE_URL" > backup.sql'
+```
 
-Die Seite **Volumes** im Dashboard verwaltet benannte Volumes und ihre Verbindungen. Hängen Sie ein Volume bei der Erstellung an und schreiben Sie nach `/workspace`. Stoppen Sie die aktuelle Sandbox, bevor Sie das Volume an eine andere hängen.
+Sie brauchen `pg_dump` in derselben Version wie die Datenbank oder neuer. Neue Datenbanken aus der CLI laufen mit PostgreSQL 18. Bewahren Sie die Datei nicht am selben Ort wie die Datenbank auf, sondern zum Beispiel im Speicher eines anderen Kontos.
 
-[Persistent Volumes](/sandboxes/volumes)
+Für regelmäßige Backups führen Sie diesen Befehl nach Zeitplan in Ihrer CI aus. Setzen Sie dort `LIZARD_API_KEY` und fügen Sie `-p my-project` zu `lizard run` hinzu.
 
-Um die ganze Festplatte einer Sandbox zu behalten, speichern Sie sie mit `lizard sandbox snapshot <id>` und starten Sie später eine Kopie mit `lizard sandbox restore <snapshot-id>`. Ein Snapshot behält nur Dateien, keinen Arbeitsspeicher und keine laufenden Prozesse, und kostet $0.14 pro GB und Monat für belegten Festplattenspeicher, bis Sie ihn löschen; siehe [Snapshots](/sandboxes/quickstart#pause-and-resume).
+## Postgres wiederherstellen [#restore-postgres]
 
-<span id="restore-a-deleted-resource" />
+Stellen Sie die Daten zuerst in einer neuen Datenbank wieder her und prüfen Sie sie. Die alte bleibt, wie sie ist.
 
-## Gelöschte Ressourcen wiederherstellen
+```bash
+lizard add postgres -n restored
+lizard run --service restored -- \
+  sh -c 'psql "$DATABASE_URL" -v ON_ERROR_STOP=1 < backup.sql'
+```
 
-Ein gelöschtes Projekt bleibt mit seinen Apps und Datenbanken 3 Tage im Papierkorb, ebenso eine gelöschte Datenbank. Stellen Sie sie in dieser Zeit unter **Gefahrenbereich** in den Workspace- oder Projekteinstellungen wieder her; danach löscht Lizard sie endgültig.
+Sehen Sie sich die Daten an und lassen Sie die App dann auf die neue Datenbank zeigen:
 
-- Eine einzeln gelöschte App kommt nur dann in den Papierkorb, wenn Sie sie mit `lizard up` aus Dateien bereitgestellt haben; beim Wiederherstellen wird sie aus diesem Upload neu gebaut. Eine aus GitHub bereitgestellte App wird sofort gelöscht.
-- Sandboxes, ihre Volumes und Snapshots haben keinen Papierkorb. Wenn Sie sie oder ihr Projekt löschen, sind sie sofort weg.
-- Auch für gelöschte Workspaces gibt es keinen Papierkorb.
+```bash
+lizard secrets set DATABASE_URL='${{restored.DATABASE_PRIVATE_URL}}' \
+  --service web
+```
 
-<span id="plan-a-database-restore" />
+Machen Sie das einmal, bevor Sie es brauchen, und notieren Sie, wie lange es dauert.
 
-## Wiederherstellung einer Datenbank planen
+## Buckets, Volumes und Redis sichern [#back-up-buckets-volumes-and-redis]
 
-Vor einer Migration oder einem Release, das Daten verändert:
+- **Buckets:** Kopieren Sie die Dateien mit einem beliebigen S3-Client. Verwenden Sie [Endpunkt und Schlüssel](/addons/storage#2-connect-your-app) des Speichers und Adressen im Path-Style.
+- **App-Volumes:** Lassen Sie die App ihre Dateien in [Managed Object Storage](/addons/storage) hochladen. Bei SQLite erstellen Sie die Kopie mit dem Befehl `.backup` der Datenbank, damit Sie keine Datei mitten in einem Schreibvorgang kopieren.
+- **Redis:** Speichern Sie dort nur Daten, die Sie neu erzeugen können.
 
-1. Wählen Sie eine Exportmethode für die verwendete Datenbank und Version.
-2. Speichern Sie den Export getrennt von der Ressource, die geändert wird.
-3. Stellen Sie ihn in einer separaten Testdatenbank wieder her und prüfen Sie, ob die Anwendung ihn lesen kann.
-4. Halten Sie die Dauer der Wiederherstellung und die neuesten im Export enthaltenen Daten fest.
+## Gelöschte Datenbank oder App wiederherstellen [#restore-a-deleted-database-or-app]
 
-Gehen Sie nicht davon aus, dass es geplante Backups, Point-in-Time-Recovery, Multi-Node-Replikation oder eine Garantie für die Wiederherstellungszeit gibt, nur weil eine Datenbank verwaltet wird. Prüfen Sie die aktuelle Servicevereinbarung und die verfügbaren Steuerungsmöglichkeiten für Ihre Ressource.
+1. Öffnen Sie das Projekt im Dashboard und gehen Sie zu seinen Einstellungen.
+2. Unter **Gefahrenbereich** finden Sie sie in **Kürzlich gelöscht**.
+3. Klicken Sie auf **Wiederherstellen**.
 
-<span id="environment-references" />
+Eine Datenbank kommt mit Daten, Namen, Passwort und Adresse zurück. Eine App kommt durch einen neuen Build ihres letzten Uploads zurück. Nach drei Tagen löscht Lizard beide endgültig.
 
-## Umgebungsreferenzen
+## Gelöschtes Projekt wiederherstellen [#restore-a-deleted-project]
 
-Eine Anwendung sollte ihre Datenbankverbindung aus einer Umgebungsreferenz lesen. Ein Connection String ist ein Zugangsdatengeheimnis; geben Sie ihn nicht aus, um eine Aktualisierung zu prüfen. Eine Verbindungsprüfung wie `SELECT 1` belegt mehr, als die Variable nur in einer Shell zu sehen.
+Der Inhaber des Workspace findet es in den Einstellungen des Workspace unter **Gefahrenbereich**. Lizard baut die Apps neu aus ihrem Code.
 
-<span id="related-guides" />
+> Die Datenbanken eines wiederhergestellten Projekts behalten ihre Daten, kommen aber gestoppt zurück. Schreiben Sie an den [Support](/platform/support), um sie starten zu lassen.
 
-## Verwandte Anleitungen
+Shared Volumes kommen mit dem Projekt zurück. Sandboxes, Persistent Volumes und Sandbox-Snapshots nicht.
 
-- [Managed Postgres](/addons/postgres)
-- [Managed Redis](/addons/redis)
-- [Managed Object Storage](/addons/storage)
-- [Persistent Volumes](/sandboxes/volumes)
-- [Deployment-Wiederherstellung](/concepts/deployments#failed-releases-and-recovery)
+## Vor einer riskanten Änderung [#before-a-risky-change]
+
+1. Exportieren Sie die Datenbank und stellen Sie die Datei in einer zweiten wieder her.
+2. Schreiben Sie Migrationen, die mit der alten und der neuen Version der App funktionieren. Während eines Deployments können beide gleichzeitig laufen.
+3. Stellen Sie bereit und prüfen Sie dann die App und ihre Daten.
+4. Ist die App kaputt, aber die Daten sind in Ordnung, [kehren Sie zu einer älteren Version zurück](/concepts/build-pipeline#go-back-to-an-older-version).
+
+## Wenn etwas nicht klappt [#if-something-goes-wrong]
+
+| Was Sie sehen | Was Sie tun |
+|---|---|
+| `server version mismatch` von `pg_dump` | Installieren Sie ein neueres `pg_dump`. |
+| Die neue Datenbank bekommt einen anderen Namen als erwartet | Eine gelöschte Datenbank behält ihren Namen, solange sie im Papierkorb liegt. Verwenden Sie den neuen Namen in Ihren [Referenzen](/variables#references). |
+| Die gelöschte App steht nicht in der Liste | Sie wurde von GitHub bereitgestellt, oder ihre drei Tage sind vorbei. [Stellen Sie sie neu bereit](/deploy) und setzen Sie ihre Variablen. |
+
+## Siehe auch [#related]
+
+- [Managed Postgres](/addons/postgres), [Managed Redis](/addons/redis) und [Managed Object Storage](/addons/storage).
+- [App-Volumes](/deploy/volumes): Dateien auf einer Festplatte.
+- [Persistent Volumes](/sandboxes/volumes): Dateien von Sandboxes.
+- [Pause, Snapshot, Fork](/sandboxes/pause-snapshot-fork): Kopien einer Sandbox.

@@ -1,0 +1,402 @@
+---
+title: "Claude Agent SDK hosten: eine Sandbox für jeden Nutzer"
+description: "Apps mit dem Claude Agent SDK hosten, mit isolierter Sandbox pro Nutzer: Code in TypeScript und Python, API-Schlüssel, Sitzungen, Pause, Netzwerk und Kosten."
+---
+
+# Claude Agent SDK
+
+Hosten Sie eine App, die mit dem Claude Agent SDK gebaut ist, indem Sie jedem Nutzer oder jeder Sitzung eine eigene Lizard-Sandbox geben. Das SDK startet das Programm Claude Code als Kindprozess. Der ganze Agent läuft deshalb in der Sandbox: das SDK, Claude Code, seine Shell-Befehle und seine Dateien. Ihr Server bleibt außerhalb. Er startet die Sandbox, sendet den Prompt und liest die Nachrichten.
+
+| Teil | Wo er läuft |
+|---|---|
+| Ihre App, die Liste der Nutzer, Ihr Lizard-API-Schlüssel | Ihr Server |
+| Agent SDK, Claude Code, `Bash`, `Read`, `Write`, Sitzungsdateien | Die Sandbox des Nutzers, eine virtuelle Maschine mit eigenem Kernel |
+| Das Modell | Die API von Anthropic, aufgerufen aus der Sandbox |
+
+Das Agent SDK funktioniert mit jedem Sandbox-Anbieter, der ihm Linux, Node.js oder Python und HTTPS zu `api.anthropic.com` gibt. In der Sandbox braucht es kein Paket von Lizard.
+
+Sie brauchen ein Lizard-Konto mit Pro oder der 7-tägigen Testphase, einen [API-Schlüssel](/api-keys) und einen [Claude-API-Schlüssel](https://platform.claude.com/).
+
+## 1. Lizard SDK auf Ihrem Server installieren [#1-install-lizard-sdk-on-your-server]
+
+```bash tab=ts
+npm install @lizard-build/sdk
+export LIZARD_API_KEY="liz_..."
+export ANTHROPIC_API_KEY="sk-ant-..."
+```
+
+```bash tab=python
+pip install lizard-sdk
+export LIZARD_API_KEY="liz_..."
+export ANTHROPIC_API_KEY="sk-ant-..."
+```
+
+## 2. Den Agenten schreiben [#2-write-the-agent]
+
+Dieses Programm läuft in der Sandbox. Es nimmt einen Prompt und eine Sitzungs-ID entgegen und gibt pro Zeile ein JSON-Objekt aus. Speichern Sie es neben Ihrem Server-Code als `agent.mjs` oder `agent.py`:
+
+```ts
+// agent.mjs
+import { query } from '@anthropic-ai/claude-agent-sdk';
+
+const [prompt, sessionId] = process.argv.slice(2);
+const send = (event) => console.log(JSON.stringify(event));
+
+const options = {
+  cwd: '/workspace',
+  resume: sessionId || undefined,
+  allowedTools: ['Bash', 'Read', 'Write', 'Edit', 'Glob', 'Grep'],
+  permissionMode: 'dontAsk',
+  maxTurns: 50,
+};
+
+try {
+  for await (const message of query({ prompt, options })) {
+    if (message.type === 'system' && message.subtype === 'init') {
+      send({ session: message.session_id });
+    } else if (message.type === 'assistant') {
+      for (const block of message.message.content) {
+        if (block.type === 'text') send({ text: block.text });
+      }
+    }
+  }
+  send({ done: true });
+} catch (error) {
+  send({ error: error.message });
+  process.exitCode = 1;
+}
+```
+
+```python
+# agent.py
+import asyncio
+import json
+import sys
+
+from claude_agent_sdk import (
+    AssistantMessage,
+    ClaudeAgentOptions,
+    SystemMessage,
+    TextBlock,
+    query,
+)
+
+
+def send(**event):
+    print(json.dumps(event), flush=True)
+
+
+async def main(prompt, session_id=""):
+    options = ClaudeAgentOptions(
+        cwd="/workspace",
+        resume=session_id or None,
+        allowed_tools=["Bash", "Read", "Write", "Edit", "Glob", "Grep"],
+        permission_mode="dontAsk",
+        max_turns=50,
+    )
+    try:
+        async for message in query(prompt=prompt, options=options):
+            if isinstance(message, SystemMessage) and message.subtype == "init":
+                send(session=message.data["session_id"])
+            elif isinstance(message, AssistantMessage):
+                for block in message.content:
+                    if isinstance(block, TextBlock):
+                        send(text=block.text)
+        send(done=True)
+    except Exception as error:
+        send(error=str(error))
+        sys.exit(1)
+
+
+asyncio.run(main(*sys.argv[1:]))
+```
+
+- **`allowedTools`** listet die Tools auf, die ohne Rückfrage laufen. `dontAsk` lehnt jedes andere Tool ab, das fragen würde. Der Agent wartet also nie auf einen Menschen.
+- **`maxTurns`** stoppt einen Agenten, der immer wieder dasselbe tut. `maxBudgetUsd` (Python `max_budget_usd`) stoppt ihn bei geschätzten Kosten in dieser Höhe.
+
+## 3. Einmal einen Snapshot vorbereiten [#3-prepare-a-snapshot-once]
+
+Installieren Sie das Agent SDK in einer Sandbox und erstellen Sie einen [Snapshot](/sandboxes/pause-snapshot-fork#snapshot). Die Sandbox jedes Nutzers startet dann mit installiertem SDK. TypeScript nutzt die Vorlage `claude`, die npm enthält, und Python nutzt `interpreter` mit pip.
+
+```ts
+// prepare.mjs
+import { readFile } from 'node:fs/promises';
+import { Sandbox } from '@lizard-build/sdk';
+
+const sandbox = await Sandbox.create('claude', {
+  project: 'my-project',
+  size: 'small',
+  timeoutMs: 600_000,
+});
+await sandbox.fs.write('/opt/agent/agent.mjs', await readFile('agent.mjs'));
+const install = await sandbox.process.exec(
+  'npm install @anthropic-ai/claude-agent-sdk',
+  { workdir: '/opt/agent', timeoutMs: 300_000 },
+);
+if (install.exitCode !== 0) throw new Error(install.stderr);
+
+const snapshot = await sandbox.snapshot('claude-agent');
+console.log(snapshot.id);
+await sandbox.kill();
+```
+
+```python
+# prepare.py
+from pathlib import Path
+from lizard import Sandbox
+
+sandbox = Sandbox.create(
+    "interpreter",
+    project="my-project",
+    size="small",
+    timeout_ms=600_000,
+)
+sandbox.fs.write("/opt/agent/agent.py", Path("agent.py").read_text())
+install = sandbox.process.exec_(
+    "pip install claude-agent-sdk", timeout_ms=300_000
+)
+if install.exit_code != 0:
+    raise RuntimeError(install.stderr)
+
+snapshot = sandbox.snapshot("claude-agent")
+print(snapshot["id"])
+sandbox.kill()
+```
+
+Erstellen Sie einen neuen Snapshot, wenn Sie den Agenten ändern oder ein neueres SDK möchten. Das Paket bringt eine eigene Kopie von Claude Code mit, die beiden Versionen passen also immer zusammen.
+
+## 4. Eine Sandbox für einen Nutzer starten und Prompts senden [#4-start-a-sandbox-for-a-user-and-send-prompts]
+
+```ts
+// server.mjs
+import { Sandbox } from '@lizard-build/sdk';
+
+const sandbox = await Sandbox.create({
+  project: 'my-project',
+  snapshotId: 'snap-...', // the ID from step 3
+  size: 'small',
+  timeoutMs: 60 * 60 * 1000,
+  metadata: { user: 'user-42' },
+  environment: 'none',
+});
+
+async function ask(prompt, sessionId = '') {
+  let session = sessionId;
+  const run = await sandbox.process.exec(
+    ['node', '/opt/agent/agent.mjs', prompt, sessionId],
+    {
+      envs: { ANTHROPIC_API_KEY: process.env.ANTHROPIC_API_KEY },
+      timeoutMs: 600_000,
+      onStdout: (line) => {
+        const event = JSON.parse(line);
+        if (event.session) session = event.session;
+        if (event.text) console.log(event.text);
+      },
+    },
+  );
+  if (run.exitCode !== 0) throw new Error(run.stdout + run.stderr);
+  return session;
+}
+
+const session = await ask('Write primes.py: print the first 10 primes. Run it.');
+await ask('Now print 20 of them.', session);
+await sandbox.kill();
+```
+
+```python
+# server.py
+import json
+import os
+from lizard import Sandbox
+
+sandbox = Sandbox.create(
+    project="my-project",
+    snapshot_id="snap-...",  # the ID from step 3
+    size="small",
+    timeout_ms=60 * 60 * 1000,
+    metadata={"user": "user-42"},
+    environment="none",
+)
+
+
+def ask(prompt, session_id=""):
+    session = session_id
+
+    def on_line(line):
+        nonlocal session
+        event = json.loads(line)
+        session = event.get("session", session)
+        if "text" in event:
+            print(event["text"])
+
+    run = sandbox.process.exec_(
+        ["python3", "/opt/agent/agent.py", prompt, session_id],
+        envs={"ANTHROPIC_API_KEY": os.environ["ANTHROPIC_API_KEY"]},
+        timeout_ms=600_000,
+        on_stdout=on_line,
+    )
+    if run.exit_code != 0:
+        raise RuntimeError(run.stdout + run.stderr)
+    return session
+
+
+session = ask("Write primes.py: print the first 10 primes. Run it.")
+ask("Now print 20 of them.", session)
+sandbox.kill()
+```
+
+Der zweite Prompt setzt die erste Konversation fort und findet `primes.py` in `/workspace`. Speichern Sie in Ihrer App für jeden Nutzer die Sandbox-ID und die Sitzungs-ID, und lassen Sie die letzte Zeile weg, bis der Nutzer fertig ist. `environment: 'none'` hält die Variablen der Standard-[Umgebung](/sandboxes/environments) des Projekts aus den Sandboxes Ihrer Nutzer heraus.
+
+## Welche Claude-Zugangsdaten nutzt der Agent? [#which-claude-credential-does-the-agent-use]
+
+Der Agent nutzt den `ANTHROPIC_API_KEY`, den Sie wie oben mit dem Befehl übergeben. In `envs` von `Sandbox.create` würde der Schlüssel jeden Befehl in der Sandbox erreichen.
+
+`lizard agents add anthropic` hilft hier nicht. Diese Zugangsdaten erreichen `lizard sandbox prompt` und die Shell von `lizard sandbox ssh`, aber keine Programme, die Sie mit `process.exec` starten.
+
+> Befehle, die der Agent ausführt, können diesen Schlüssel lesen. Nutzen Sie einen aus einem Workspace der Claude Console mit Ausgabenlimit. Oder setzen Sie `ANTHROPIC_BASE_URL` auf einen [eigenen Proxy](https://code.claude.com/docs/en/agent-sdk/secure-deployment#credential-management), der den echten Schlüssel hinzufügt. Dann hat die Sandbox ihn nie.
+
+Ohne Zustimmung von Anthropic dürfen Sie Ihren Nutzern keine Anmeldung über claude.ai anbieten. Eine App für andere Personen braucht deshalb einen API-Schlüssel.
+
+## Dateien und Sitzungen zwischen Besuchen behalten [#keep-files-and-sessions-between-visits]
+
+Das Agent SDK speichert jede Konversation in `~/.claude/projects` auf der Festplatte der Sandbox. Um eine Sitzung über ihre ID fortzusetzen, muss diese Datei dort liegen.
+
+**Pausieren** Sie die Sandbox mit `sandbox.pause()`, wenn der Nutzer geht. Sie zahlen dann nicht mehr für CPU und Arbeitsspeicher, und alle Dateien bleiben, außer denen in `/tmp`. Wenn der Nutzer zurückkommt, vielleicht in einem anderen Prozess Ihres Servers, nutzen Sie diesen Code statt `Sandbox.create` aus Schritt 4:
+
+```ts
+const sandbox = await Sandbox.connect('brave-otter-k3f9');
+await sandbox.resume();
+await sandbox.waitForStatus('running');
+```
+
+```python
+sandbox = Sandbox.connect("brave-otter-k3f9")
+sandbox.resume()
+sandbox.wait_for_status("running")
+```
+
+Rufen Sie dann `ask` mit der gespeicherten Sitzungs-ID auf. Für Nutzer, die den Tab schließen, setzen Sie beim Erstellen der Sandbox eine [Leerlaufzeit](/sandboxes#pause-when-idle). Bei Pro können Sie auch `onTimeout: 'pause'` setzen (Python `on_timeout`). Das pausiert die Sandbox am Ende ihrer Lebensdauer, statt sie zu löschen.
+
+**Ein [Persistent Volume](/sandboxes/volumes)** behält `/workspace`, wenn die Sandbox gelöscht wird. Erstellen Sie eines pro Nutzer, hängen Sie es an und verschieben Sie die Sitzungsdateien mit einer weiteren Variable in `ask` darauf: `CLAUDE_CONFIG_DIR: '/workspace/.claude-state'`.
+
+## Einen Turn ausführen, der länger als 10 Minuten dauert [#run-a-turn-longer-than-10-minutes]
+
+Ein `exec`-Aufruf dauert höchstens 10 Minuten. Starten Sie einen längeren Turn im Hintergrund und lesen Sie seine Ausgabe aus einer Datei:
+
+```ts
+const job = await sandbox.process.exec(
+  'nohup node /opt/agent/agent.mjs "$PROMPT" "$SESSION" ' +
+    '>/workspace/turn.jsonl 2>/tmp/turn.stderr </dev/null & echo $!',
+  { envs: { PROMPT: prompt, SESSION: session, ANTHROPIC_API_KEY: key } },
+);
+const pid = Number(job.stdout);
+const output = await sandbox.fs.read('/workspace/turn.jsonl'); // every few seconds
+```
+
+```python
+job = sandbox.process.exec_(
+    'nohup python3 /opt/agent/agent.py "$PROMPT" "$SESSION" '
+    ">/workspace/turn.jsonl 2>/tmp/turn.stderr </dev/null & echo $!",
+    envs={"PROMPT": prompt, "SESSION": session, "ANTHROPIC_API_KEY": key},
+)
+pid = int(job.stdout)
+output = sandbox.fs.read("/workspace/turn.jsonl")  # every few seconds
+```
+
+Eine Zeile mit `done` oder `error` beendet den Turn. `sandbox.process.kill(pid)` stoppt ihn vorzeitig, und die Sitzung lässt sich trotzdem fortsetzen.
+
+## Einschränken, worauf der Agent zugreifen kann [#limit-what-the-agent-can-reach]
+
+Um Webverkehr nur zur API von Anthropic zu erlauben, fügen Sie in Schritt 4 `allowedHosts: ['api.anthropic.com']` (Python `allowed_hosts`) zu `Sandbox.create` hinzu. Ergänzen Sie die Hosts, die Ihr Agent braucht, zum Beispiel `registry.npmjs.org`. Siehe [Netzwerkzugriff](/sandboxes/network).
+
+## Wie viele Agenten können gleichzeitig laufen? [#how-many-agents-can-run-at-once]
+
+Jede Sitzung ist eine Sandbox, also bestimmen die vCPU Ihres Plans die Zahl: 30 Sandboxes der Größe Small bei Pro, 2 in der Testphase. Siehe [Limits](/platform/limits#sandbox-sizes). Anthropic empfiehlt für den Anfang 1 CPU und 1 GB Arbeitsspeicher pro Agent. In TypeScript reicht dafür Mini, zum halben Preis von Small. Builds und Tests brauchen mehr.
+
+Eine Sandbox der Größe Small kostet $0.0162 pro Stunde, Wartezeit eingeschlossen. 10 Minuten Arbeit kosten also etwa $0.003. Anthropic berechnet die Tokens zusätzlich.
+
+## Den Agenten stattdessen auf Ihrem Server lassen [#keep-the-agent-on-your-server-instead]
+
+Sie können das Agent SDK auch auf Ihrem Server ausführen und ihm ein einziges Tool geben, das Befehle in einer Sandbox ausführt. Der API-Schlüssel und Ihre eigenen Tools bleiben dann bei Ihnen. Nutzen Sie das, wenn der Agent meist Ihre APIs aufruft und nur ab und zu eine Maschine braucht. Installieren Sie `@anthropic-ai/claude-agent-sdk` und `zod`, oder `claude-agent-sdk` in Python, auf Ihrem Server. `sandbox` ist eine laufende Sandbox:
+
+```ts
+import {
+  createSdkMcpServer, query, tool,
+} from '@anthropic-ai/claude-agent-sdk';
+import { z } from 'zod';
+
+const run = tool(
+  'run',
+  'Run a shell command in a Linux sandbox',
+  { command: z.string() },
+  async ({ command }) => {
+    const { exitCode, stdout, stderr } = await sandbox.process.exec(command);
+    const text = `exit code ${exitCode}\n${stdout}\n${stderr}`;
+    return { content: [{ type: 'text', text }] };
+  },
+);
+
+for await (const message of query({
+  prompt: 'Which Linux kernel runs in the sandbox?',
+  options: {
+    tools: [], // no shell or files on your server
+    settingSources: [],
+    mcpServers: { box: createSdkMcpServer({ name: 'box', tools: [run] }) },
+    allowedTools: ['mcp__box__run'],
+  },
+})) {
+  if (message.type === 'result' && message.subtype === 'success') {
+    console.log(message.result);
+  }
+}
+```
+
+```python
+import asyncio
+from claude_agent_sdk import (
+    ClaudeAgentOptions, ResultMessage, create_sdk_mcp_server, query, tool,
+)
+
+
+@tool("run", "Run a shell command in a Linux sandbox", {"command": str})
+async def run(args):
+    result = await asyncio.to_thread(sandbox.process.exec_, args["command"])
+    text = f"exit code {result.exit_code}\n{result.stdout}\n{result.stderr}"
+    return {"content": [{"type": "text", "text": text}]}
+
+
+async def main():
+    options = ClaudeAgentOptions(
+        tools=[],  # no shell or files on your server
+        setting_sources=[],
+        mcp_servers={"box": create_sdk_mcp_server("box", tools=[run])},
+        allowed_tools=["mcp__box__run"],
+    )
+    prompt = "Which Linux kernel runs in the sandbox?"
+    async for message in query(prompt=prompt, options=options):
+        if isinstance(message, ResultMessage) and message.subtype == "success":
+            print(message.result)
+
+
+asyncio.run(main())
+```
+
+## Wenn etwas nicht klappt [#if-something-goes-wrong]
+
+| Was Sie sehen | Was Sie tun |
+|---|---|
+| `Not logged in · Please run /login` | Beim Agenten sind keine Zugangsdaten angekommen. Übergeben Sie `ANTHROPIC_API_KEY` in `envs` des Befehls |
+| `Invalid API key · Fix external API key` | Anthropic hat den Schlüssel abgelehnt. Prüfen Sie ihn in der Claude Console |
+| `No conversation found with session ID` | Die Sitzungsdatei liegt nicht in dieser Sandbox. Setzen Sie die pausierte Sandbox fort, oder nutzen Sie ein Volume mit `CLAUDE_CONFIG_DIR` |
+| `cannot be used with root/sudo privileges` | Claude Code lehnt `bypassPermissions` als root ab. Bleiben Sie bei `dontAsk`, oder setzen Sie `IS_SANDBOX=1` in `envs` |
+| Exit-Code `-1` | Der Turn hat `timeoutMs` überschritten. Senden Sie den nächsten Prompt mit derselben Sitzungs-ID, oder führen Sie den Turn im Hintergrund aus |
+| Die letzten Zeilen eines Turns fehlen | Ein `exec` gibt höchstens 512 KiB zurück, gestreamte Zeilen eingeschlossen. Geben Sie weniger aus, oder schreiben Sie in eine Datei |
+| `ALREADY_DELETED` | Die Lebensdauer der Sandbox ist abgelaufen, oder sie wurde gelöscht. Bei Pro setzen Sie ein längeres `timeoutMs` oder `onTimeout: 'pause'` |
+
+## Siehe auch [#related]
+
+- [Claude Code in einer Sandbox](/sandboxes/guides/claude-code): derselbe Agent aus Ihrem Terminal, ohne eigenen Code
+- [Claude Managed Agents](/sandboxes/claude-managed-agents): Anthropic führt den Agenten aus, Lizard seine Befehle
+- [App-Builder](/sandboxes/guides/app-builder) und [Coding-Agent im Hintergrund](/sandboxes/guides/background-agent): zwei Produkte, die so gebaut sind
+- [Isolation und Sicherheit](/sandboxes/security): was eine Sandbox von einer anderen trennt
+- [Das Agent SDK hosten](https://code.claude.com/docs/en/agent-sdk/hosting) und [Sitzungen](https://code.claude.com/docs/en/agent-sdk/sessions) in der Dokumentation von Anthropic

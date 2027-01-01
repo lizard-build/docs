@@ -1,0 +1,194 @@
+---
+title: "Fix a GitHub Actions job that waits or stops on Lizard"
+description: "Find out why a GitHub Actions job waits for a runner, never starts, runs out of memory or disk, or gets cancelled on Lizard runners, and what to do about it."
+---
+
+# Fix a stuck job
+
+Start with two checks. They find most problems with a job on a Lizard runner.
+
+1. Run `lizard gha` inside the repository. It checks the app, the connection and your workflow files, and prints the first thing that is missing.
+2. Open **GitHub Actions → Run history** in the [dashboard](/dashboard) and look for the job:
+
+| Run history shows | What it means |
+| --- | --- |
+| Nothing | The repository is in another project, or GitHub never told Lizard about the job. Check [the label](#wrong-label) and [the app](#app-not-installed) |
+| **Queued** | Lizard has the job. [See what it waits for](#job-waits) |
+| **Cancelled** | Open the job. If it says [**Not started**](#not-started), the reason is under **Runner console**. Otherwise see [stopped jobs](#cancelled) |
+| **Failed** | Open the job. If it says [**No runner**](#no-runner), the runner did not start. Otherwise read **Logs**, then check [memory](#out-of-memory) and [disk](#disk-full) |
+
+Click a job to see its log, step by step:
+
+![A failed Unit tests job: the log of the step Run unit tests is open and shows an AssertionError and exit code 1](/images/ci-run.webp)
+
+## A job waits for a runner [#job-waits]
+
+You see `Waiting for a runner to pick up this job` on GitHub.
+
+If the job is **Queued** in **Run history**, you are at [your plan's limit](/ci/limits), or no runner of its size is free. Wait, end a run you do not need, or use a smaller size. `concurrency` and `max-parallel` in the workflow can also hold it back.
+
+If the job is not in **Run history**, check that you have the right project open, then check the label and the app in the next two sections. GitHub gives up after 24 hours.
+
+If GitHub says the job waits for another job or for approval, check `needs` and the environment rules in the workflow.
+
+## The label is wrong [#wrong-label]
+
+You see the job waiting on GitHub, and nothing in **Run history**. `lizard gha` prints `isn't a Lizard runner` for a wrong label that starts with `lizard-`. It does not notice other typos.
+
+Set `runs-on` to one of these by hand:
+
+- `lizard-small-ubuntu-2404`
+- `lizard-medium-ubuntu-2404`
+- `lizard-large-ubuntu-2404`
+- `lizard-big-ubuntu-2404`
+
+A second label breaks it too. Only `self-hosted`, `linux` and `x64` may stand next to a Lizard label. See [How to write the label](/ci/runners#label-forms).
+
+Cancel the waiting run on GitHub and push the fix. A re-run uses the old workflow file, so it waits again.
+
+## The app is not installed or connected [#app-not-installed]
+
+You see the job waiting on GitHub with a correct label. `lizard gha` names the cause:
+
+| State from `lizard gha` | Do this |
+| --- | --- |
+| `APP_NOT_INSTALLED`, `PERSONAL_APP_NOT_INSTALLED` | Open the link it prints and install the app |
+| `REPO_NOT_IN_INSTALLATION` | Add the repository to the app on GitHub, under **Repository access** |
+| `PERMISSIONS_PENDING` | An owner of the organization accepts the app's new permissions on GitHub |
+| `INSTALLATION_SUSPENDED` | Unsuspend the app on GitHub |
+| `NOT_CONNECTED` | Run `lizard gha connect` |
+| `NOT_ORG_OWNER` | Ask an owner of the organization to connect it |
+| `CONNECTED_TO_OTHER_ACCOUNT` | Another Lizard account pays for this organization. Use that account |
+
+`lizard gha` shows the state in words. Add `--json` to see its name. Jobs that wait on GitHub start on their own once the connection is there.
+
+A public repository can wait for another reason. In an organization on GitHub Free, runners join the **Default** runner group, and that group must allow public repositories. An owner changes it in the organization's settings under **Actions → Runner groups → Default**.
+
+## Lizard did not start the job [#not-started]
+
+You see **Not started** when you open the job, or the job fails on GitHub before its first step.
+
+| Reason | Do this |
+| --- | --- |
+| `Not run: trial limit.` or `Lizard trial limit reached` | The trial's jobs of that size are used up. Start Pro, or use Small while Small jobs are left |
+| `Big runners are not part of the trial` | Use Large, or start Pro |
+| `Not run: start your free trial or Pro on lizard.build` | Start the trial or Pro on the **Billing** page |
+| The workspace is `grace` or `frozen` | Pay the open invoice on the **Billing** page |
+| `the installation was disconnected` | Install the app again, then re-run the job |
+| No workspace with a project to bill | Create a project, then re-run the job |
+
+When you start Pro, jobs refused by the trial limit start on their own if they still wait on GitHub. Re-run all others. If one still waits, cancel it first.
+
+## A runner never starts [#no-runner]
+
+You see **No runner** when you open the job. Find that job in `lizard gha jobs --json` and see its `error` field.
+
+Lizard has already tried several machines at this point. Re-run the job on GitHub. If it happens again, [write to support](/platform/support) with the link to the job.
+
+## Out of memory [#out-of-memory]
+
+You see one of these:
+
+- `Killed` in the log
+- exit code `137`
+- `JavaScript heap out of memory`
+- a job that stops with no error, and GitHub says it lost contact with the runner
+- `the runner stopped during the job` in **Runner console**
+
+Take the next size: each has twice the memory. A Lizard runner has half the memory of GitHub's runner with the same vCPU, so a job that filled 16 GB there needs `lizard-large-ubuntu-2404`.
+
+You can also use less memory. Run fewer tests at once, or build fewer things in parallel:
+
+```yaml filename=".github/workflows/ci.yml"
+name: CI
+on: push
+
+jobs:
+  test:
+    runs-on: lizard-large-ubuntu-2404
+    steps:
+      - uses: actions/checkout@v6
+      - run: npm ci
+      - run: npx jest --maxWorkers=4
+```
+
+`JavaScript heap out of memory` comes from Node.js's own limit. Raise it with `NODE_OPTIONS: --max-old-space-size=6144` when the runner has the memory.
+
+## Disk full [#disk-full]
+
+You see `No space left on device`. A runner has two disks, so first find out which one is full. Add this step before the one that fails:
+
+```yaml filename=".github/workflows/ci.yml"
+name: CI
+on: push
+
+jobs:
+  image:
+    runs-on: lizard-medium-ubuntu-2404
+    steps:
+      - uses: actions/checkout@v6
+      - run: |
+          df -h
+          docker system df
+      - run: docker build .
+```
+
+| Full disk | Do this |
+| --- | --- |
+| The main disk: your code, packages, build output | Take a larger size. The disk goes from 20 GB on Small to 120 GB on Big |
+| The Docker disk: images, layers, tools from `setup-*` actions | Run `docker system prune -af` before the build, or use Big, which has 64 GB instead of 24 GB |
+
+A prune that runs on the default branch also shrinks the [cache](/ci/cache) for later jobs.
+
+## A job is cancelled or stops halfway [#cancelled]
+
+You see **Cancelled**, or a job that ends in the middle of a step.
+
+| Cause | How to tell | Do this |
+| --- | --- | --- |
+| A newer push cancelled it | The workflow has `concurrency` with `cancel-in-progress: true` | Nothing, or remove that setting |
+| Another matrix job failed | The other job failed first | Set `fail-fast: false` in `strategy` |
+| `timeout-minutes` passed | GitHub says the job went over its time | Raise the value |
+| Lizard's time limit passed | **Runner console** says `the job ran over 120 minutes` on the trial or `360 minutes` on a paid plan | Split the job, or start Pro |
+| Your spending cap was reached | The **Billing** page shows it | Raise the cap, then re-run |
+| The code comes from a fork | The log says `this job's code comes from a fork` | Re-run it once. It gets a runner without the cache |
+
+When a runner stops, GitHub can need several minutes to notice. You pay for the time the runner was up, not for the minutes after. A job cancelled while it waited costs nothing.
+
+## A tool or a service is missing [#missing-tool]
+
+You see `command not found`, or `systemctl` fails.
+
+Lizard's image has fewer tools than GitHub's. Add the `setup-*` action for a language, or install a package with `sudo apt-get update && sudo apt-get install -y`. [What is on the image](/ci/runners#image) lists what is there.
+
+There is no systemd on a runner, so `systemctl` and most `service` files do not work. Docker is already running. Start a database as a container:
+
+```yaml filename=".github/workflows/ci.yml"
+name: CI
+on: push
+
+jobs:
+  test:
+    runs-on: lizard-medium-ubuntu-2404
+    steps:
+      - uses: actions/checkout@v6
+      - run: |
+          docker run -d --name db -p 5432:5432 \
+            -e POSTGRES_PASSWORD=postgres postgres:16
+          until docker exec db pg_isready -U postgres; do sleep 1; done
+      - run: npm ci
+      - run: npm test
+        env:
+          DATABASE_URL: postgres://postgres:postgres@localhost:5432/postgres
+```
+
+## Still stuck?
+
+[Write to support](/platform/support) with the link to the job on GitHub and what **Runner console** shows. To keep working in the meantime, set `runs-on` back to `ubuntu-latest`.
+
+## Related
+
+- [Limits and queue](/ci/limits): jobs at once and the trial.
+- [Runner sizes and prices](/ci/runners): memory and disk of each size.
+- [`lizard gha`](/cli/gha): every state and error code.
+- [Move your first workflow](/ci/quickstart): the setup from the start.

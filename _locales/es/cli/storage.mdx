@@ -1,0 +1,179 @@
+---
+title: "Lizard CLI: volúmenes y almacenamiento de objetos"
+description: "Crea, redimensiona y elimina Persistent Volumes para sandboxes y apps, sube archivos a Managed Object Storage, lístalos y crea enlaces temporales."
+---
+
+# Almacenamiento
+
+`lizard volume` gestiona discos que siguen ahí después de un sandbox o un despliegue. `lizard s3` trabaja con los archivos de Managed Object Storage.
+
+| Quieres | Usa |
+|---|---|
+| Conservar los archivos de un sandbox o una app | [`lizard volume`](#lizard-volume) |
+| Guardar archivos subidos y compartirlos por enlace | [`lizard s3`](#lizard-s3) |
+| Compartir un disco entre sandboxes en ejecución | [`lizard shared-volume`](/cli/sandbox#lizard-shared-volume) |
+
+Todos los comandos `volume` y `s3` aceptan `-p, --project <id>`: un nombre, slug o ID de proyecto. Predeterminado: [el proyecto vinculado y, si no hay, el predeterminado](/cli#how-the-cli-finds-the-project).
+
+## `lizard volume`
+
+Gestiona [Persistent Volumes](/sandboxes/volumes). Solo un sandbox o una app usa un volumen a la vez. Alias: `lizard vol`.
+
+```bash
+lizard volume create agent-workdir --size 20
+lizard sandbox create --volume agent-workdir --timeout 1h
+```
+
+El sandbox ve el volumen en `/workspace`. Solo puedes conectar un volumen al crear el sandbox.
+
+### `lizard volume list`
+
+Lista los volúmenes para sandboxes, con el tamaño, el estado y el sandbox que usa cada uno. Alias: `ls`.
+
+```bash
+lizard volume list [options]
+```
+
+| Opción | Qué hace |
+|---|---|
+| `-s, --service <name>` | Muestra en su lugar el volumen de esta app y dónde está montado |
+
+### `lizard volume create`
+
+Crea un volumen para sandboxes o, con `--service`, uno para una app.
+
+```bash
+lizard volume create <name> [options]
+```
+
+| Argumento u opción | Qué hace |
+|---|---|
+| `<name>` | Letras minúsculas, dígitos y guiones, hasta 64, sin guion al principio ni al final. Único entre los volúmenes para sandboxes del proyecto |
+| `--size <gb>` | Tamaño en GB enteros. Predeterminado: `5`. El máximo es [el límite de tu plan](/platform/limits#applications), o `100` con `--service` |
+| `--region <code>` | Región, la misma que la del sandbox que lo usará. Predeterminado: `us-east-1`. No se usa con `--service` |
+| `-s, --service <name>` | Conecta el volumen a esta app. La app se reinicia |
+| `--mount-path <path>` | Con `--service`: la carpeta donde la app lo ve, como ruta completa. Predeterminado: `/data` |
+
+Esto da a la app `api` un disco de 10 GB:
+
+```bash
+lizard volume create uploads --service api --size 10 --mount-path /data
+```
+
+Los archivos que están bajo la ruta de montaje se conservan tras reinicios y despliegues. Una app puede tener un volumen. Las bases de datos tienen su propio almacenamiento y no admiten ninguno. Consulta [Volúmenes de apps](/deploy/volumes).
+
+### `lizard volume resize`
+
+Amplía un volumen para sandboxes. No copia datos, y un sandbox que usa el volumen sigue en ejecución.
+
+```bash
+lizard volume resize <volume> --size <gb>
+```
+
+| Argumento u opción | Qué hace |
+|---|---|
+| `<volume>` | Nombre o ID del volumen |
+| `--size <gb>` | Obligatorio. El tamaño nuevo en GB enteros |
+
+```bash
+lizard volume resize agent-workdir --size 40
+```
+
+Si el sandbox en ejecución todavía muestra el tamaño anterior, la CLI te lo dice. El próximo sandbox que use el volumen verá el nuevo.
+
+Un volumen solo puede crecer. Algunos volúmenes antiguos también se pueden reducir, si queda libre al menos el 10% del tamaño nuevo.
+
+### `lizard volume rm`
+
+Elimina un volumen para sandboxes. Alias: `delete`.
+
+```bash
+lizard volume rm <volume> [options]
+```
+
+| Argumento u opción | Qué hace |
+|---|---|
+| `<volume>` | Nombre o ID del volumen |
+| `-y, --yes` | No pide confirmación |
+
+> Esto elimina los archivos del volumen. No puedes recuperarlos.
+
+Mientras un sandbox usa el volumen, el comando falla. Elimina primero el sandbox.
+
+### Errores de volúmenes [#volume-errors]
+
+| Código | Qué hacer |
+|---|---|
+| `volume_too_large` | Elige un tamaño dentro del [límite de tu plan](/platform/limits#applications) |
+| `volume_quota_exceeded` | Los volúmenes para sandboxes del espacio de trabajo superarían su límite total. Elige un tamaño más pequeño o elimina un volumen para sandboxes |
+| `volume_shrink_unsupported` | Crea un volumen más pequeño y copia los archivos |
+
+## `lizard s3`
+
+Sube y lista archivos en [Managed Object Storage](/addons/storage), y crea enlaces a ellos. Primero agrega almacenamiento al proyecto con [`lizard add s3`](/cli/apps#lizard-add).
+
+Todos los comandos `s3` aceptan estas opciones:
+
+| Opción | Qué hace |
+|---|---|
+| `--addon <name>` | Qué almacenamiento, por nombre o ID. Predeterminado: el único del proyecto |
+| `--bucket <name>` | Qué bucket. Predeterminado: `default` |
+
+### `lizard s3 upload`
+
+Sube un archivo, de hasta 150 MB.
+
+```bash
+lizard s3 upload <file> [options]
+```
+
+| Argumento u opción | Qué hace |
+|---|---|
+| `<file>` | Ruta del archivo |
+| `--key <key>` | Nombre en el bucket. Predeterminado: el nombre del archivo |
+| `--content-type <type>` | Tipo de contenido. Predeterminado: según la extensión del archivo y, si no, `application/octet-stream` |
+
+```bash
+lizard s3 upload ./report.pdf --key reports/2026-12.pdf
+```
+
+Recibes una URL solo si el bucket es público. El bucket `default` es privado: usa [`lizard s3 url`](#lizard-s3-url). Para archivos más grandes, usa [cualquier cliente compatible con S3](/addons/storage).
+
+### `lizard s3 url`
+
+Imprime un enlace temporal a un archivo. Cualquiera que tenga el enlace puede descargar el archivo hasta que caduque.
+
+```bash
+lizard s3 url <key> [options]
+```
+
+| Argumento u opción | Qué hace |
+|---|---|
+| `<key>` | Nombre del archivo en el bucket |
+| `--expires <seconds>` | Cuánto tiempo funciona el enlace. Predeterminado: `3600`. Como máximo `604800`, que son 7 días |
+
+```bash
+lizard s3 url reports/2026-12.pdf --expires 86400
+```
+
+### `lizard s3 list`
+
+Lista los primeros 1 000 archivos del bucket que coinciden. Alias: `ls`.
+
+```bash
+lizard s3 list [options]
+```
+
+| Opción | Qué hace |
+|---|---|
+| `--prefix <prefix>` | Solo los nombres que empiezan por esto |
+
+```bash
+lizard s3 list --prefix reports/
+```
+
+## Consulta también [#related]
+
+- [Persistent Volumes](/sandboxes/volumes): cómo funcionan con los sandboxes
+- [Managed Object Storage](/addons/storage): conecta una app o un cliente compatible con S3
+- [Copias de seguridad y recuperación](/platform/storage-and-recovery): qué puedes restaurar

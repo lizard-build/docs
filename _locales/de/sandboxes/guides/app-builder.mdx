@@ -1,0 +1,164 @@
+---
+title: "App-Builder mit Live-Vorschau in Sandboxes bauen"
+description: "App-Builder wie Lovable oder Bolt bauen: eine Sandbox pro Projekt, ein Vite-Dev-Server mit Hot Reload im iframe, Pause beim Verlassen und ein fertiger Snapshot."
+---
+
+# App-Builder
+
+Für einen App-Builder wie Lovable oder Bolt geben Sie jedem Nutzerprojekt eine eigene Sandbox: Starten Sie sie aus einem Snapshot mit Ihrer Starter-App, führen Sie darin den Dev-Server aus und zeigen Sie seine Vorschau-URL in einem `iframe`. Ihr Server schreibt die Dateien, die das Modell liefert, in die Sandbox, und Hot Reload zeigt die Änderung. Wenn der Nutzer geht, pausieren Sie die Sandbox. Sie behält die Dateien und ist später unter derselben Adresse wieder da.
+
+Sie brauchen ein Konto mit Pro, das Paket `@lizard-build/sdk` und einen [API-Schlüssel](/api-keys) in `LIZARD_API_KEY`. Führen Sie den Code auf Ihrem Server aus, nicht im Browser, damit niemand den Schlüssel sieht. In Python gibt es [dieselben Methoden](/sandboxes/sdk-reference).
+
+## 1. Starter-Snapshot vorbereiten [#1-prepare-a-starter-snapshot]
+
+Installieren Sie den Starter einmal und speichern Sie die Maschine. Neue Projekte starten dann mit fertig installierten Paketen. Die Vorlage `claude` enthält Node.js 22 und npm.
+
+```ts filename="prepare.ts"
+import { Lizard } from '@lizard-build/sdk';
+
+const lizard = new Lizard({ project: 'my-project' });
+const machine = await lizard.create('claude', { size: 'small' });
+const setup = await machine.process.exec(
+  'npm create vite@latest app -- --template react-ts --no-interactive' +
+    ' && cd app && npm install',
+  { workdir: '/workspace' },
+);
+if (setup.exitCode !== 0) throw new Error(setup.stderr);
+
+await machine.fs.write(
+  '/workspace/app/vite.config.ts',
+  `import { defineConfig } from 'vite';
+import react from '@vitejs/plugin-react';
+
+export default defineConfig({
+  plugins: [react()],
+  server: { host: '0.0.0.0', port: 5173, allowedHosts: true },
+});`,
+);
+const snapshot = await machine.snapshot('vite-starter');
+console.log(snapshot.id);
+await machine.kill();
+```
+
+Vite antwortet nur auf Hostnamen, die es kennt. Mit `allowedHosts: true` antwortet es unter der Vorschau-URL, und Lizard verlangt weiterhin das Zugriffstoken.
+
+## 2. Sandbox für ein Projekt starten [#2-start-a-sandbox-for-a-project]
+
+```ts filename="projects.ts"
+import { Lizard, type Sandbox } from '@lizard-build/sdk';
+
+const lizard = new Lizard({ project: 'my-project' });
+const STARTER = process.env.STARTER_SNAPSHOT!; // the ID from step 1
+const APP = '/workspace/app';
+const IDLE = 30 * 60 * 1000;
+
+export async function createProject() {
+  const sandbox = await lizard.create('claude', {
+    snapshotId: STARTER,
+    size: 'small',
+    timeoutMs: IDLE,
+    onTimeout: 'pause',
+  });
+  return { sandboxId: sandbox.sandboxId, url: await startPreview(sandbox) };
+}
+
+async function startPreview(sandbox: Sandbox) {
+  await sandbox.process.exec(
+    'nohup npm run dev >/tmp/dev.log 2>&1 </dev/null &',
+    { workdir: APP },
+  );
+  const ready = await sandbox.process.exec(
+    'for i in $(seq 60); do curl -sf localhost:5173 >/dev/null && exit 0;' +
+      ' sleep 0.5; done; cat /tmp/dev.log; exit 1',
+  );
+  if (ready.exitCode !== 0) throw new Error(ready.stdout);
+  return (await sandbox.exposePort(5173)).url;
+}
+```
+
+Speichern Sie `sandboxId` mit dem Projekt in Ihrer Datenbank. Die Sandbox pausiert nach 30 Minuten und behält ihre Dateien. Klappt ein Nutzer den Laptop zu, kostet Sie das also höchstens eine halbe Stunde. Solange das Projekt in einem Browser offen ist, rufen Sie alle paar Minuten `sandbox.setTimeout(IDLE)` auf, damit die 30 Minuten neu beginnen.
+
+## 3. Vorschau in einem iframe zeigen [#3-show-the-preview-in-an-iframe]
+
+```tsx
+<iframe src={url} sandbox="allow-scripts allow-same-origin allow-forms" />
+```
+
+Die Seite, ihre Skripte und der WebSocket für Hot Reload funktionieren alle im Frame. Das macht es möglich:
+
+- **Zugriff.** Die URL enthält ein Token. Die erste Anfrage macht daraus ein Cookie, das nur für diese Vorschau innerhalb Ihrer Website gilt.
+- **`allow-same-origin`.** Wenn Sie das Attribut `sandbox` setzen, behalten Sie diesen Wert bei. Ohne ihn blockiert der Browser die Skripte der Vorschau, und der Frame bleibt leer.
+- **Browser.** Der Frame funktioniert in Chrome und Edge 114, Firefox 141, Safari 26.2 und neuer. Ein älterer Safari zeigt dort einen 401-Fehler. Fügen Sie deshalb einen Link hinzu, der dieselbe URL in einem Tab öffnet.
+- **Frame-Regeln.** Lizard setzt kein `X-Frame-Options`. Wenn Ihre eigene Website eine `Content-Security-Policy` sendet, erlauben Sie `frame-src https://*.onlizard.com`.
+
+Wer die URL hat, kann jeden freigegebenen Port dieser Sandbox öffnen. Schicken Sie sie nur an den Inhaber des Projekts.
+
+## 4. Dateien des Modells schreiben [#4-write-the-files-the-model-returns]
+
+Lassen Sie sich von Ihrem Modell ganze Dateien mit Pfaden wie `src/App.tsx` geben, und fügen Sie dies in `projects.ts` ein:
+
+```ts
+type Files = Record<string, string>;
+
+export async function applyFiles(sandboxId: string, files: Files) {
+  const sandbox = await lizard.connect(sandboxId);
+  await sandbox.setTimeout(IDLE); // 30 minutes from now
+  for (const [path, text] of Object.entries(files)) {
+    await sandbox.fs.write(`${APP}/${path}`, text);
+  }
+  const check = await sandbox.process.exec(
+    files['package.json'] ? 'npm install && npx tsc -b' : 'npx tsc -b',
+    { workdir: APP, timeoutMs: 300_000 },
+  );
+  return check.exitCode === 0 ? null : check.stdout + check.stderr;
+}
+```
+
+Vite aktualisiert die Vorschau, sobald eine Datei geschrieben ist. Die Funktion gibt `null` zurück oder die Ausgabe einer fehlgeschlagenen Installation oder Typprüfung. Schicken Sie diese Ausgabe zurück an das Modell, und bitten Sie um eine Korrektur.
+
+## 5. Beim Verlassen pausieren, bei der Rückkehr fortsetzen [#5-pause-when-the-user-leaves-resume-when-they-return]
+
+Wenn der Nutzer das Projekt schließt, rufen Sie `sandbox.pause()` auf. Wenn er es wieder öffnet, rufen Sie diese Funktion auf:
+
+```ts
+export async function openProject(sandboxId: string) {
+  const sandbox = await lizard.connect(sandboxId);
+  const { status } = await sandbox.getInfo();
+  if (status === 'running') return (await sandbox.exposePort(5173)).url;
+  if (status === 'pausing') await sandbox.waitForStatus('paused');
+  await sandbox.resume();
+  await sandbox.waitForStatus('running');
+  await sandbox.setTimeout(IDLE);
+  return startPreview(sandbox);
+}
+```
+
+Eine Pause beendet den Dev-Server, deshalb startet `openProject` ihn neu. Die URL bleibt gleich. Wenn der Nutzer das Projekt löscht, rufen Sie `sandbox.kill()` auf.
+
+## Was kostet Lizard? [#what-does-it-cost]
+
+Eine Small-Sandbox kostet $0.0162 pro Stunde, solange sie läuft. Pausierte Projekte und der Snapshot kosten $0.14 pro GB-Monat für den Speicherplatz, den sie belegen. Siehe [Preise](/sandboxes/pricing).
+
+## Next.js nutzen [#use-nextjs]
+
+Erstellen Sie die App in Schritt 1 mit `npx -y create-next-app@latest app --yes`. Starten Sie sie mit `npm run dev -- -H 0.0.0.0 -p 3000`, und öffnen Sie Port 3000. Next.js blockiert Hot Reload von Hostnamen, die es nicht kennt. Fügen Sie deshalb `allowedDevOrigins: ['*.sandbox.us-east-1.onlizard.com']` in `next.config.ts` ein, mit der Region aus Ihrer Vorschau-URL.
+
+## Wenn etwas nicht klappt [#if-something-goes-wrong]
+
+| Was Sie sehen | Was Sie tun |
+|---|---|
+| 401 im Frame | Laden Sie die volle URL aus `exposePort`, mit ihrem Token. In einem älteren Safari öffnen Sie sie in einem Tab. |
+| Ein leerer Frame | Ergänzen Sie `allow-same-origin` im Attribut `sandbox`. |
+| `Blocked request. This host (…) is not allowed.` | Setzen Sie `allowedHosts: true` in der Vite-Konfiguration. |
+| Die Next.js-Seite öffnet sich, ändert sich aber nicht | Setzen Sie `allowedDevOrigins`, und starten Sie den Dev-Server neu. |
+| `No running sandbox` im Frame | Die Sandbox ist pausiert. Rufen Sie `openProject` auf, und laden Sie den Frame neu. |
+| `port is not open` | Der Dev-Server läuft nicht mehr. Lesen Sie `/tmp/dev.log`. |
+| 403 `TRIAL_ON_TIMEOUT_PAUSE` | In der Testphase kann eine Sandbox am Ende der Lebensdauer nicht pausieren. Lassen Sie `onTimeout` weg. |
+| 429 `SANDBOX_LIMIT_REACHED` | Für Ihren [Plan](/platform/limits) sind zu viele Projekte offen. Pausieren Sie einige. |
+
+## Siehe auch [#related]
+
+- [Vorschau-URLs](/sandboxes/preview-urls): Token, Header und Webhooks.
+- [Pause, Snapshot, Fork](/sandboxes/pause-snapshot-fork): was dabei jeweils erhalten bleibt.
+- [Vercel AI SDK](/sandboxes/vercel-ai-sdk): das Modell Dateien über Tools schreiben lassen.
+- [Aus einem Ordner bereitstellen](/deploy/upload): die fertige App online stellen.

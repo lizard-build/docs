@@ -1,98 +1,115 @@
 ---
-description: "Despliega FastAPI en Lizard con Uvicorn, requirements.txt, un Procfile y el puerto 8000. Verifica un endpoint de estado y diagnostica errores de importación, host y dependencias."
+title: "Despliega una app de FastAPI con Uvicorn"
+description: "Aloja una app de FastAPI con un comando: requirements.txt, un Procfile que inicia Uvicorn, la versión de Python, Managed Postgres, migraciones y errores comunes."
 ---
 
-<span id="deploy-fastapi-on-lizard" />
+# FastAPI
 
-# Desplegar FastAPI en Lizard
+Aloja una app de FastAPI con Uvicorn. Lizard detecta `requirements.txt`, instala los paquetes en Python 3.13 e inicia el servidor con tu `Procfile`.
 
-Ejecuta FastAPI en Lizard con Uvicorn escuchando en `0.0.0.0:8000`. Incluye tanto FastAPI como Uvicorn en las dependencias de la app. Importar un archivo que declara `app = FastAPI()` no inicia por sí solo un servidor HTTP.
+## Despliega [#deploy]
 
-<span id="example-project" />
+El proyecto necesita estos tres archivos:
 
-## Proyecto de ejemplo
-
-El [ejemplo de FastAPI](https://github.com/lizard-build/fastapi-example) incluye una app, un Procfile, dependencias fijadas, una licencia MIT y pruebas HTTP. Su CI ejecuta el punto de entrada de Uvicorn en producción sobre Linux. También desplegamos el commit `df522c1` desde GitHub y comprobamos estado, OpenAPI, documentación interactiva, eco JSON, entrada no válida y una ruta inexistente mediante HTTPS público el 2026-09-09.
-
-<span id="prepare-an-app" />
-
-## Preparar una app
-
-Este ejemplo usa `requirements.txt` y un `main.py` en la raíz de la aplicación:
-
-```python
+```python filename="main.py"
 from fastapi import FastAPI
 
 app = FastAPI()
+
 
 @app.get("/health")
 def health():
     return {"status": "ok"}
 ```
 
-Añade `fastapi` y `uvicorn` a tu flujo de dependencias y guarda las versiones resueltas y probadas en `requirements.txt`. Selecciona tu versión menor de Python en `.python-version`, por ejemplo `3.13`, si tus dependencias la admiten.
-
-Crea un `Procfile` con un destino de importación explícito:
-
-```text
-web: uvicorn main:app --host 0.0.0.0 --port 8000
+```text filename="requirements.txt"
+fastapi
+uvicorn
 ```
 
-`main:app` significa el objeto `app` en `main.py`. Para `src/api.py`, usa la ruta de importación que funcione desde la raíz de tu app, como `src.api:app`. El Procfile explícito evita depender de la detección de patrones de código fuente en estructuras personalizadas.
+```text filename="Procfile"
+web: uvicorn main:app --host 0.0.0.0 --port $PORT
+```
 
-| Ajuste | Valor |
+Necesitas [Lizard CLI](/install) y una cuenta de Lizard con Pro o con la prueba de 7 días. Ejecuta esto en la carpeta que tiene `requirements.txt`:
+
+```bash
+lizard up --service web
+```
+
+Lizard sube la carpeta, la compila e imprime la dirección de la app. Abre `/docs` en esa dirección para ver la API. Si prefieres desplegar en cada push a `main`, [conecta GitHub](/deploy/github) y agrega el repositorio:
+
+```bash
+lizard git connect
+lizard add -r your-org/your-app -n web
+```
+
+## Qué necesita el proyecto [#what-the-project-needs]
+
+- **Comando de inicio:** en `main:app`, `main` es el archivo y `app` es el objeto FastAPI. Para `src/api.py`, escribe `src.api:app`.
+- **Puerto:** Lizard define `PORT`. Sin un `Procfile`, Lizard inicia esta app con Uvicorn en el puerto 8000, así que despliega con `lizard up --service web --port 8000`.
+- **Versión de Python:** pon `3.12` u otra versión en `.python-version`.
+- **Versiones:** fija los paquetes que has probado, por ejemplo con `pip freeze > requirements.txt`.
+- **uv, Poetry o Pipenv:** consulta [gestores de paquetes](/framework-guides/python#package-managers).
+
+## Agrega una base de datos [#add-a-database]
+
+Agrega Managed Postgres al proyecto. Cuando `lizard ps` lo muestre como `running`, dale su dirección al servicio:
+
+```bash
+lizard add postgres
+lizard secrets set DATABASE_URL='${{postgres.DATABASE_PRIVATE_URL}}' --service web
+```
+
+Conserva las comillas simples: la [referencia](/variables#references) la completa Lizard, no tu shell. Si `lizard add` imprimió un nombre distinto de `postgres`, usa ese nombre. Agrega `psycopg[binary]` y `psycopg-pool` a `requirements.txt` y luego abre un solo pool para toda la app:
+
+```python filename="db.py"
+import os
+
+from psycopg_pool import ConnectionPool
+
+pool = ConnectionPool(os.environ["DATABASE_URL"], open=True)
+
+
+def now():
+    with pool.connection() as conn:
+        return conn.execute("SELECT now()").fetchone()[0]
+```
+
+SQLAlchemy necesita el driver en la dirección: reemplaza `postgresql://` por `postgresql+psycopg://` en tu código.
+
+Ejecuta las migraciones desde tu máquina, por ejemplo con Alembic. Su `env.py` debe leer `DATABASE_URL` y hacer el mismo cambio:
+
+```bash
+lizard run --service postgres -- alembic upgrade head
+```
+
+`lizard run` le da al comando una `DATABASE_URL` que funciona desde fuera de Lizard.
+
+## Define variables [#set-variables]
+
+```bash
+lizard secrets set API_KEY=... --service web
+```
+
+Léelas con `os.environ["API_KEY"]` o con los ajustes de Pydantic. Un cambio reinicia la app sin una compilación nueva. La compilación no las recibe.
+
+Para usar más de una CPU, define el número de procesos de Uvicorn: `lizard secrets set WEB_CONCURRENCY=2 --service web`.
+
+## Si algo sale mal [#if-something-goes-wrong]
+
+| Qué ves | Qué hacer |
 |---|---|
-| Install | `pip install -r requirements.txt` |
-| Start | Comando `web:` del Procfile |
-| Puerto del servicio | `8000` |
-| Compilar output | Código fuente de Python y dependencias instaladas |
+| La app nunca llega a estar operativa | El puerto o el host es fijo. Usa `--host 0.0.0.0 --port $PORT` en el `Procfile`. Consulta [Nunca llega a estar operativa](/deploy/troubleshooting#never-healthy) |
+| `uvicorn: not found` | Agrega `uvicorn` a `requirements.txt` |
+| `Error loading ASGI app. Could not import module "main"` | El `Procfile` indica un archivo equivocado. Ejecuta su comando en tu máquina, en la misma carpeta |
+| `Form data requires "python-multipart" to be installed` | Agrega `python-multipart` a `requirements.txt` |
+| `pip install -e .` detiene la compilación | El proyecto tiene un `pyproject.toml` y ningún `requirements.txt`. Agrega uno |
+| Los enlaces y las redirecciones empiezan con `http://` | Agrega `--forwarded-allow-ips '*'` al comando de Uvicorn |
 
-<span id="test-locally" />
+## Consulta también [#related]
 
-## Probar localmente
-
-Usa un entorno virtual local:
-
-```bash
-python -m venv .venv
-source .venv/bin/activate
-pip install -r requirements.txt
-uvicorn main:app --host 0.0.0.0 --port 8000
-```
-
-En otra terminal:
-
-```bash
-curl --fail http://localhost:8000/health
-```
-
-Deberías obtener una respuesta correcta que contenga `{"status":"ok"}`. Mantén el modo reload para desarrollo. La [guía del servidor FastAPI](https://fastapi.tiangolo.com/deployment/manually/) explica el servidor ASGI y el destino de importación.
-
-<span id="deploy" />
-
-## Desplegar
-
-Después de la [configuración de CLI](/framework-guides#prepare-the-project), sube desde la raíz de la aplicación:
-
-```bash
-lizard init --name fastapi-app
-lizard add --service api
-lizard up --service api --port 8000
-lizard logs --build --service api --json
-lizard logs --service api --json
-lizard ps --json
-```
-
-Excluye los archivos `.venv/`, `__pycache__/` y `.env`. Deja sin configurar las anulaciones de build/start del servicio para que lizardpack lea el Procfile. La ruta basada en requirements aquí no necesita un comando de compilación separado.
-
-Solicita `/health` en la URL HTTPS devuelta y luego prueba una acción real de la API. Una sonda de estado TCP solo confirma que el proceso abre su puerto; tu endpoint de estado puede añadir comprobaciones importantes para la app.
-
-<span id="data-and-common-failures" />
-
-## Datos y fallos comunes
-
-Configura las credenciales mediante [variables y secretos](/variables). Añade [Managed Postgres](/addons/postgres) cuando la app necesite una base de datos, y usa una referencia de conexión con alcance del servicio. Los archivos locales del contenedor no son almacenamiento persistente para la aplicación; consulta [almacenamiento y recuperación](/platform/storage-and-recovery).
-
-Para `No module named uvicorn`, revisa los requirements instalados. Para un error de importación ASGI, ejecuta localmente el comando exacto del Procfile desde la misma raíz. Si un servicio nunca llega a estar saludable, revisa el puerto `8000` y el host de enlace. Si el proceso se cierra sin registros del servidor, confirma que ejecuta Uvicorn en lugar de solo `python main.py`.
-
-Consulta [versiones probadas y resultados en la nube](/framework-guides/validation) para las comprobaciones de despliegue del 9 de septiembre de 2026 y sus límites.
+- [Repositorio de ejemplo](https://github.com/lizard-build/fastapi-example) con pruebas
+- [Managed Postgres](/addons/postgres)
+- [Workers](/deploy/workers): ejecuta tareas en segundo plano
+- [Scripts de Python](/framework-guides/python): todas las reglas para proyectos de Python

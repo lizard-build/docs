@@ -1,0 +1,236 @@
+---
+title: "lizard gha: раннеры GitHub Actions из CLI"
+description: "Справочник по lizard gha: проверьте настройку раннеров GitHub Actions, подключите организацию, перенесите workflow, посмотрите job и свободные места. Все флаги."
+---
+
+# lizard gha
+
+Настройте и проверьте [раннеры GitHub Actions](/ci) для репозитория. Запустите `lizard gha` внутри репозитория, сделайте шаг, который назовёт команда, и запустите её снова. Она никогда не ждёт браузера, и её можно повторять в любой момент.
+
+```bash
+lizard gha [flags]
+lizard gha connect [flags]
+lizard gha project [project] [flags]
+lizard gha migrate [flags]
+lizard gha jobs [flags]
+lizard gha capacity [flags]
+```
+
+**Какой репозиторий.** CLI берёт GitHub remote текущей папки: сначала `origin`, затем любой другой. Чтобы выбрать другой репозиторий, передайте `--repo owner/name`. Если `--repo` стоит сразу после `lizard gha`, он действует и для подкоманды.
+
+**Вход.** Войдите в свой аккаунт через [`lizard login`](/cli#lizard-login). API-ключ работает только с `lizard gha capacity`. Остальные команды остановятся с кодом выхода `2`.
+
+## `lizard gha`
+
+Показывает, на каком этапе настройка и какой шаг следующий. Когда репозиторий подключён, команда ещё и читает файлы workflow в этой папке и перечисляет job, которые будут перенесены, и job, которые останутся. Job, которые уже работают на Lizard, есть в выводе `--json`, в поле `workflows.onLizard`.
+
+```bash
+lizard gha [--repo <owner/name>] [--require-ready]
+```
+
+| Флаг | Что делает |
+| --- | --- |
+| `--repo <owner/name>` | Репозиторий GitHub |
+| `--require-ready` | Завершается с кодом `1`, если вердикт не `READY` |
+
+Без `--require-ready` код выхода `0` всегда, когда состояние известно, даже если настройка не готова. Сначала команда получает ветку с GitHub и просит выполнить `git pull`, если ваши файлы workflow старее, чем на GitHub.
+
+`lizard gha` и `lizard gha migrate` читают до 50 файлов `.yml` и `.yaml` в `.github/workflows`, каждый до 256 KB. Если в имени файла есть что-то кроме латинских букв, цифр, пробелов, точек, подчёркиваний и дефисов, команда вернёт ошибку.
+
+В каждом ответе есть вердикт: `READY`, `NOT_READY` (остался шаг) или `BLOCKED` (повторять бесполезно). Полный список — в разделе [Состояния](#states).
+
+## `lizard gha connect`
+
+Подключает организацию репозитория или ваш собственный аккаунт GitHub к вашему аккаунту Lizard. После этого job на раннерах оплачивает ваш аккаунт. Сначала нужно установить GitHub App; ссылку на него выводит `lizard gha`.
+
+```bash
+lizard gha connect [--repo <owner/name>] [--project <project>]
+```
+
+| Флаг | Что делает |
+| --- | --- |
+| `--repo <owner/name>` | Репозиторий GitHub |
+| `--project <project>` | Проект, на который записывать расходы на job этого репозитория: имя или ID. Он должен быть в рабочем пространстве, которым владеете вы |
+
+Если сначала нужно сделать что-то другое, команда выведет этот шаг.
+
+## `lizard gha project`
+
+Задаёт проект Lizard, который оплачивает job этого репозитория. Запуски репозитория будут видны и в этом проекте.
+
+```bash
+lizard gha project [project] [--repo <owner/name>] [--default]
+```
+
+| Аргумент или флаг | Что делает |
+| --- | --- |
+| `project` | Имя или ID проекта. Без него CLI берёт проект, к которому [привязана](/cli/projects#lizard-link) эта папка |
+| `--repo <owner/name>` | Репозиторий GitHub |
+| `--default` | Вернуться к проекту по умолчанию вашего аккаунта |
+
+```bash
+lizard gha project my-project
+```
+
+## `lizard gha migrate`
+
+Меняет `runs-on` на раннеры Lizard в файлах workflow этой папки. Команда только редактирует файлы: чтобы изменение вступило в силу, сделайте commit и push. Список или группа в `runs-on` превращается в одну метку, а комментарии внутри пропадают.
+
+```bash
+lizard gha migrate [--size <size>] [--job <job=size...>] [--cache] [--docker]
+                   [--dry-run] [--force] [--repo <owner/name>]
+```
+
+| Флаг | Что делает |
+| --- | --- |
+| `--size <size>` | `small`, `medium` или `large` для всех job, которые переносятся. Без него размер определяет число CPU в старой метке, а если его там нет, берётся `medium` |
+| `--job <job=size...>` | Размер одного job по его ID в workflow. Для нескольких job повторите флаг |
+| `--cache` | Использовать actions Lizard для checkout и кеша |
+| `--docker` | Использовать два action Lizard для сборки Docker. В job, которые собирают для нескольких платформ, остаются actions самого Docker |
+| `--dry-run` | Показать изменения и ничего не записывать |
+| `--force` | Изменить файлы, даже если настройка не готова или папка отстаёт от GitHub |
+| `--repo <owner/name>` | Репозиторий GitHub. Он должен быть `origin` этой папки |
+
+Сначала посмотрите изменения, затем запишите их с одним job большего размера и actions с кешем:
+
+```bash
+lizard gha migrate --dry-run
+lizard gha migrate --job build=large --cache --docker
+```
+
+- Пока репозиторий не готов, команда ничего не меняет и выводит недостающий шаг. Job, перенесённые слишком рано, ждали бы раннер.
+- Job, который уже работает на Lizard, меняет размер, только если вы назвали его в `--job`.
+- `--size` и `--job` не принимают Big. На платном тарифе job, в старой метке которого указано больше 8 vCPU, переносится на Big. Для любого другого job сами напишите в файле `runs-on: lizard-big-ubuntu-2404`.
+- Если в пробном периоде job нужного размера уже израсходованы, job получает меньший размер.
+
+О том, [какие job переносятся](/ci/quickstart#which-jobs-move) и [что делают actions с кешем](/ci/cache), рассказывают отдельные страницы.
+
+## `lizard gha jobs`
+
+Выводит последние job на раннерах Lizard, сначала новые: время, workflow, job, результат и ветку. Если раннер не запустился, причина указана под таблицей. Команда просматривает последние 200 job вашего аккаунта, поэтому более старые не видны.
+
+```bash
+lizard gha jobs [--repo <owner/name>] [--all] [--limit <n>]
+```
+
+| Флаг | Что делает |
+| --- | --- |
+| `--repo <owner/name>` | Репозиторий GitHub |
+| `--all` | Job всех репозиториев, которые вы подключили |
+| `--limit <n>` | Сколько job показать, от 1 до 200. По умолчанию 20 |
+
+## `lizard gha capacity`
+
+Показывает, сколько ещё job каждого размера запустились бы сейчас. Скрипт может по этим данным выбрать метку `runs-on` до того, как GitHub отправит job.
+
+Эта команда открыта пока не для всех аккаунтов. Без доступа она выводит `Not found` и завершается с кодом `3`.
+
+```bash
+lizard gha capacity [--size <size>] [--check]
+```
+
+| Флаг | Что делает |
+| --- | --- |
+| `--size <size>` | Только `small`, `medium`, `large` или `big` либо метка `runs-on` этого размера |
+| `--check` | Завершается с кодом `1`, если ни один job этого размера сейчас не запустился бы. Нужен `--size` |
+
+В каждой строке есть метка, ваши работающие job и job в очереди, самое долгое ожидание, сколько job могут запуститься сейчас и что их ограничивает:
+
+| `limited by` | `limitedBy` в JSON | Значение |
+| --- | --- | --- |
+| `your account's job limit` | `account-jobs` | Ваших job в работе и в очереди уже столько, сколько аккаунту разрешено запускать одновременно |
+| `your account's vCPU limit` | `account-vcpu` | Ваши job в работе и в очереди оставляют слишком мало [vCPU вашего тарифа](/ci/limits) для этого размера |
+| `runner pool full` | `pool` | Нет свободных раннеров этого размера |
+| `trial jobs used up` | `trial` | В пробном периоде не осталось job этого размера |
+| `not set up` | `not-enabled` | У аккаунта нет доступа к раннерам |
+
+Это число — оценка, оно ничего не резервирует. API-ключ здесь работает, если его область доступа не ограничена. Те же данные отдаёт REST API:
+
+```bash
+curl https://lizard.build/api/gha/capacity \
+  -H "Authorization: Bearer $LIZARD_API_KEY"
+```
+
+В Lizard SDK вызовите `lizard.githubActions.capacity()` в TypeScript или `lizard.github_actions.capacity()` в Python.
+
+## Вывод JSON [#json-output]
+
+Добавьте `--json` к любой команде. `lizard gha`, `connect` и `project` выводят `state`, `verdict`, `message`, `next`, `repo`, `lizardAccount`, `installationId`, `billedTo`, `trial`, `sizes`, `recentJobs` и `howToUse`. Если команда читает ваши файлы workflow, есть ещё `workflows`.
+
+`next` — это шаг, который нужно сделать. Он записан так, чтобы его мог выполнить скрипт или агент:
+
+| Поле | Значение |
+| --- | --- |
+| `actor` | Кто его делает: `user`, `org_owner`, `agent` (агент может выполнить команду сам) или `none` |
+| `say` | Что сделать, словами |
+| `url` | Какую страницу открыть |
+| `command` | Какую команду запустить: сразу или после этой страницы |
+| `confirm` | `true`, если сначала нужно согласие пользователя |
+
+| Команда | Поля |
+| --- | --- |
+| `lizard gha migrate` | `repo`, `dryRun`, `filesChanged`, `moves`, `kept`, `errors`, `trial`, `next`, `howToUse`. Пока не хватает шага настройки, вместо них приходят поля `lizard gha` |
+| `lizard gha jobs` | `repo`, `jobs`. У каждого job есть `id`, `repo`, `workflow`, `job`, `status`, `conclusion`, `branch`, `url`, `runner`, `createdAt`, `finishedAt`, `error` |
+
+Правила для всех команд — на странице [Вывод JSON](/cli/json).
+
+## Состояния [#states]
+
+`state` в JSON говорит, что обнаружила команда `lizard gha`.
+
+| Состояние | Что оно значит |
+| --- | --- |
+| `GITHUB_NOT_LINKED` | К вашему аккаунту Lizard не подключён аккаунт GitHub |
+| `APP_NOT_INSTALLED` | В организации не установлен Lizard GitHub App |
+| `PERSONAL_APP_NOT_INSTALLED` | В вашем собственном аккаунте не установлен Lizard Personal Runners |
+| `REPO_NOT_IN_INSTALLATION` | У GitHub App нет доступа к этому репозиторию |
+| `INSTALLATION_SUSPENDED` | GitHub App приостановлен на GitHub |
+| `PERMISSIONS_PENDING` | Владелец ещё не принял новые разрешения GitHub App |
+| `NOT_CONNECTED` | GitHub App установлен, но аккаунт Lizard не подключён |
+| `NOT_ORG_OWNER` | Подключить организацию может только её владелец |
+| `CONNECTED_TO_OTHER_ACCOUNT` | Подключён другой аккаунт Lizard |
+| `PERSONAL_NOT_YOURS` | Репозиторий находится в личном аккаунте GitHub другого человека |
+| `OWNER_NOT_FOUND`, `REPO_NOT_FOUND` | На GitHub нет такого владельца или репозитория, или GitHub App его не видит |
+| `NOT_AVAILABLE` | У аккаунта нет доступа к раннерам |
+| `READY` | Репозиторий подключён |
+
+Когда репозиторий подключён, состояние зависит от файлов workflow в этой папке:
+
+| Состояние | Что оно значит |
+| --- | --- |
+| `CHECKOUT_OUT_OF_DATE` | Ваши файлы workflow старее, чем на GitHub. Выполните `git pull` |
+| `NO_WORKFLOWS` | В `.github/workflows` нет файлов |
+| `UNKNOWN_LABEL` | Job просит метку `lizard-`, которой не существует. Исправьте её вручную |
+| `NEEDS_MIGRATION` | Часть job ещё можно перенести. Выполните `lizard gha migrate --dry-run` |
+| `NOT_PUSHED` | Файлы используют раннеры Lizard, но для них нет коммита |
+| `WAITING_FOR_FIRST_RUN` | Файлы используют раннеры Lizard, но Lizard ещё не видел ни одного job |
+| `ACTIVE` | Файлы используют раннеры Lizard, и Lizard видел хотя бы один job |
+| `NOTHING_TO_MOVE` | В файлах нет job, которые можно перенести |
+
+## Коды ошибок [#error-codes]
+
+| Код | Что произошло |
+| --- | --- |
+| `NOT_A_REPO` | Эта папка не репозиторий git. Передайте `--repo` |
+| `NO_GITHUB_REMOTE` | У репозитория нет remote на GitHub |
+| `BAD_REPO` | `--repo` не в формате `owner/name` |
+| `API_KEY_NOT_ALLOWED` | Уберите переменные `LIZARD_TOKEN` и `LIZARD_API_KEY`, затем выполните `lizard login` |
+| `SCOPED_KEY_NOT_ALLOWED` | API-ключ ограничен проектом или рабочим пространством |
+| `NOT_CONNECTED` | Подключите организацию, прежде чем задавать проект |
+| `PROJECT_REQUIRED` | Укажите проект или передайте `--default` |
+| `PROJECT_NOT_FOUND` | Нет проекта с таким именем или ID |
+| `SET_PROJECT_FAILED` | Lizard не принял проект. Причина указана в сообщении |
+| `BAD_SIZE`, `BAD_JOB_SIZE` | Размер неизвестен или `--job` не в формате `build=large` |
+| `NOT_IN_CHECKOUT` | `migrate` нужно запускать в локальной копии репозитория |
+| `CHECKOUT_OUT_OF_DATE` | Выполните `git pull` или передайте `--force` |
+| `NO_WORKFLOWS` | Нет файлов workflow, которые можно изменить |
+| `BAD_ARGS` | Два параметра исключают друг друга или у `--check` нет `--size` |
+
+Команды `lizard gha` завершаются с кодом `0` при успехе, `1` при ошибке, `2`, если вход не выполнен или не разрешён, и `3`, если что-то не найдено.
+
+## Смотрите также [#related]
+
+- [Перенос первого workflow](/ci/quickstart): вся настройка по шагам.
+- [Размеры и цены раннеров](/ci/runners): все метки `runs-on`.
+- [Если job завис](/ci/troubleshooting): job ждёт или останавливается.
+- [Вывод JSON](/cli/json): CLI в скриптах и агентах.

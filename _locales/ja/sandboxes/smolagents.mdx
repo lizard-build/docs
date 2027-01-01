@@ -1,0 +1,122 @@
+---
+title: "smolagents の sandbox: CodeAgent の実行"
+description: "smolagents の CodeAgent が書く Python を Lizard の sandbox で実行。LizardExecutor、パッケージ、上限、エラー対処の説明です。"
+---
+
+# smolagents
+
+Hugging Face の smolagents の `CodeAgent` は、Python を書いて実行します。`smolagents-lizard` を使うと、その Python は手元のコンピューターではなく Lizard の sandbox で動きます。エージェントとモデルの呼び出しは自分のプロセスに残ります。
+
+Pro か 7 日間のトライアルの Lizard アカウント、[API キー](/api-keys)、Python 3.11 以降、モデル用の [Hugging Face トークン](https://huggingface.co/settings/tokens)が必要です。
+
+## 1. パッケージをインストールする [#1-install-the-package]
+
+```bash
+pip install smolagents-lizard
+```
+
+対応するのは smolagents 1.26 だけで、そのバージョンがインストールされます。Lizard SDK は 0.2 未満が必要なので、他のコードで SDK 1.0 を使うなら、別の仮想環境を用意してください。
+
+## 2. キーを設定する [#2-set-your-keys]
+
+```bash
+export LIZARD_API_KEY="liz_..."
+export LIZARD_PROJECT_ID="proj_123"
+export HF_TOKEN="hf_..."
+```
+
+`LIZARD_PROJECT_ID` には、プロジェクトの名前ではなく ID を設定します。ID は [Lizard CLI](/install) の `lizard project list --json` で確認できます。これらのキーは自分のプロセスに残ります。sandbox に渡されるのは、プロジェクトのデフォルトの[環境](/sandboxes/environments)にある変数、指示、GitHub のアクセス権だけです。
+
+## 3. エージェントを実行する [#3-run-an-agent]
+
+```python filename="agent.py"
+from smolagents import CodeAgent, InferenceClientModel
+from smolagents_lizard import LizardExecutor
+
+with LizardExecutor() as executor:
+    agent = CodeAgent(
+        tools=[],
+        model=InferenceClientModel(),
+        executor=executor,
+        additional_authorized_imports=["*"],
+    )
+    print(agent.run("Use pandas to get the mean of 3, 5 and 10."))
+```
+
+`additional_authorized_imports=["*"]` は、どのパッケージもインポートしてよいとモデルに伝えます。これがないと、プロンプトに載るのは標準ライブラリの一部のモジュールだけです。これはモデルへのヒントで、制限ではありません。sandbox では、どのインポートも動きます。
+
+pandas、NumPy、SciPy、Matplotlib はインストール済みです。他のパッケージは、モデルが `pip` で追加するか、実行の前に自分でインストールします。
+
+```python
+with LizardExecutor(additional_imports=["polars", "duckdb"]) as executor:
+    ...
+```
+
+## エージェントにツールを渡す [#give-the-agent-tools]
+
+`CodeAgent` に渡したツールも sandbox で動きます。smolagents がツールのソースコードを sandbox に送るので、ツールは必要なものを関数本体の中でインポートする必要があります。
+
+```python
+from smolagents import tool
+
+
+@tool
+def word_count(text: str) -> int:
+    """Counts the words of a text.
+
+    Args:
+        text: The text to count.
+    """
+    import re
+    return len(re.findall(r"\w+", text))
+```
+
+ツールは、手元のコンピューターのファイル、変数、キーを読み取れません。managed agents は、この executor では動きません。
+
+## オプション [#options]
+
+次を `LizardExecutor` に渡します。
+
+| オプション | デフォルト | 設定する内容 |
+|---|---|---|
+| `additional_imports` | なし | 最初のステップの前に `pip` でインストールするパッケージ |
+| `size` | `"small"` | `"mini"`、`"small"`、`"medium"`、`"large"`、`"big"`。トライアルでは Large と Big を使えない |
+| `lifetime_ms` | `900_000` | sandbox の有効期間。デフォルトは 15 分 |
+| `command_timeout_ms` | `60_000` | コードの 1 ステップを実行できる時間。最大 `120_000` |
+| `project_id` | `LIZARD_PROJECT_ID` | プロジェクトの ID |
+| `api_key` | `LIZARD_API_KEY` | API キー |
+
+料金は[テンプレートとサイズ](/sandboxes/templates#sizes)にあります。sandbox は常に `interpreter` テンプレートから起動します。
+
+## sandbox の有効期間 [#how-long-does-the-sandbox-live]
+
+`LizardExecutor()` は sandbox をすぐに作成し、`with` ブロックの終わりで削除します。`with` を使わない場合は、`executor.cleanup()` を呼び出します。プロセスが落ちた場合、sandbox は `lifetime_ms` の終わりに削除されます。
+
+変数とファイルはそれまで残り、ステップの間も、次の `agent.run` でも使えます。同じ executor を使う 2 つ目の `CodeAgent` からも見えます。
+
+## 上限 [#limits]
+
+- 最終的な回答には、テキスト、数値、リスト、辞書、日付、NumPy 配列、バイト列、画像を使えます。手元のコンピューターに NumPy がないと、配列はリストとして届きます。DataFrame の場合は `df.to_dict()` を返します。
+- 2 分より長くかかるステップは、処理をバックグラウンドで起動し、後で状態を確認する必要があります。
+- コードを実行するのは `CodeAgent` だけなので、`ToolCallingAgent` では executor は役に立ちません。
+
+## うまくいかないとき [#if-something-goes-wrong]
+
+| 表示される内容 | 対処 |
+|---|---|
+| `Set LIZARD_PROJECT_ID or pass project_id.` | 変数にプロジェクトの ID を設定する |
+| `NotFoundError: Project … not found.` | `LIZARD_PROJECT_ID` には、名前ではなく ID が必要 |
+| `TimeoutError: execution timed out after 60s` | `command_timeout_ms` を大きくする。前のステップの変数は残る |
+| `Cannot safely serialize object of type …` | 最終的な回答が、sandbox の外に出せない型になっている。単純なデータを返す |
+| `pip install` の `CalledProcessError` | `additional_imports` にある名前が PyPI のパッケージではない。sandbox は削除される |
+| `The Lizard executor is closed.` | `with` ブロックが終わった。新しい `LizardExecutor` を作成する |
+| `Tool validation failed for CodeAgent` | `managed_agents` を渡した。エージェントごとに専用の executor を用意し、自分のコードから呼び出す |
+
+モデルは自分のコードのエラーも見て、次のステップでやり直します。
+
+## 関連ページ [#related]
+
+- [コードインタープリター](/sandboxes/code-interpreter): コードを実行する Lizard SDK の機能
+- [LangChain](/sandboxes/langchain) と [Pydantic AI](/sandboxes/pydantic-ai): 別のフレームワークで同じことをする
+- GitHub にある [smolagents-lizard のソースコード](https://github.com/lizard-build/integrations/tree/main/packages/smolagents-lizard)
+- [PyPI の smolagents-lizard](https://pypi.org/project/smolagents-lizard/)

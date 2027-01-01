@@ -1,113 +1,185 @@
 ---
-description: "Подключите один диск к нескольким запущенным Sandbox одновременно. Команды, SDK, HTTP API, ограничения, цена, скорость и что хранить отдельно."
+title: "Shared Volumes: один диск для нескольких sandbox"
+description: "Подключите один диск сразу к нескольким работающим sandbox Lizard, чтобы делиться данными и результатами. Подключение, блокировки файлов, лимиты, цена, скорость."
 ---
-
-<span id="shared-volumes" />
 
 # Shared Volumes
 
-Shared Volume — это один диск, с которым одновременно работают **несколько запущенных Sandbox** одного проекта. Каждая Sandbox подключает его по выбранному вами пути: для чтения и записи или только для чтения.
+Shared Volume — это один диск, который одновременно используют несколько работающих sandbox проекта. Он подходит для больших файлов, которые читают многие sandbox, и для передачи результатов из одного в другой. Он работает только в `us-east-1`, и том, и sandbox должны быть там.
 
-Shared Volumes работают только в регионе **`us-east-1`**. Том и Sandbox должны быть в одном регионе.
+## Shared Volume или Persistent Volume? [#shared-volume-or-persistent-volume]
 
-<span id="shared-or-persistent" />
-
-## Shared или Persistent?
-
-|  | [Persistent Volume](/sandboxes/volumes) | Shared Volume |
+| | [Persistent Volume](/sandboxes/volumes) | Shared Volume |
 |---|---|---|
-| Сколько Sandbox одновременно | Одна | Много |
-| Когда подключается | При создании Sandbox | В любой момент, пока Sandbox работает |
-| Путь | `/workspace` | Любой, например `/mnt/team` |
-| Скорость | Как у локального диска | По сети |
-| За что вы платите | За занятое место | За весь размер, даже если он не занят |
+| Sandbox одновременно | Один | Много |
+| Когда подключать | При создании sandbox | В любой момент, пока sandbox работает |
+| Папка | `/workspace` | Та, которую вы выберете, например `/mnt/team` |
+| Скорость | Как у локального диска | Медленнее: файлы идут по сети |
+| Изменение размера | Можно увеличить | Нет |
 
-Shared Volume подходит для больших файлов, которые читают несколько Sandbox, и для передачи результатов между ними. `node_modules`, git-репозитории и сборки держите на собственном диске Sandbox: с множеством мелких файлов Shared Volume работает во много раз медленнее.
+Держите `node_modules`, рабочие копии Git и сборки на собственном диске sandbox. Работа с множеством мелких файлов на Shared Volume во много раз медленнее.
 
-<span id="create-and-mount" />
-
-## Создание и подключение
-
-```bash
-lizard shared-volume create team --size 20
-lizard shared-volume attach team <sandbox-id> --path /mnt/team
-lizard shared-volume attach team <other-sandbox-id> --path /mnt/team --read-only
-```
-
-Все тома и Sandbox, к которым они подключены, показывает `lizard shared-volume list`.
-
-Sandbox на паузе отпускает том. После возобновления том подключается сам, обычно за несколько секунд. До этого путь — обычная папка на собственном диске Sandbox, поэтому перед записью дождитесь, пока `mountpoint -q /mnt/team` завершится успешно.
-
-<span id="typescript-and-python" />
-
-## TypeScript, Python
+## 1. Создайте том [#1-create-a-volume]
 
 ```ts
 import { Lizard } from '@lizard-build/sdk';
 
 const lizard = new Lizard({ project: 'my-project' });
-const volume = await lizard.sharedVolumes.create('team', { sizeGb: 20 });
-const sandbox = await lizard.create('base');
-await lizard.sharedVolumes.attach(volume.id, sandbox.sandboxId, { path: '/mnt/team' });
+const volume = await lizard.sharedVolumes.create('team', { sizeGb: 5 });
 ```
 
 ```python
 from lizard import Lizard
 
 lizard = Lizard(project="my-project")
-volume = lizard.shared_volumes.create("team", size_gb=20)
-sandbox = lizard.create("base")
-lizard.shared_volumes.attach(volume.id, sandbox.sandbox_id, path="/mnt/team")
+volume = lizard.shared_volumes.create("team", size_gb=5)
 ```
 
-<span id="unmount-and-delete" />
-
-## Отключение и удаление
-
 ```bash
-lizard shared-volume detach team <sandbox-id>
-lizard shared-volume rm team
+lizard shared-volume create team --size 5 -p my-project
 ```
 
-При отключении сначала сохраняются незаписанные данные, файлы остаются на томе. Удалить том можно только после отключения от всех Sandbox. **Удаление стирает все файлы тома, восстановить их нельзя.** При удалении проекта удаляются и его Shared Volumes.
-
-<span id="http-api" />
-
-## HTTP API
-
-```bash
+```bash tab=rest
 curl -X POST https://lizard.build/api/shared-volumes \
-  -H "Authorization: Bearer $LIZARD_API_KEY" -H "Content-Type: application/json" \
-  -d '{"projectId": "proj_123", "name": "team", "sizeGb": 20, "region": "us-east-1"}'
-
-curl -X POST https://lizard.build/api/sandboxes/<sandbox-id>/shared-volumes \
-  -H "Authorization: Bearer $LIZARD_API_KEY" -H "Content-Type: application/json" \
-  -d '{"volumeId": "<volume-id>", "path": "/mnt/team", "readOnly": false}'
+  -H "Authorization: Bearer $LIZARD_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{"projectId": "proj_123", "name": "team", "sizeGb": 5,
+       "region": "us-east-1"}'
 ```
 
-| Запрос | Назначение |
+Выберите размер от 1 до 100 GB. Позже его нельзя изменить.
+
+## 2. Подключите его к работающим sandbox [#2-attach-it-to-running-sandboxes]
+
+Для каждого sandbox укажите папку, в которой он найдёт файлы. Этот может записывать:
+
+```ts
+const writer = await lizard.create('base');
+await lizard.sharedVolumes.attach(volume.id, writer.sandboxId, {
+  path: '/mnt/team',
+});
+```
+
+```python
+writer = lizard.create("base")
+lizard.shared_volumes.attach(
+    volume.id, writer.sandbox_id, path="/mnt/team"
+)
+```
+
+```bash
+lizard shared-volume attach team $SB --path /mnt/team -p my-project
+```
+
+```bash tab=rest
+curl -X POST https://lizard.build/api/sandboxes/$SB/shared-volumes \
+  -H "Authorization: Bearer $LIZARD_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{"volumeId": "<volume-id>", "path": "/mnt/team"}'
+```
+
+Sandbox, которому нужно только читать, получает том только для чтения:
+
+```ts
+const reader = await lizard.create('base');
+await lizard.sharedVolumes.attach(volume.id, reader.sandboxId, {
+  path: '/mnt/team',
+  readOnly: true,
+});
+```
+
+```python
+reader = lizard.create("base")
+lizard.shared_volumes.attach(
+    volume.id, reader.sandbox_id, path="/mnt/team", read_only=True
+)
+```
+
+```bash
+lizard shared-volume attach team $OTHER_SB \
+  --path /mnt/team --read-only -p my-project
+```
+
+```bash tab=rest
+curl -X POST https://lizard.build/api/sandboxes/$OTHER_SB/shared-volumes \
+  -H "Authorization: Bearer $LIZARD_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{"volumeId": "<volume-id>", "path": "/mnt/team", "readOnly": true}'
+```
+
+Путь должен быть полным и вести не в системную папку вроде `/etc` или `/tmp`.
+
+## 3. Отключите и удалите [#3-detach-and-delete]
+
+Закройте открытые файлы, прежде чем отключать том, иначе последние записи могут потеряться. Файлы на томе остаются. Прежде чем удалить том, отключите его от каждого sandbox.
+
+```ts
+await lizard.sharedVolumes.detach(volume.id, writer.sandboxId);
+await lizard.sharedVolumes.detach(volume.id, reader.sandboxId);
+await lizard.sharedVolumes.delete(volume.id);
+```
+
+```python
+lizard.shared_volumes.detach(volume.id, writer.sandbox_id)
+lizard.shared_volumes.detach(volume.id, reader.sandbox_id)
+lizard.shared_volumes.delete(volume.id)
+```
+
+```bash
+lizard shared-volume detach team $SB -p my-project
+lizard shared-volume detach team $OTHER_SB -p my-project
+lizard shared-volume rm team -p my-project
+```
+
+```bash tab=rest
+VOL=svol8f2a1c9e0b7d6a53   # the volume ID
+for id in "$SB" "$OTHER_SB"; do
+  curl -X DELETE "https://lizard.build/api/sandboxes/$id/shared-volumes/$VOL" \
+    -H "Authorization: Bearer $LIZARD_API_KEY"
+done
+curl -X DELETE "https://lizard.build/api/shared-volumes/$VOL" \
+  -H "Authorization: Bearer $LIZARD_API_KEY"
+```
+
+> Файлы хранятся в одной копии, бэкапа нет. При удалении тома они стираются навсегда. Если вы удалите весь проект, его можно восстановить из корзины вместе с его Shared Volumes.
+
+## Как безопасно записывать из нескольких sandbox? [#how-do-several-sandboxes-write-safely]
+
+Sandbox видит изменение из другого sandbox, когда открывает файл заново, а не пока держит его открытым. Если два sandbox пишут в один файл, сначала возьмите блокировку. `flock` работает между sandbox:
+
+```bash
+( flock 9 && your-command ) 9>>/mnt/team/.lock
+```
+
+## Что происходит при паузе и снимке? [#what-happens-at-a-pause-or-a-snapshot]
+
+- **Пауза.** Sandbox отключается от тома. После возобновления том подключается снова сам, обычно за несколько секунд. До этого `/mnt/team` — обычная папка на собственном диске sandbox, поэтому, прежде чем записывать, дождитесь, пока `mountpoint -q /mnt/team` завершится успешно.
+- **Снимок и форк.** Файлы тома не копируются. Подключите том к новому sandbox.
+
+## Лимиты и цена [#limits-and-price]
+
+| | Лимит |
 |---|---|
-| `GET /api/shared-volumes?projectId=<id>` | Список томов проекта и где они подключены |
-| `GET /api/shared-volumes/<volume-id>` | Показать один том |
-| `DELETE /api/sandboxes/<sandbox-id>/shared-volumes/<volume-id>` | Отключить том от Sandbox |
-| `DELETE /api/shared-volumes/<volume-id>` | Удалить том и его файлы |
+| Размер тома | От 1 до 100 GB |
+| Тома в аккаунте | 20 томов, всего 200 GB |
+| До вашего первого платежа | 2 тома, всего 10 GB |
+| Тома в одном sandbox | 8 |
 
-Указывайте `region` при каждом создании. `us-east-1` — единственный регион с Shared Volumes.
+Shared Volume стоит $0.14 за GB в месяц. Вы платите за весь его размер, даже если им не пользуетесь, пока не удалите его или его проект.
 
-<span id="limits-and-price" />
+## Если что-то пошло не так [#if-something-goes-wrong]
 
-## Ограничения и цена
+| Что вы видите | Что сделать |
+|---|---|
+| 409 `SHARED_VOLUME_LIMIT` | Вы достигли лимита из таблицы выше. |
+| 409 `SHARED_VOLUME_IN_USE` | Отключите том от каждого sandbox, затем удалите его. |
+| 409 `SHARED_VOLUME_NODE` | Этот sandbox не может подключить том. Создайте новый sandbox. |
+| 400 `INVALID_SHARED_VOLUME` | Проверьте имя, размер и путь. |
+| `No space left on device` | Том заполнен. Иногда ошибка появляется, только когда программа закрывает файл, поэтому проверьте `df -h /mnt/team`. |
+| `Input/output error` | Том не отвечал примерно минуту. Когда он вернётся, всё заработает само. |
 
-- Размер тома — **от 1 до 100 GB**. Он задаётся при создании и потом не меняется.
-- У одного аккаунта может быть до **20 томов и 200 GB** в сумме. До первого платежа: 2 тома и 10 GB.
-- Хранение стоит **$0.14 за GB в месяц за весь размер** с момента создания тома до его удаления.
+## Смотрите также [#related]
 
-<span id="before-you-rely-on-it" />
-
-## Что важно учесть
-
-- **Файлы хранятся в одном экземпляре, резервной копии нет.** Держите в другом месте копию всего, что нельзя получить заново.
-- **Снимок Sandbox не содержит файлы Shared Volume.** Чтобы работать с ними, подключите том к восстановленной Sandbox.
-- **Изменения видны в другой Sandbox, когда она снова открывает файл**, а не пока он открыт. Если несколько Sandbox пишут в одни файлы, используйте `flock`: блокировки действуют между Sandbox. Открывайте файл блокировки на запись: `( flock 9; your-command ) 9>>/mnt/team/.lock`.
-- **Когда том заполнен, ошибка может прийти с опозданием.** `No space left on device` может появиться только при сохранении или закрытии файла. Свободное место показывает `df -h /mnt/team`.
-- Если том не отвечает около минуты, операции с файлами завершаются ошибкой `Input/output error`, а не ждут бесконечно. Когда том снова доступен, он начинает работать сам.
+- [Persistent Volumes](/sandboxes/volumes): более быстрый диск для одного sandbox.
+- [Команды и файлы](/sandboxes/commands-and-files): работа с файлами в одном sandbox.
+- [CLI: хранилище](/cli/storage) и [REST API](/rest-api/sandboxes).

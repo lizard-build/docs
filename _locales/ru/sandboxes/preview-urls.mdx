@@ -1,114 +1,141 @@
 ---
-title: "URL предпросмотра: как открыть порт из sandbox"
-description: "Дайте порту в sandbox Lizard приватный HTTPS URL предпросмотра через exposePort или lizard sandbox expose: формат URL, токен доступа, cookie, WebSocket и ошибки."
+title: "URL предпросмотра: откройте порт sandbox в браузере"
+description: "Дайте порту в sandbox Lizard приватный HTTPS-адрес: запустите сервер, откройте URL, вызовите его из кода, встройте в страницу, исправьте ответы 401, 403 и 502."
 ---
 
-<span id="preview-urls-open-a-port-from-a-sandbox" />
+# URL предпросмотра
 
-# URL предпросмотра: как открыть порт из sandbox
+URL предпросмотра — это приватный HTTPS-адрес для одного порта в sandbox. По нему можно открыть веб-приложение, которое там работает, вызвать его API или принимать вебхуки. Нужен работающий sandbox: создайте его, как описано в разделе [Быстрый старт](/sandboxes/quickstart).
 
-URL предпросмотра даёт порту внутри sandbox на Lizard (lizard.build) приватный HTTPS-адрес. Запустите сервер, который слушает `0.0.0.0`, затем вызовите `sandbox.exposePort(3000)` (в Python: `expose_port`) или выполните `lizard sandbox expose <id> 3000`. Вы получите `https://<sandbox-id>-3000.sandbox.<region>.onlizard.com/?lizard_token=…`; запрос без токена доступа sandbox получает HTTP 401.
+## 1. Запустите сервер в sandbox [#1-start-a-server-in-the-sandbox]
 
-**Статус тестов:** 2026-10-12 мы сверили эту страницу с исходным кодом Lizard SDK, Lizard CLI 4.0.42 и маршрутизатора sandbox. Ответ 502 и заголовок `Host`, который получает ваш сервер, мы проверили в работающем sandbox 2026-10-20.
+Запустите сервер в фоне, чтобы вызов завершился, а сервер продолжал работать:
 
-<span id="from-the-cli" />
+```ts
+await sandbox.process.exec(
+  'nohup python3 -m http.server 3000 --bind 0.0.0.0 ' +
+    '>/tmp/http.log 2>&1 </dev/null &',
+  { workdir: '/workspace' },
+);
+```
 
-## Из CLI
+```python
+sandbox.process.exec_(
+    "nohup python3 -m http.server 3000 --bind 0.0.0.0 "
+    ">/tmp/http.log 2>&1 </dev/null &",
+    workdir="/workspace",
+)
+```
 
 ```bash
-lizard sandbox exec $SB -- sh -c "nohup python3 -m http.server 3000 --bind 0.0.0.0 >/tmp/http.log 2>&1 &"
+lizard sandbox exec $SB -- sh -c \
+  'cd /workspace; nohup python3 -m http.server 3000 --bind 0.0.0.0 \
+    >/tmp/http.log 2>&1 </dev/null &'
+```
+
+```bash tab=rest
+curl -X POST https://lizard.build/api/sandboxes/$SB/exec \
+  -H "Authorization: Bearer $LIZARD_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{"workdir": "/workspace",
+       "cmd":
+  "nohup python3 -m http.server 3000 -b 0.0.0.0 >/tmp/log 2>&1 </dev/null &"}'
+```
+
+## 2. Откройте порт [#2-open-the-port]
+
+```ts
+const preview = await sandbox.exposePort(3000);
+console.log(preview.url);
+```
+
+```python
+preview = sandbox.expose_port(3000)
+print(preview.url)
+```
+
+```bash
 lizard sandbox expose $SB 3000
 ```
 
-`expose` выводит URL с токеном; откройте его в браузере. Добавьте `--json`, чтобы получить `hostname`, `url`, `port` и `accessToken` для скрипта. Убрать URL можно командой `lizard sandbox unexpose $SB 3000`.
+```bash tab=rest
+curl -X POST https://lizard.build/api/sandboxes/$SB/expose/3000 \
+  -H "Authorization: Bearer $LIZARD_API_KEY"
+```
 
-<span id="from-lizard-sdk" />
+Вы получите URL такого вида. Откройте его в браузере:
 
-## Из Lizard SDK
+```text
+https://brave-otter-k3f9-3000.sandbox.us-east-1.onlizard.com/?lizard_token=…
+```
 
-`exposePort` возвращает `url` для браузера, имя хоста `hostname` и `accessToken`:
+В ответе есть также `hostname`, `port` и `accessToken` (Python: `access_token`). Чтобы получить те же поля в Lizard CLI, добавьте `--json`.
+
+> Любой, у кого есть токен, получает доступ ко всем открытым портам этого sandbox. Передавайте этот URL так же, как передавали бы пароль.
+
+## 3. Вызовите его из кода [#3-call-it-from-code]
+
+Передайте токен в заголовке `X-Lizard-Access-Token`:
 
 ```ts
-import { Sandbox } from '@lizard-build/sdk';
-
-const sandbox = await Sandbox.create('base', { projectId: 'proj_123', timeoutMs: 600_000 });
-await sandbox.process.exec(
-  "nohup python3 -m http.server 3000 --bind 0.0.0.0 --directory /tmp >/tmp/http.log 2>&1 </dev/null &",
-);
-const { url, hostname, accessToken } = await sandbox.exposePort(3000);
-console.log(url); // open in a browser
-
-const res = await fetch(`https://${hostname}/`, {
-  headers: { 'X-Lizard-Access-Token': accessToken },
+const res = await fetch(`https://${preview.hostname}/`, {
+  headers: { 'X-Lizard-Access-Token': preview.accessToken },
 });
-console.log(res.status);
 ```
 
 ```python
 import httpx
-from lizard import Sandbox
 
-sandbox = Sandbox.create("base", project_id="proj_123", timeout_ms=600_000)
-sandbox.process.exec_(
-    "nohup python3 -m http.server 3000 --bind 0.0.0.0 --directory /tmp >/tmp/http.log 2>&1 </dev/null &"
+res = httpx.get(
+    f"https://{preview.hostname}/",
+    headers={"X-Lizard-Access-Token": preview.access_token},
 )
-exposed = sandbox.expose_port(3000)
-print(exposed.url)  # open in a browser
-
-res = httpx.get(f"https://{exposed.hostname}/", headers={"X-Lizard-Access-Token": exposed.access_token})
-print(res.status_code)
 ```
-
-`getHost(port)` (в Python: `get_host`) тоже публикует порт, но возвращает только имя хоста, а токен сохраняет в `sandbox.accessToken` (в Python: `sandbox.access_token`). `unexpose(port)` убирает URL. Запустите сервер до того, как отправлять трафик: пока он не слушает порт, URL отвечает 502.
-
-<span id="how-access-works" />
-
-## Как устроен доступ
-
-- **Один токен на sandbox.** Токен принадлежит sandbox, а не порту: он открывает каждый порт, который вы опубликовали в этом sandbox, и не меняется, пока sandbox существует. Чтобы закрыть доступ, отмените публикацию порта или удалите sandbox.
-- **Три способа передать токен.** Параметр запроса `lizard_token`, заголовок `X-Lizard-Access-Token` или cookie `lizard_access`.
-- **Браузер получает cookie.** Когда браузер открывает URL с `?lizard_token=`, Lizard ставит cookie `lizard_access` для этого имени хоста (HttpOnly, Secure, SameSite=None, Partitioned, 30 дней) и перенаправляет на тот же адрес без токена. Скрипты страницы, вызовы API и WebSocket затем передают cookie, а токен не попадает в историю и заголовки Referer. Cookie работает и тогда, когда другой сайт встраивает страницу в iframe.
-- **Своё имя хоста для каждого порта.** У каждого порта своё имя хоста и своя cookie, поэтому полный URL каждого порта нужно один раз открыть.
-- **Ваш сервер не видит токен.** Lizard убирает его из параметра запроса, заголовка и cookie, прежде чем переслать запрос.
-- **Ваш сервер видит внутренний `Host`.** Пересланный запрос содержит внутреннее имя хоста, а не имя хоста URL предпросмотра. Стройте абсолютные URL из URL предпросмотра, а не из `Host`.
-- **WebSocket работает.** Запросы на upgrade проходят, поэтому dev-серверы с горячей перезагрузкой и терминальные интерфейсы работают.
-
-Храните URL предпросмотра в секрете: любой, у кого он есть, может пользоваться всеми опубликованными портами этого sandbox.
-
-<span id="url-format-and-lifetime" />
-
-## Формат URL и срок действия
-
-```text
-https://<sandbox-id>-<port>.sandbox.<region>.onlizard.com
-```
-
-URL работает, пока sandbox запущен, и перестаёт работать, когда sandbox останавливается. Платформа резервирует порт `49983`; опубликовать его нельзя. Sandbox из SDK или CLI по умолчанию живёт пять минут; если предпросмотр нужен дольше, передайте больший `timeoutMs` или `--timeout`. См. [лимиты срока жизни](/platform/limits#sandbox-lifetime).
-
-<span id="errors" />
-
-## Ошибки
-
-| Статус | Сообщение | Решение |
-|---|---|---|
-| 401 | `This sandbox port is private (missing or wrong access token)` | Откройте полный URL из `expose` или отправьте `X-Lizard-Access-Token`. |
-| 403 | `Port 3000 is not published for sandbox "…". Published: …` | Выполните `lizard sandbox expose` или `exposePort` для этого порта. |
-| 404 | `No running sandbox "…"` | Sandbox не запущен. Проверьте `lizard sandbox list`. |
-| 502 | JSON с `"message": "The sandbox is running but port is not open"` | Запустите сервер и привяжите его к `0.0.0.0`, а не к `127.0.0.1`. |
-
-<span id="dev-servers" />
-
-## Dev-серверы
-
-Большинство dev-серверов слушают `127.0.0.1`, если не указать иное. Передайте хост и фиксированный порт:
 
 ```bash
-npm run dev -- --host 0.0.0.0 --port 5173
+HOST=brave-otter-k3f9-3000.sandbox.us-east-1.onlizard.com
+TOKEN=...   # accessToken from: lizard sandbox expose $SB 3000 --json
+curl "https://$HOST/" -H "X-Lizard-Access-Token: $TOKEN"
 ```
 
-Vite также проверяет заголовок `Host` и отвечает `Blocked request. This host (…) is not allowed.` на запросы к незнакомым хостам. Ваш сервер получает внутреннее имя хоста, поэтому список имён `.onlizard.com` не поможет. Разрешите все хосты в `vite.config.js`:
+Для вебхука дайте другому сервису полный URL с `?lizard_token=…`. POST с токеном в адресе идёт прямо на ваш сервер.
 
-```js
+## 4. Закройте порт [#4-close-the-port]
+
+```ts
+await sandbox.unexpose(3000);
+```
+
+```python
+sandbox.unexpose(3000)
+```
+
+```bash
+lizard sandbox unexpose $SB 3000
+```
+
+```bash tab=rest
+curl -X DELETE https://lizard.build/api/sandboxes/$SB/expose/3000 \
+  -H "Authorization: Bearer $LIZARD_API_KEY"
+```
+
+## Как работает доступ? [#how-does-access-work]
+
+- **Один токен на каждый sandbox.** Он даёт доступ ко всем открытым портам и не меняется, пока sandbox существует. Чтобы прекратить доступ, закройте порт или удалите sandbox.
+- **Браузер получает cookie.** Когда он открывает URL с токеном, Lizard сохраняет токен в cookie на 30 дней и направляет браузер на тот же адрес без токена. После этого скрипты, вызовы API и WebSocket на странице работают.
+- **`iframe` тоже работает.** Ваш сайт может показать предпросмотр в Chrome и Edge 114, Firefox 141, Safari 26.2 и новее. Более старый Safari показывает там 401, поэтому откройте URL во вкладке.
+- **У каждого порта свой адрес и свой cookie.** Откройте полный URL каждого порта один раз.
+- **Ваш сервер не видит токен.** Lizard убирает его, прежде чем передать запрос дальше. В заголовке `Host` указано имя хоста из URL предпросмотра.
+
+## Как долго работает URL предпросмотра? [#how-long-does-a-preview-url-work]
+
+Он работает, пока работает sandbox. Пауза останавливает ваш сервер, а после возобновления порт остаётся открытым по тому же адресу, поэтому запустите сервер снова. Вместе с sandbox пропадает и адрес. Sandbox из SDK или CLI живёт пять минут, если не задать больший [срок жизни](/sandboxes#lifetime).
+
+## Откройте dev-сервер [#open-a-dev-server]
+
+Используйте приложение Vite со скриптом `dev` и шаблон с npm, например `claude`; в шаблоне `interpreter` npm нет. Vite отклоняет имена хостов, которых не знает. Разрешите их в его конфигурации, порт при этом по-прежнему защищён токеном доступа:
+
+```js filename="vite.config.js"
 import { defineConfig } from 'vite';
 
 export default defineConfig({
@@ -116,14 +143,27 @@ export default defineConfig({
 });
 ```
 
-Порт по-прежнему защищает токен доступа из URL предпросмотра. Затем опубликуйте порт `5173`.
+Затем запустите Vite на фиксированном порту. Если он уже работает, перезапустите его, чтобы загрузить конфигурацию:
 
-<span id="related" />
+```bash
+npm run dev -- --host 0.0.0.0 --port 5173 --strictPort
+```
 
-## См. также
+## Если что-то пошло не так [#if-something-goes-wrong]
 
-- [Запуск Claude Code в sandbox](/sandboxes/guides/claude-code)
-- [Запуск OpenCode в sandbox](/sandboxes/guides/opencode), включая его веб-интерфейс
-- [Быстрый старт Sandboxes](/sandboxes/quickstart)
-- [Справочник SDK](/sandboxes/sdk-reference)
-- [`lizard sandbox`](/cli/sandbox)
+| Что вы видите | Что сделать |
+|---|---|
+| 401 `This sandbox port is private` | Откройте полный URL с `?lizard_token=…` или отправьте заголовок. |
+| 403 `Port 3000 is not published for sandbox` | Откройте порт, как в шаге 2. В сообщении перечислены открытые порты. |
+| 403 `NO_INTERNET_SANDBOX` | У sandbox [без интернета](/sandboxes/network) нет URL предпросмотра. |
+| 404 `No running sandbox` | Sandbox на паузе или удалён. |
+| 502 `The sandbox is running but port is not open` | Сервер не запущен или слушает другой порт. Прочитайте его лог-файл. |
+| Пустой ответ от `curl` | `curl` получил перенаправление для браузеров. Отправьте токен в заголовке. |
+| `Blocked request. This host (…) is not allowed.` | Задайте `allowedHosts` в Vite, как показано выше. |
+| 400 для порта `49983` | Этот порт занимает сам Lizard. Возьмите другой. |
+
+## Смотрите также [#related]
+
+- [Команды и файлы](/sandboxes/commands-and-files): запуск, список и остановка процессов.
+- [Рабочий стол](/sandboxes/desktop): покажите весь экран вместо одного порта.
+- [Справочник SDK](/sandboxes/sdk-reference) и [справочник CLI](/cli/sandbox).

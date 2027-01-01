@@ -1,124 +1,106 @@
 ---
-description: "Развертывание Umami с Managed Postgres, настройка секретов шифрования и проверка аналитики после перезапуска и повторного развертывания."
+title: "Umami на своём сервере: веб-аналитика с Managed Postgres"
+description: "Разверните в Lizard Umami, веб-аналитику с открытым кодом, с собственной базой Managed Postgres: Dockerfile, секреты, первый вход и обновление."
 ---
 
-<span id="run-umami" />
+# Umami
 
-# Запуск Umami
+Запустите собственную копию [Umami](https://umami.is), приложения для веб-аналитики с открытым кодом, на HTTPS-адресе. Её данные лежат в базе Managed Postgres вашего проекта. Нужны [Lizard CLI](/install) с выполненным входом и OpenSSL на вашем компьютере.
 
-Это руководство запускает официальный Docker-образ Umami на Lizard с отдельной базой данных PostgreSQL. Используется Lizard CLI для развертывания небольшого локального Dockerfile и предоставления Umami через HTTPS.
-
-<span id="prerequisites" />
-
-## Предварительные требования
-
-- Аккаунт Lizard на тарифе Pro или с 7-дневным пробным периодом Pro (требуется карта). Пока пробный период не начался, `lizard add` и `lizard up` возвращают ссылку на Checkout; `lizard billing start` открывает её.
-- OpenSSL на вашем компьютере для генерации секретов.
-
-Установите Lizard CLI и выполните вход:
+## 1. Создайте проект и базу данных [#1-create-the-project-and-the-database]
 
 ```bash
-curl -fsSL https://lizard.build/install.sh | bash
-lizard login
-```
-
-Завершите вход в браузере перед продолжением. Команды ниже тестировались в сентябре 2026 г. с Lizard CLI 0.3.95, до Lizard CLI 4, и Umami 3.3.1.
-
-<span id="create-the-project-and-database" />
-
-## Создание проекта и базы данных
-
-Используйте новый каталог для этого развертывания:
-
-```bash
-mkdir umami-on-lizard
-cd umami-on-lizard
-lizard init --name umami-on-lizard
-lizard add postgres --name umami-db
+mkdir umami && cd umami
+lizard init --name umami
+lizard add postgres
 lizard add --service umami
 ```
 
-Если вы состоите более чем в одном рабочем пространстве, передайте `--workspace <workspace>` в `lizard init` для выбора одного. Дождитесь, пока база данных достигнет статуса `running`, прежде чем развертывать Umami.
+## 2. Укажите образ [#2-name-the-image]
 
-<span id="set-the-image-and-secrets" />
+Lizard запускает официальный образ Umami из Dockerfile в две строки:
 
-## Настройка образа и секретов
-
-Создайте файл с именем `Dockerfile`:
-
-```dockerfile
-FROM ghcr.io/umami-software/umami:3.3.1
+```dockerfile filename="Dockerfile"
+FROM ghcr.io/umami-software/umami:3.5.1
 EXPOSE 3000
 ```
 
-Укажите Lizard использовать этот файл как есть:
+Указывайте там номер версии, а не `latest`, чтобы самим решать, когда обновляться.
 
-```bash
-lizard service set umami --set dockerfilePath=Dockerfile
-```
-
-Подключите базу данных и сгенерируйте два отдельных секрета:
+## 3. Задайте секреты [#3-set-the-secrets]
 
 ```bash
 lizard secrets set \
-  DATABASE_URL='${{umami-db.DATABASE_PRIVATE_URL}}' \
+  DATABASE_URL='${{postgres.DATABASE_PRIVATE_URL}}' \
   APP_SECRET="$(openssl rand -hex 32)" \
   TWO_FACTOR_ENCRYPTION_KEY="$(openssl rand -hex 32)" \
   --service umami
 ```
 
-Сохраняйте одинарные кавычки вокруг ссылки на базу данных: Lizard разрешит её при запуске сервиса в адрес базы в приватной сети проекта. Значения принадлежат этому сервису, поэтому другие приложения в проекте их не получат.
+Одинарные кавычки в первой строке обязательны: [адрес базы данных](/variables#references) подставляет Lizard, а не ваш shell.
 
-Сохраните оба сгенерированных секрета в вашем менеджере паролей. Установите их один раз при настройке; не перегенерируйте их при перезапуске или обновлении. `TWO_FACTOR_ENCRYPTION_KEY` необходим для двухфакторной аутентификации.
+| Переменная | Что делает |
+|---|---|
+| `DATABASE_URL` | Указывает Umami, где база данных |
+| `APP_SECRET` | Защищает вход пользователей |
+| `TWO_FACTOR_ENCRYPTION_KEY` | Шифрует ключи двухфакторного входа. В нём должно быть 64 шестнадцатеричных символа |
 
-<span id="deploy-and-sign-in" />
+> Задайте оба ключа один раз и не меняйте их. С новым `TWO_FACTOR_ENCRYPTION_KEY` пользователи с двухфакторным входом смогут войти только с резервным кодом.
 
-## Развертывание и вход
+Чтобы посмотреть их позже, выполните `lizard secrets list --show --service umami`.
 
-Из каталога, содержащего Dockerfile, выполните:
-
-```bash
-lizard up --service umami --port 3000
-```
-
-Образ Umami при запуске выполняет настройку базы данных и миграции. Для этого образа отдельная команда миграции не требуется.
-
-Откройте HTTPS-URL, возвращённый при развертывании. Для новой базы данных Umami 3.3.1 войдите с именем пользователя `admin` и паролем `umami`, затем сразу смените пароль в профиле перед тем, как делиться URL. Добавьте веб-сайт и установите его скрипт отслеживания на контролируемой вами странице.
-
-Если развертывание не удалось, проверьте его статус и логи:
+## 4. Разверните сервер [#4-deploy]
 
 ```bash
-lizard events --service umami
-lizard logs --build --service umami
-lizard logs --service umami
+lizard up --service umami
 ```
 
-Если первый запуск завершился таймаутом, проверьте `lizard events` на готовность контейнера. После запуска контейнера повторите загрузку с помощью `lizard up --service umami --port 3000`.
+При первом запуске Umami создаёт таблицы. В конце команда выводит адрес.
 
-Для дашборда, который открывают редко, включите [сон при простое](/cli/sleep): `lizard sleep --on --service umami`; при включении сервис один раз перезапустится. Учтённые просмотры страниц тоже считаются запросами, поэтому сайт с трафиком не засыпает. После затишья первый запрос идёт дольше, пока сервис просыпается.
+## 5. Войдите и добавьте свой сайт [#5-sign-in-and-add-your-website]
 
-<span id="check-data-persistence" />
+> Сделайте это сразу после деплоя. Пока вы не сменили пароль, войти может любой, кто найдёт адрес.
 
-## Проверка сохранности данных
+1. Откройте адрес и войдите как `admin` с паролем `umami`.
+2. Смените пароль.
+3. Добавьте свой сайт в Umami и скопируйте код отслеживания в `<head>` своих страниц.
+4. Откройте одну из этих страниц. Визит появится в Umami.
 
-Посетите отслеживаемую страницу и убедитесь, что Umami фиксирует просмотр страницы. Перезапустите приложение:
+Чтобы использовать свой адрес, например `stats.example.com`, [добавьте домен](/networking#add-your-own-domain).
+
+## Обновите Umami [#update-umami]
+
+1. Прочитайте [описание релизов](https://github.com/umami-software/umami/releases).
+2. [Сделайте бэкап базы](/platform/storage-and-recovery#back-up-postgres). Новая версия меняет таблицы, и старая может с ними не работать.
+3. Измените версию в Dockerfile и снова выполните `lizard up --service umami`.
+
+Команды `lizard redeploy` здесь недостаточно: она собирает Dockerfile, который вы загрузили в прошлый раз.
+
+## Платите меньше за сайт с малым трафиком [#pay-less-for-a-quiet-site]
+
+Вы платите за CPU, память и диск, которые используют Umami и база данных. Если посетителей мало, включите для Umami [сон при простое](/deploy/scaling#sleep-when-idle):
 
 ```bash
-lizard restart --service umami
+lizard sleep --on --service umami
 ```
 
-Дождитесь повторного запуска сервиса. Убедитесь, что новый пароль работает и веб-сайт с просмотром страницы сохраняются. Затем повторите проверку после повторного развертывания:
+Каждый просмотр страницы будит Umami, поэтому при активном сайте она не засыпает.
 
-```bash
-lizard redeploy --service umami
-```
+## Если что-то пошло не так [#if-something-goes-wrong]
 
-Umami хранит аккаунты, настройки веб-сайтов и аналитику в PostgreSQL. Приложению не нужен файловый том для этих записей. Сохраняйте базу данных и секреты шифрования при замене или обновлении приложения. Проверка перезапуска не заменяет проверенный план резервного копирования и восстановления базы данных.
+| Что вы видите | Что сделать |
+|---|---|
+| `Unable to connect to the database` в логе | Проверьте, что `lizard ps` показывает работающую базу и что `DATABASE_URL` задан, затем выполните `lizard redeploy --service umami`. |
+| `Deploy is taking longer than expected` | При первом запуске создаются таблицы, и это может занять больше времени, чем ждёт Lizard. Через минуту проверьте `lizard ps`. Если адреса у Umami там нет, выполните `lizard redeploy --service umami`. |
+| `APP_SECRET must be set to a non-empty secret` | Задайте `APP_SECRET`, как в шаге 3. |
+| `TWO_FACTOR_ENCRYPTION_KEY is missing or invalid` | Задайте значение из 64 шестнадцатеричных символов, как в шаге 3. |
+| Визиты не появляются | Посмотрите сетевые запросы своей страницы. Скрипт может блокировать блокировщик рекламы, или в коде отслеживания старый адрес. |
+| База данных заполнена | [Увеличьте диск](/addons/postgres#grow-the-disk). Для этого нужен платный тариф. |
 
-<span id="update-umami" />
+## Смотрите также [#related]
 
-## Обновление Umami
-
-Сделайте резервную копию PostgreSQL и изучите примечания к выпуску перед обновлением. Измените тег образа в локальном Dockerfile, затем снова выполните `lizard up --service umami --port 3000`. Для этой настройки на основе загрузки `lizard redeploy` перестраивает последние загруженные файлы; он не загружает локальные правки.
-
-См. [руководство Lizard по PostgreSQL](https://lizard.build/ru/docs/addons/postgres/) для доступа к базе данных и [хранение и восстановление](https://lizard.build/ru/docs/platform/storage-and-recovery/) для планирования резервного копирования.
+- [Managed Postgres](/addons/postgres): подключитесь к данным и увеличьте диск.
+- [Бэкапы и восстановление](/platform/storage-and-recovery): сохраните и восстановите базу данных.
+- [Деплой из Dockerfile](/deploy/dockerfile#run-a-public-image): запустите другой публичный образ.
+- [Flowise](/guides/flowise): ещё одно приложение с Managed Postgres.
+- [Документация Umami](https://umami.is/docs): настройки и параметры отслеживания.

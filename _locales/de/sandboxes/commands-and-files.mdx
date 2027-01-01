@@ -1,0 +1,354 @@
+---
+title: "Sandbox: Befehle ausführen und Dateien übertragen"
+description: "Lizard-Sandbox: Befehle mit Ordner, Benutzer, Variablen und Zeitlimit ausführen, Ausgabe streamen, Hintergrundprozesse starten, Dateien lesen, schreiben, kopieren."
+---
+
+# Befehle und Dateien
+
+Führen Sie Programme in einer Sandbox aus und übertragen Sie Dateien hinein und heraus: aus Ihrem Code, Ihrem Terminal oder über HTTP. Sie brauchen eine laufende Sandbox: Der [Schnellstart](/sandboxes/quickstart) erstellt eine. In den Beispielen steht ihre ID in `SB` und ihr SDK-Objekt in `sandbox`.
+
+## Befehl ausführen [#run-a-command]
+
+Übergeben Sie den Befehl als einen String. Der Aufruf wartet, bis der Befehl fertig ist, und gibt die Ausgabe und den Exit-Code zurück.
+
+```ts
+const run = await sandbox.process.exec('ls -la | wc -l');
+console.log(run.stdout, run.exitCode);
+```
+
+```python
+run = sandbox.process.exec_("ls -la | wc -l")
+print(run.stdout, run.exit_code)
+```
+
+```bash
+lizard sandbox exec $SB -- sh -c 'ls -la | wc -l'
+```
+
+```bash tab=rest
+curl -X POST https://lizard.build/api/sandboxes/$SB/exec \
+  -H "Authorization: Bearer $LIZARD_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{"cmd": "ls -la | wc -l"}'
+```
+
+Ein String läuft durch `/bin/sh -c`, deshalb funktionieren Pipes, `&&` und Variablen. Ein fehlgeschlagener Befehl löst keine Exception aus: Prüfen Sie den Exit-Code. Die Lizard CLI beendet sich mit dem Exit-Code des Befehls.
+
+### Argumente ohne Shell übergeben [#pass-arguments-without-a-shell]
+
+Übergeben Sie eine Liste, wenn ein Argument von einem Nutzer oder einem Modell kommt. Jedes Element erreicht das Programm unverändert, deshalb bleiben Anführungszeichen und `;` im Text normaler Text.
+
+```ts
+await sandbox.process.exec(['grep', '-r', '-e', userText, '/workspace']);
+```
+
+```python
+sandbox.process.exec_(["grep", "-r", "-e", user_text, "/workspace"])
+```
+
+```bash
+lizard sandbox exec $SB -- grep -r -e "$USER_TEXT" /workspace
+```
+
+```bash tab=rest
+curl -X POST https://lizard.build/api/sandboxes/$SB/exec \
+  -H "Authorization: Bearer $LIZARD_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{"cmd": ["grep", "-r", "-e", "some text", "/workspace"]}'
+```
+
+## Ordner, Benutzer, Variablen und Zeitlimit festlegen [#set-the-folder-user-variables-and-time-limit]
+
+Ein Befehl startet als `root` in `/root` und wird nach 150 Sekunden gestoppt. All das können Sie für einen einzelnen Befehl ändern:
+
+```ts
+await sandbox.process.exec('printenv CI', {
+  workdir: '/workspace',
+  envs: { CI: 'true' },
+  user: 'root',
+  timeoutMs: 600_000,
+});
+```
+
+```python
+sandbox.process.exec_(
+    "printenv CI",
+    workdir="/workspace",
+    envs={"CI": "true"},
+    user="root",
+    timeout_ms=600_000,
+)
+```
+
+```bash
+lizard sandbox exec $SB -- sh -c 'cd /workspace && CI=true printenv CI'
+```
+
+```bash tab=rest
+curl -X POST https://lizard.build/api/sandboxes/$SB/exec \
+  -H "Authorization: Bearer $LIZARD_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{"cmd": "printenv CI", "workdir": "/workspace",
+       "envs": {"CI": "true"}, "user": "root", "timeoutMs": 600000}'
+```
+
+- **Zeitlimit.** Von 1 bis 600 Sekunden. Ist das Limit erreicht, stoppt Lizard den Befehl, der Exit-Code ist `-1`, und Ausgaben, die Sie nicht gestreamt haben, sind verloren. Programme, die der Befehl gestartet hat, können weiterlaufen: Beenden Sie sie mit `pkill`. Die Lizard CLI hat dafür keine Option und wartet nach 150 Sekunden nicht weiter. Längere Arbeiten [starten Sie im Hintergrund](#background).
+- **Variablen.** Sie gelten für einen Befehl. Um Variablen für die ganze Sandbox zu setzen, übergeben Sie `envs` beim Erstellen, oder nutzen Sie eine [Umgebung](/sandboxes/environments).
+- **Benutzer.** Der Benutzer muss existieren. Hat er kein Home-Verzeichnis, setzen Sie `workdir`.
+- **Ordner.** Ein Ordner, der nicht existiert, führt zu Exit-Code 1 und einer Zeile in `stderr`.
+
+## Ausgabe lesen, während der Befehl läuft [#read-the-output-while-the-command-runs]
+
+Übergeben Sie eine Funktion, die jede Zeile der Ausgabe bekommt. Die Lizard CLI zeigt die Ausgabe laufend an, dafür brauchen Sie keine Option.
+
+```ts
+await sandbox.process.exec('ls -la', {
+  workdir: '/workspace',
+  onStdout: (line) => console.log(line),
+  onStderr: (line) => console.error(line),
+});
+```
+
+```python
+sandbox.process.exec_(
+    "ls -la",
+    workdir="/workspace",
+    on_stdout=print,
+    on_stderr=print,
+)
+```
+
+```bash
+lizard sandbox exec $SB -- sh -c 'cd /workspace && ls -la'
+```
+
+```bash tab=rest
+curl -N -X POST https://lizard.build/api/sandboxes/$SB/exec \
+  -H "Authorization: Bearer $LIZARD_API_KEY" \
+  -H "Content-Type: application/json" \
+  -H "Accept: text/event-stream" \
+  -d '{"cmd": "ls -la", "workdir": "/workspace"}'
+```
+
+Der REST-Stream sendet für jede Zeile ein Event mit `stream` und `line`. Das letzte Event ist `exit` mit `exitCode`.
+
+Ein Befehl gibt höchstens 512 KiB zurück, `stdout` und `stderr` zusammen. Der Rest wird verworfen, und `truncated` ist `true`. Leiten Sie große Ausgaben in eine Datei in der Sandbox um, und [lesen Sie dann die Datei](#read-and-write-files).
+
+## Hintergrundprozess starten [#background]
+
+Starten Sie einen Server oder einen langen Job mit `nohup` und `&` im Hintergrund, und leiten Sie seine Ausgabe in eine Datei um. Der Aufruf kehrt sofort zurück, und der Prozess läuft weiter. `echo $!` gibt seine Prozess-ID aus, die Sie zum Stoppen brauchen.
+
+```ts
+const job = await sandbox.process.exec(
+  'nohup sleep 120 >/tmp/job.log 2>&1 </dev/null & echo $!',
+  { workdir: '/workspace' },
+);
+const pid = Number(job.stdout);
+```
+
+```python
+job = sandbox.process.exec_(
+    "nohup sleep 120 >/tmp/job.log 2>&1 </dev/null & echo $!",
+    workdir="/workspace",
+)
+pid = int(job.stdout)
+```
+
+```bash
+lizard sandbox exec $SB -- sh -c \
+  'cd /workspace; nohup sleep 120 >/tmp/job.log 2>&1 </dev/null & echo $!'
+```
+
+```bash tab=rest
+curl -X POST https://lizard.build/api/sandboxes/$SB/exec \
+  -H "Authorization: Bearer $LIZARD_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{"cmd": "nohup sleep 120 >/tmp/job.log 2>&1 </dev/null & echo $!",
+       "workdir": "/workspace"}'
+```
+
+Der Prozess endet, wenn die Sandbox pausiert oder gelöscht wird. Setzen Sie also eine [Lebensdauer](/sandboxes#lifetime), die länger ist als der Job. Wie Sie einen Server im Browser öffnen, steht unter [Vorschau-URLs](/sandboxes/preview-urls).
+
+### Prozess stoppen [#stop-a-process]
+
+Stoppen Sie einen Prozess über seine ID. Das SDK und die REST-API stoppen auch seine Kindprozesse. Mit der Lizard CLI stoppt `kill` nur den Prozess selbst.
+
+```ts
+await sandbox.process.kill(pid); // SIGTERM; add 'SIGKILL' to force it
+```
+
+```python
+sandbox.process.kill(pid)  # SIGTERM; add "SIGKILL" to force it
+```
+
+```bash
+lizard sandbox exec $SB -- sh -c 'kill 1234'
+```
+
+```bash tab=rest
+curl -X POST https://lizard.build/api/sandboxes/$SB/processes/signal \
+  -H "Authorization: Bearer $LIZARD_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{"pid": 1234, "signal": "SIGTERM"}'
+```
+
+### Noch laufende Befehle auflisten [#list-the-commands-that-still-run]
+
+Die Liste zeigt jeden Befehl, dessen Aufruf noch nicht zurückgekehrt ist, mit seiner Prozess-ID. Ein Prozess, den Sie mit `&` in den Hintergrund geschickt haben, steht nicht darin. Merken Sie sich also die ID aus `echo $!`.
+
+```ts
+for (const p of await sandbox.process.list()) {
+  console.log(p.pid, p.command);
+}
+```
+
+```python
+for p in sandbox.process.list():
+    print(p.pid, p.command)
+```
+
+```bash tab=rest
+curl https://lizard.build/api/sandboxes/$SB/processes \
+  -H "Authorization: Bearer $LIZARD_API_KEY"
+```
+
+## Shell öffnen [#open-a-shell]
+
+Die Lizard CLI öffnet eine Shell in `/workspace`:
+
+```bash
+lizard sandbox ssh $SB
+```
+
+Das geht nur über die Lizard CLI: `ssh`, `scp` und Port-Weiterleitung aus anderen Programmen funktionieren nicht.
+
+## Dateien lesen und schreiben [#read-and-write-files]
+
+Schreiben Sie eine Textdatei und lesen Sie sie wieder ein. Ordner im Pfad werden für Sie angelegt.
+
+```ts
+await sandbox.fs.write('/workspace/data/notes.txt', 'first line\n');
+const text = await sandbox.fs.read('/workspace/data/notes.txt');
+```
+
+```python
+sandbox.fs.write("/workspace/data/notes.txt", "first line\n")
+text = sandbox.fs.read("/workspace/data/notes.txt")
+```
+
+```bash
+printf 'first line\n' > ./notes.txt
+lizard sandbox files put $SB ./notes.txt /workspace/data/notes.txt
+lizard sandbox files cat $SB /workspace/data/notes.txt
+```
+
+```bash tab=rest
+curl -X POST https://lizard.build/api/sandboxes/$SB/files \
+  -H "Authorization: Bearer $LIZARD_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{"path": "/workspace/data/notes.txt", "content": "first line\n"}'
+curl "https://lizard.build/api/sandboxes/$SB/files?path=/workspace/data/notes.txt" \
+  -H "Authorization: Bearer $LIZARD_API_KEY"
+```
+
+## Datei hochladen und herunterladen [#upload-and-download-a-file]
+
+Bilder, Archive und andere Dateien, die kein Text sind, werden als Bytes übertragen. Dieser Code lädt `in.zip` hoch und als `copy.zip` wieder herunter:
+
+```ts
+import { readFile, writeFile } from 'node:fs/promises';
+
+await sandbox.fs.write('/workspace/in.zip', await readFile('in.zip'));
+await writeFile('copy.zip', await sandbox.fs.readBytes('/workspace/in.zip'));
+```
+
+```python
+from pathlib import Path
+
+sandbox.fs.write("/workspace/in.zip", Path("in.zip").read_bytes())
+Path("copy.zip").write_bytes(sandbox.fs.read_bytes("/workspace/in.zip"))
+```
+
+```bash
+lizard sandbox files put $SB ./in.zip /workspace/in.zip
+lizard sandbox files get $SB /workspace/in.zip ./copy.zip
+```
+
+```bash tab=rest
+printf '{"path": "/workspace/in.zip", "encoding": "base64", "content": "%s"}' \
+  "$(base64 < in.zip | tr -d '\n')" |
+  curl -X POST https://lizard.build/api/sandboxes/$SB/files \
+    -H "Authorization: Bearer $LIZARD_API_KEY" \
+    -H "Content-Type: application/json" -d @-
+curl -f "https://lizard.build/api/sandboxes/$SB/files?path=/workspace/in.zip" \
+  -H "Authorization: Bearer $LIZARD_API_KEY" -o copy.zip
+```
+
+Ein Schreibvorgang über das SDK oder die API fasst bis zu etwa 150 MB. `lizard sandbox files put` hat kein solches Limit: Der Befehl sendet eine große Datei in Teilen und braucht in der Sandbox freien Speicherplatz für die Datei plus 32 MB. Um einen ganzen Ordner zu übertragen, packen Sie ihn zuerst mit `tar`.
+
+## Dateien auflisten, prüfen, verschieben und löschen [#list-check-move-and-delete-files]
+
+```ts
+const files = await sandbox.fs.list('/workspace');
+const info = await sandbox.fs.stat('/workspace/data/notes.txt');
+console.log(files.length, info.size, info.modTime);
+
+await sandbox.fs.makeDir('/workspace/old');
+await sandbox.fs.move('/workspace/data/notes.txt', '/workspace/old/notes.txt');
+await sandbox.fs.remove('/workspace/old');
+```
+
+```python
+files = sandbox.fs.list("/workspace")
+info = sandbox.fs.stat("/workspace/data/notes.txt")
+print(len(files), info.size, info.mod_time)
+
+sandbox.fs.make_dir("/workspace/old")
+sandbox.fs.move("/workspace/data/notes.txt", "/workspace/old/notes.txt")
+sandbox.fs.remove("/workspace/old")
+```
+
+```bash
+lizard sandbox files ls $SB /workspace
+lizard sandbox exec $SB -- stat /workspace/data/notes.txt
+lizard sandbox exec $SB -- mkdir -p /workspace/old
+lizard sandbox exec $SB -- mv /workspace/data/notes.txt /workspace/old/
+lizard sandbox files rm $SB /workspace/old
+```
+
+```bash tab=rest
+curl "https://lizard.build/api/sandboxes/$SB/files/list?path=/workspace" \
+  -H "Authorization: Bearer $LIZARD_API_KEY"
+curl "https://lizard.build/api/sandboxes/$SB/files/stat?path=/workspace/data/notes.txt" \
+  -H "Authorization: Bearer $LIZARD_API_KEY"
+curl -X POST https://lizard.build/api/sandboxes/$SB/files/move \
+  -H "Authorization: Bearer $LIZARD_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{"from": "/workspace/data/notes.txt", "to": "/workspace/old/notes.txt"}'
+curl -X DELETE https://lizard.build/api/sandboxes/$SB/files \
+  -H "Authorization: Bearer $LIZARD_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{"path": "/workspace/old"}'
+```
+
+Jeder Eintrag hat Name, Pfad, Typ, Größe, Modus, Eigentümer, Gruppe und den Zeitpunkt der letzten Änderung. Wenn Sie einen Ordner löschen, wird alles darin gelöscht.
+
+## Wenn etwas nicht klappt [#if-something-goes-wrong]
+
+| Was Sie sehen | Was Sie tun |
+|---|---|
+| Exit-Code `-1` | Der Befehl hat sein Zeitlimit überschritten, ein Signal hat ihn gestoppt, oder sein Ergebnis ging verloren. Prüfen Sie, was er getan hat, bevor Sie ihn erneut ausführen. Bei langen Arbeiten erhöhen Sie das Limit, oder [nutzen Sie den Hintergrund](#background). |
+| `truncated` ist `true` | Die Ausgabe war größer als 512 KiB. Schreiben Sie sie in eine Datei, und lesen Sie die Datei. |
+| `workdir '…' does not exist in the sandbox` | Erstellen Sie zuerst den Ordner. |
+| 409 `Sandbox is paused; resume it first` | [Setzen Sie die Sandbox fort](/sandboxes/pause-snapshot-fork). |
+| 404 `ALREADY_DELETED` | Erstellen Sie eine neue Sandbox. Wenn die alte abgelaufen ist, setzen Sie eine längere [Lebensdauer](/sandboxes#lifetime). |
+| 429 `EXEC_LIMIT_REACHED` | Warten Sie, bis ein Befehl endet: In einer Sandbox laufen 32 gleichzeitig, in allen Ihren Sandboxes zusammen 256. |
+| `NotFoundError` bei einem Dateiaufruf | Der Pfad existiert nicht. Nutzen Sie einen vollständigen Pfad, der mit `/` beginnt. |
+| `httpx.ReadTimeout` in Python | Setzen Sie `timeout_ms` auf mehr als `10_000`, auch wenn Sie die Ausgabe streamen. |
+
+## Siehe auch [#related]
+
+- [Code Interpreter](/sandboxes/code-interpreter): Python, das seine Variablen zwischen Aufrufen behält.
+- [Vorschau-URLs](/sandboxes/preview-urls): einen Server aus der Sandbox öffnen.
+- [Persistent Volumes](/sandboxes/volumes): Dateien, die nach dem Ende der Sandbox bleiben.
+- [SDK-Referenz](/sandboxes/sdk-reference), [CLI-Referenz](/cli/sandbox), [REST-API](/rest-api/sandboxes).

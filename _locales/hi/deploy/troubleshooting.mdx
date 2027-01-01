@@ -1,0 +1,125 @@
+---
+title: "फ़ेल हुआ डिप्लॉय ठीक करें: एरर मैसेज और वजहें"
+description: "Lizard के बिल्ड या डिप्लॉय लॉग का मैसेज यहाँ खोजें और ठीक करें: पोर्ट तैयार नहीं, स्टार्ट पर क्रैश, क्लोन एरर, Dockerfile नहीं मिली, रद्द हुए बिल्ड।"
+---
+
+# फ़ेल हुआ डिप्लॉय ठीक करें
+
+बिल्ड लॉग से शुरू करें। उसमें बिल्ड, नए वर्शन का स्टार्ट और, अगर ऐप क्रैश हुआ, तो उसकी आखिरी 50 लाइनें होती हैं:
+
+```bash
+lizard logs --build --service web
+```
+
+डैशबोर्ड में सर्विस खोलें और **ओवरव्यू** में वह डिप्लॉय चुनें:
+
+![सर्विस web का "डिप्लॉयमेंट विवरण": स्थिति "हो गया", ट्रिगर Git Push, ब्रांच main और बिल्ड लॉग की शुरुआत](/images/service-deploys.webp)
+
+फिर नीचे वह मैसेज ढूँढें। ऐप में पोर्ट हो और वॉल्यूम न हो, तो फ़ेल हुआ डिप्लॉय उसे बंद नहीं करता: उससे पहले वाला वर्शन चलता रहता है।
+
+| लॉग में लिखा है | यहाँ जाएँ |
+|---|---|
+| `Deploy is taking longer than expected` | [हेल्थ चेक पास नहीं होता](#never-healthy) |
+| `Deploy failed: CrashLoopBackOff` | [ऐप शुरू होते ही बंद हो जाता है](#crash) |
+| `OOMKilled` | [मेमोरी कम पड़ गई](#out-of-memory) |
+| `Could not clone the repository` | [Lizard रिपॉज़िटरी नहीं पढ़ पाता](#clone) |
+| `pnpm`, `bun`, किसी फ़ोल्डर या इमेज के लिए `not found` | [बिल्ड फ़ेल होता है](#build-fails) |
+| `Build cancelled: a newer deploy was triggered` | [दो बिल्ड](#two-builds) |
+| कोई एरर नहीं, पर URL काम नहीं करता | [लाइव है, पर जवाब नहीं](#no-answer) |
+
+## हेल्थ चेक पास नहीं होता [#never-healthy]
+
+बिल्ड पास होता है, पर लॉग के अंत में `Deploy is taking longer than expected` है: नया वर्शन समय पर तैयार नहीं हुआ। वेब ऐप में अक्सर पोर्ट गलत होता है। Lizard जो पोर्ट इस्तेमाल करता है, उसे अपने लॉग वाले पोर्ट से मिलाएँ:
+
+```bash
+lizard port --service web
+lizard logs --service web
+```
+
+| वजह | हल |
+|---|---|
+| ऐप किसी और पोर्ट पर लिसन करता है | पोर्ट `PORT` से पढ़ें, या उसे सेट करें: `lizard port 8000 --service web`, फिर `lizard redeploy --service web`। |
+| ऐप `127.0.0.1` पर लिसन करता है | `0.0.0.0` पर लिसन करें। जैसे: `uvicorn main:app --host 0.0.0.0 --port $PORT`। |
+| यह वेब ऐप नहीं है | इसे [वर्कर](/deploy/workers) बनाएँ: `lizard port 0 --service web`, फिर दोबारा डिप्लॉय करें। |
+| ऐप धीरे शुरू होता है | हो सकता है कि वह अब भी चल जाए: `lizard ps` देखें। इससे बचने के लिए पहले पोर्ट खोलें और डेटा उसके बाद लोड करें। |
+
+`lizard up` से बनी नई सर्विस को पोर्ट 3000 मिलता है, अगर न `--port` कुछ और कहे, न `EXPOSE` लाइन। बिना Dockerfile वाले FastAPI, Django और Flask ऐप 8000 इस्तेमाल करते हैं, PHP और `nginx` 80, और कई Java ऐप 8080।
+
+## ऐप शुरू होते ही बंद हो जाता है [#crash]
+
+लॉग में `Deploy failed: CrashLoopBackOff` होता है, फिर एग्ज़िट कोड और ऐप की आखिरी लाइनें। पहले वे लाइनें पढ़ें।
+
+| आखिरी लाइनों में | हल |
+|---|---|
+| कोई मॉड्यूल या पैकेज नहीं मिला | उसे `package.json` या `requirements.txt` में जोड़ें। Django और Flask ऐप के लिए वहाँ `gunicorn` चाहिए। |
+| कोई वेरिएबल नहीं है, या डेटाबेस का URL खाली है | [वेरिएबल सेट करें](/variables), या [वैल्यू खाली या पुरानी है](/variables#reference-not-applied) देखें। |
+| `bash: start.sh: No such file or directory` | Lizard को कोई ऐसा स्टैक नहीं मिला जिसे वह पहचानता हो। `rootDirectory` जाँचें, या [Dockerfile](/deploy/dockerfile) जोड़ें। |
+| कुछ नहीं, और एग्ज़िट कोड 0 है | प्रोग्राम खत्म हो गया। वेब ऐप या वर्कर को चलते रहना चाहिए। |
+
+बाद में होने वाले क्रैश के लिए `lizard logs --restart latest --service web` चलाएँ।
+
+## मेमोरी कम पड़ गई [#out-of-memory]
+
+`OOMKilled (exit 137)` का मतलब है कि ऐप ने अपनी सीमा से ज़्यादा मेमोरी इस्तेमाल की। [ट्रायल](/platform/limits#trial) में हर ऐप को 4096 MB तक मिलता है। Pro पर आप इसे 8192 MB तक बढ़ा सकते हैं:
+
+```bash
+lizard scale --service web --memory 8192
+```
+
+## Lizard रिपॉज़िटरी नहीं पढ़ पाता [#clone]
+
+| लॉग में लिखा है | हल |
+|---|---|
+| `branch "main" was not found` या `Remote branch main not found` | ब्रांच का नाम कुछ और है: `lizard git checkout web master`। |
+| `the repository was not found` | ओनर और नाम जाँचें। |
+| `the repository needs authentication or access was denied` | `lizard git connect` चलाएँ। GitHub पहले से कनेक्ट है, तो GitHub पर Lizard GitHub App की सेटिंग में उसे इस रिपॉज़िटरी का एक्सेस दें। |
+| `the clone timed out` | `lizard redeploy --service web` चलाएँ। |
+
+## बिल्ड फ़ेल होता है [#build-fails]
+
+| लॉग में लिखा है | हल |
+|---|---|
+| `build context '…' does not exist in the source` | `rootDirectory` गलत है। यह रिपॉज़िटरी के रूट से शुरू होने वाला पाथ है। |
+| `Dockerfile '…' not found` | `dockerfilePath` `rootDirectory` से शुरू होने वाला पाथ है, और वह खाली हो तो रूट से। |
+| `pnpm: not found` | दोनों कमांड सेट करें: `lizard service set web --set buildCommand="pnpm run build" --set startCommand="pnpm start"`। |
+| `bun: not found` | ऐसी [Dockerfile](/deploy/dockerfile) जोड़ें जो Bun इमेज से शुरू हो। |
+| `python:3.11,<3-slim` या `node:lts/iron-slim` जैसी इमेज | `.python-version` या `.nvmrc` में सादा नंबर लिखें। [भाषाओं के वर्शन](/concepts/build-pipeline#runtime-versions) देखें। |
+| `neither 'setup.py' nor 'pyproject.toml' found` | `requirements.txt` जोड़ें, या अपनी `pyproject.toml` के पास `uv.lock`। |
+| `Build timed out after 30 minutes` | बिल्ड छोटा करें, या एक इमेज में कम चीज़ें बिल्ड करें। |
+| आपकी अपनी बिल्ड स्क्रिप्ट का एरर | वही कमांड अपने कंप्यूटर पर रिपॉज़िटरी की साफ़ कॉपी में चलाएँ। |
+
+सेटिंग ठीक करने के बाद `lizard redeploy --service web` चलाएँ, बशर्ते [बिल्ड पहले ही शुरू न हो चुका हो](#two-builds)। कोड ठीक करने के बाद पुश करें या `lizard up` चलाएँ।
+
+## Lizard मेरी Dockerfile की जगह दूसरी इस्तेमाल करता है [#lizard-uses-another-dockerfile-than-mine]
+
+सर्विस पर बिल्ड या स्टार्ट कमांड सेट हो, तो Lizard अपनी Dockerfile लिखता है। GitHub सर्विस पर यह तब भी होता है जब आपकी Dockerfile सिर्फ़ बिल्ड की हुई फ़ाइलें कॉपी करती है। अपनी Dockerfile इस्तेमाल करने के लिए `dockerfilePath` सेट करें: [Lizard मेरी Dockerfile इस्तेमाल नहीं करता](/deploy/dockerfile#incomplete-dockerfile) देखें।
+
+## दो बिल्ड [#two-builds]
+
+पहले बिल्ड का लॉग `--- Build cancelled: a newer deploy was triggered ---` पर खत्म होता है। कुछ खराब नहीं है: दूसरा डिप्लॉय शुरू हुआ और उसने पहले की जगह ले ली। यह अक्सर तब होता है जब आप `lizard service set` के तुरंत बाद `lizard redeploy` चलाते हैं।
+
+चल रही सर्विस की रिपॉज़िटरी, ब्रांच, `rootDirectory`, `dockerfilePath` या `buildCommand` बदलते ही बिल्ड शुरू हो जाता है। `lizard redeploy` सिर्फ़ ऐसे बदलाव के बाद चलाएँ जो अगले डिप्लॉय का इंतज़ार करता है, जैसे पोर्ट या `startCommand`। पूरी लिस्ट [बिल्ड किससे शुरू होता है?](/concepts/build-pipeline#what-starts-a-build) में है, और बिल्ड चल रहा है या नहीं, यह `lizard events` दिखाता है।
+
+## लाइव है, पर जवाब नहीं [#no-answer]
+
+| क्या दिखता है | वजह और हल |
+|---|---|
+| HTTP 503 | हो सकता है कि ऐप पॉज़ हो। `lizard resume web`। |
+| कोई जवाब नहीं, और `lizard port` `worker mode` दिखाता है | पोर्ट 0 है। असली पोर्ट सेट करें: `lizard port 3000 --service web`, फिर दोबारा डिप्लॉय करें। |
+| पुराना वर्शन | पिछला डिप्लॉय फ़ेल हुआ, इसलिए उससे पहले वाला वर्शन अब भी चल रहा है। बिल्ड लॉग पढ़ें। |
+| आपका अपना डोमेन नहीं चलता, `onlizard.com` चलता है | [डोमेन और नेटवर्किंग](/networking#if-something-goes-wrong) देखें। |
+| सेटिंग में बदलाव का कोई असर नहीं | वह डिप्लॉय का इंतज़ार कर रहा है। `lizard redeploy --service web` चलाएँ। |
+
+## कमांड अस्वीकार होती है [#a-command-is-refused]
+
+| क्या दिखता है | क्या करें |
+|---|---|
+| HTTP 402, Checkout लिंक के साथ | अकाउंट में कोई प्लान नहीं है। `lizard billing start` चलाएँ। |
+| `TRIAL_APP_LIMIT` या `TRIAL_ADDON_LIMIT` | ट्रायल की [सीमा](/platform/limits) पूरी हो गई। कुछ डिलीट करें, या Pro शुरू करें। |
+| `The app is paused: resume it first` | `lizard resume web` |
+| `No prior build to redeploy` | सर्विस में अभी कोई कोड नहीं है। `lizard up` चलाएँ, या रिपॉज़िटरी कनेक्ट करें। |
+| `config revision mismatch` | उसी समय किसी और ने सेटिंग बदली। कमांड फिर से चलाएँ। |
+
+## अब भी अटका है? [#still-stuck]
+
+प्रोजेक्ट और सर्विस का नाम और बिल्ड लॉग की आखिरी लाइनें [सपोर्ट](/platform/support) को भेजें।

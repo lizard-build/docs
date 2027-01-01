@@ -1,0 +1,133 @@
+---
+title: "Python स्क्रिप्ट क्लाउड में चलाएँ: एक बार या शेड्यूल पर"
+description: "Python स्क्रिप्ट क्लाउड में दिन भर चलाएँ, cron जैसे शेड्यूल पर शुरू करें, या उससे HTTP सर्व करें। ज़रूरी फ़ाइलें, pip, uv, Poetry, Pipenv और स्टार्ट के नियम।"
+---
+
+# Python स्क्रिप्ट
+
+दिन भर काम करने वाली Python स्क्रिप्ट चलाएँ: कोई लूप, बॉट या तय समय के जॉब। Lizard `requirements.txt` ढूँढता है, Python 3.13 पर पैकेज इंस्टॉल करता है और स्क्रिप्ट को चालू रखता है। स्क्रिप्ट खत्म हो जाए, तो Lizard उसे फिर से शुरू करता है।
+
+वेब ऐप के लिए [FastAPI](/framework-guides/fastapi), [Django](/framework-guides/django), [Flask](/framework-guides/flask) या [Streamlit](/framework-guides/streamlit) देखें।
+
+## डिप्लॉय करें [#deploy]
+
+यह स्क्रिप्ट एक जॉब हर दस मिनट में करती है और दूसरा हर रात 03:00 UTC पर:
+
+```python filename="main.py"
+import signal
+import sys
+
+from apscheduler.schedulers.blocking import BlockingScheduler
+
+scheduler = BlockingScheduler(timezone="UTC")
+
+
+@scheduler.scheduled_job("interval", minutes=10)
+def check():
+    print("Checking")
+
+
+@scheduler.scheduled_job("cron", hour=3)
+def nightly():
+    print("Running the nightly job")
+
+
+# Lizard sends this signal before it starts a new version.
+signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
+print("Scheduler started")
+scheduler.start()
+```
+
+```text filename="requirements.txt"
+apscheduler<4
+```
+
+```text filename="Procfile"
+web: exec python main.py
+```
+
+आपको [Lizard CLI](/install) और ऐसा Lizard अकाउंट चाहिए जो Pro पर हो या 7 दिन के ट्रायल में। यह कमांड इन तीन फ़ाइलों वाले फ़ोल्डर में चलाएँ:
+
+```bash
+lizard up --service jobs --port 0
+```
+
+`--port 0` से Lizard को पता चलता है कि स्क्रिप्ट कोई वेब पेज सर्व नहीं करती, इसलिए वह पोर्ट का इंतज़ार नहीं करता। सर्विस को URL फिर भी मिलता है, पर वहाँ कोई जवाब नहीं देता। स्क्रिप्ट जो प्रिंट करती है, वह `lizard logs --service jobs` दिखाता है। इसकी जगह `main` पर हर पुश से डिप्लॉय करना हो, तो [GitHub कनेक्ट करें](/deploy/github) और रिपॉज़िटरी जोड़ें:
+
+```bash
+lizard git connect
+lizard add -r your-org/your-app -n jobs --no-deploy
+lizard port 0 --service jobs
+lizard redeploy jobs
+```
+
+## कौन सा तरीका चुनें? [#which-way-fits]
+
+| आप क्या करना चाहते हैं | क्या इस्तेमाल करें |
+|---|---|
+| लूप, बॉट या कई छोटे जॉब चलाना | वर्कर, जैसा ऊपर है। एक ही रेप्लिका रखें, वरना हर जॉब दो बार चलता है |
+| कभी-कभी एक जॉब चलाना, और सिर्फ़ उसके चलने के समय का पैसा देना | [शेड्यूल](/sandboxes/schedules) वाला सैंडबॉक्स |
+| अपनी फ़ाइलों और पैकेज के साथ स्क्रिप्ट एक बार चलाना | [सैंडबॉक्स](/sandboxes/quickstart) |
+| अपने कंप्यूटर की स्क्रिप्ट को Lizard वाले डेटाबेस पर चलाना | `lizard run --service postgres -- python script.py` |
+
+हर डिप्लॉय पर Lizard नई स्क्रिप्ट शुरू करने से पहले पुरानी को बंद करता है। `Procfile` में `exec` बंद होने का सिग्नल Python तक पहुँचाता है; इसके बिना बंद होने में 30 सेकंड तक लगते हैं। जो जॉब रीस्टार्ट के समय पड़ता है, वह नहीं चलता। अगर यह ज़रूरी है, तो पिछली बार चलने का समय [Managed Postgres](/addons/postgres) में सेव करें और शुरू होते समय उसे देखें।
+
+## स्क्रिप्ट से HTTP सर्व करें [#serve-http-from-a-script]
+
+जिस स्क्रिप्ट का अपना सर्वर है, उसे `0.0.0.0` पर और `PORT` में दिए पोर्ट पर लिसन करना चाहिए, जिसे Lizard सेट करता है:
+
+```python filename="server.py"
+import os
+from http.server import BaseHTTPRequestHandler, HTTPServer
+
+
+class Handler(BaseHTTPRequestHandler):
+    def do_GET(self):
+        self.send_response(200)
+        self.end_headers()
+        self.wfile.write(b"Hello from Lizard\n")
+
+
+HTTPServer(("0.0.0.0", int(os.environ["PORT"])), Handler).serve_forever()
+```
+
+इसे एक अलग फ़ोल्डर में खाली `requirements.txt` के साथ रखें, और `--port 0` के बिना नई सर्विस के रूप में डिप्लॉय करें: `lizard up --service web`।
+
+## पैकेज मैनेजर [#package-managers]
+
+Lizard को इनमें से जो पहले मिलता है, वह उसी को इस्तेमाल करता है। प्रोजेक्ट में इनमें से एक फ़ाइल ज़रूरी है, भले ही स्क्रिप्ट सिर्फ़ स्टैंडर्ड लाइब्रेरी इस्तेमाल करे। खाली `requirements.txt` काफ़ी है।
+
+| आपके प्रोजेक्ट में | Lizard क्या करता है |
+|---|---|
+| `uv.lock` या `[tool.uv]` | `uv sync --no-dev`। `[tool.uv]` के नीचे `package = false` सेट करें |
+| `Pipfile` | `pipenv install --deploy --system`। अप-टू-डेट `Pipfile.lock` कमिट करें |
+| `poetry.lock` या `[tool.poetry]` | `poetry install --only=main`। `[tool.poetry]` के नीचे `package-mode = false` सेट करें |
+| `requirements.txt` | `pip install -r requirements.txt` |
+| सिर्फ़ `pyproject.toml` या `setup.py` | बिल्ड रुक जाता है। `requirements.txt` जोड़ें |
+
+uv या Poetry में अपनी `Procfile` की कमांड `uv run --no-sync` या `poetry run` से शुरू करें। जैसे: `web: uv run --no-sync python main.py`।
+
+## स्टार्ट कमांड और Python वर्शन [#start-command-and-python-version]
+
+Lizard सबसे पहले `Procfile` की `web:` लाइन लेता है, वर्कर के लिए भी। `worker:` जैसे दूसरे नामों को वह अनदेखा करता है। लाइन में सिंगल कोट्स लगाएँ, क्योंकि डबल कोट्स से वह टूट जाती है।
+
+`web:` लाइन न हो, तो `manage.py` होने पर Lizard Django शुरू करता है, वरना `app.py`, `main.py`, `server.py`, `wsgi.py`, `asgi.py` और `run.py` में से जो पहले मिले। जिस फ़ाइल में FastAPI का ज़िक्र है, वह Uvicorn से शुरू होती है, और जिसमें Flask का ज़िक्र है, वह Gunicorn से, दोनों पोर्ट 8000 पर। अगर `main.py`, `server.py` या `run.py` `if __name__` के नीचे अपना सर्वर शुरू करती है, तो Lizard सीधे वही फ़ाइल चलाता है।
+
+Python का वर्शन `.python-version`, `.tool-versions` या `requires-python` से आता है, जैसे `3.12`। उसी फ़ोल्डर में `package.json` या `go.mod` हो, तो Lizard उस भाषा का बिल्ड करता है।
+
+## अगर कुछ गड़बड़ हो [#if-something-goes-wrong]
+
+| क्या दिखता है | क्या करें |
+|---|---|
+| स्क्रिप्ट बार-बार शुरू होती है | वह अपना काम करके खत्म हो जाती है। काम को लूप या शेड्यूलर में रखें, या सैंडबॉक्स इस्तेमाल करें |
+| `pip install --no-cache-dir -e .` पर बिल्ड रुक जाता है | `requirements.txt` जोड़ें |
+| `ModuleNotFoundError` | पैकेज को `requirements.txt` में जोड़ें। uv या Poetry में `uv run --no-sync` या `poetry run` से शुरू करें |
+| पोर्ट का इंतज़ार होता रहता है और हेल्थ चेक कभी पास नहीं होता | `lizard port 0 --service jobs` चलाएँ, फिर `lizard redeploy jobs` |
+| `Syntax error: "(" unexpected` | `Procfile` में सिंगल कोट्स लगाएँ |
+
+## ये भी देखें [#related]
+
+- [वर्कर](/deploy/workers): कतार, रेप्लिका और रीस्टार्ट
+- [वेरिएबल्स](/variables): API कीज़ और डेटाबेस के एड्रेस
+- [लॉग, मेट्रिक्स, इवेंट](/observability)
+- [Telegram बॉट](/guides/telegram-bot): एक पूरा Python वर्कर

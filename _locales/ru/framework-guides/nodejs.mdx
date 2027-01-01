@@ -1,189 +1,146 @@
 ---
-title: "Развертывание приложения Node.js (Express)"
-description: "Хостинг приложения Node.js или Express на Lizard: lizardpack читает package.json, берёт Node из .nvmrc или engines, запускает npm start на порту 3000 и задаёт PORT."
+title: "Деплой приложения на Node.js или Express"
+description: "Хостинг приложения на Node.js или Express одной командой. Порт, версия Node.js, npm, Yarn, pnpm и Bun, сборка TypeScript, Managed Postgres и миграции."
 ---
 
-<span id="deploy-a-nodejs-app-express" />
+# Node.js
 
-# Развертывание приложения Node.js (Express)
+Разместите сервер на Express, Fastify, NestJS или чистом Node.js. Lizard находит `package.json`, ставит пакеты, выполняет скрипт `build`, если он есть, и запускает приложение скриптом `start`.
 
-Чтобы разместить приложение Node.js на Lizard (lizard.build), разверните папку с `package.json`. По lock-файлу lizardpack выбирает менеджер пакетов, ставит зависимости, запускает скрипт `build`, если он есть, и стартует приложение скриптом `start` на порту `3000`. Используется Node.js 22, если `.nvmrc` или `engines.node` не задают другую мажорную версию. Lizard передаёт порт в `PORT`; слушайте этот порт.
+## Разверните приложение [#deploy]
 
-**Статус тестов:** пример на Express ниже запускался локально с Express 5.3.0, а маршрут к базе данных проверили с pg 8.23.1 и PostgreSQL 14. План сборки мы проверили в планировщике сборки lizardpack, который использует Lizard. Полный деплой по этому руководству мы ещё не проводили.
+Нужны [Lizard CLI](/install) и аккаунт Lizard на тарифе Pro или в пробном периоде на 7 дней. Выполните это в папке с `package.json`:
 
-<span id="before-you-start" />
+```bash
+lizard up --service web
+```
 
-## Перед началом
+Lizard загружает папку, собирает её и печатает адрес приложения. Если деплой нужен при каждом push в `main`, вместо этого [подключите GitHub](/deploy/github) и добавьте репозиторий:
 
-- Node.js и npm на вашем компьютере, чтобы создать lock-файл и проверить приложение локально.
-- Lizard CLI с выполненным `lizard login` и тариф Pro или 7-дневный пробный период Pro (нужна карта). См. [цены](https://lizard.build/ru/pricing).
+```bash
+lizard git connect
+lizard add -r your-org/your-app -n web
+```
 
-Для приложений на Next.js, Nuxt, Astro, SvelteKit и Vite есть отдельные руководства: см. [руководства по фреймворкам](/framework-guides).
+## Что нужно проекту [#what-the-project-needs]
 
-<span id="a-minimal-express-app" />
+Приложение должно слушать `0.0.0.0` и порт из `PORT`, который задаёт Lizard. Вот полное приложение:
 
-## Минимальное приложение на Express
+```js filename="server.js"
+import express from 'express';
 
-`package.json`:
+const app = express();
+const port = Number(process.env.PORT) || 3000;
 
-```json
+app.get('/', (req, res) => {
+  res.send('Hello from Lizard');
+});
+
+app.listen(port, '0.0.0.0', () => {
+  console.log(`Listening on ${port}`);
+});
+```
+
+```json filename="package.json"
 {
-  "name": "express-app",
+  "name": "my-app",
   "private": true,
   "type": "module",
   "scripts": {
     "start": "node server.js"
   },
-  "engines": {
-    "node": "22.x"
-  },
   "dependencies": {
-    "express": "^5.1.0"
+    "express": "^5.3.0"
   }
 }
 ```
 
-`server.js`:
+- **Запуск:** если скрипта `start` нет, Lizard запускает файл из `main` или первый найденный из списка: `server.js`, `index.js`, `app.js`, `main.js` и `dist/index.js`.
+- **Node.js:** версия 22 или мажорная версия из `.nvmrc`, `.node-version`, `.tool-versions` или `engines.node`.
+- **TypeScript:** компилируйте код в `build` и запускайте результат, например `"build": "tsc"` и `"start": "node dist/index.js"`.
+- **Пакеты для разработки:** если скрипта `build` нет, npm не ставит `devDependencies`.
 
-```js
-import express from "express";
+## Менеджеры пакетов [#package-managers]
 
-const app = express();
-const port = Number(process.env.PORT) || 3000;
-
-app.get("/", (req, res) => {
-  res.send("Hello from Express on Lizard");
-});
-
-app.get("/healthz", (req, res) => {
-  res.json({ status: "ok" });
-});
-
-app.listen(port, "0.0.0.0", () => {
-  console.log(`listening on ${port}`);
-});
-```
-
-Выполните `npm install`, чтобы создать `package-lock.json`, закоммитьте оба файла и добавьте `node_modules` и `.env` в `.gitignore`. Проверьте локально:
-
-```bash
-npm start
-curl http://localhost:3000/healthz
-```
-
-<span id="what-lizardpack-does-with-a-nodejs-app" />
-
-## Что lizardpack делает с приложением Node.js
-
-| Шаг | Что происходит |
+| Lock-файл | Что сделать |
 |---|---|
-| Менеджер пакетов | `bun.lock` или `bun.lockb`: Bun. `pnpm-lock.yaml`: pnpm. `yarn.lock`: Yarn. `package-lock.json`: `npm ci`. Нет lock-файла: `npm install`. |
-| Версия Node.js | `.nvmrc`, затем `.node-version`, затем `.tool-versions`, затем `engines.node`. Только мажорная версия, на образе `node:<major>-slim`. По умолчанию `22`. |
-| Сборка | Скрипт `build`, если он есть в `package.json`, на отдельном этапе, где установлены ваши devDependencies |
-| Запуск | Скрипт `start`; иначе `node <main>`; иначе первый из `server.js`, `index.js`, `app.js`, `main.js`, `dist/index.js` |
-| Рантайм | `NODE_ENV=production`, порт `3000` |
+| `package-lock.json`, `yarn.lock` от Yarn 1 или никакого | Ничего |
+| `pnpm-lock.yaml` или `bun.lock`, скрипта `build` нет | Ничего |
+| `pnpm-lock.yaml` и скрипт `build` | Задайте команды сборки и запуска, как показано ниже |
+| `yarn.lock` от Yarn 2 или новее | То же, но с `yarn run build` и `yarn run start` |
+| `bun.lock` и скрипт `build` | Добавьте Dockerfile, как показано ниже |
 
-Без скрипта `build` образ задаёт `NODE_ENV=production` до установки пакетов, поэтому devDependencies не ставятся. Тогда скрипт start, который вызывает `nodemon`, `tsx` или `ts-node` из devDependencies, падает. Для TypeScript компилируйте код в `build` и запускайте результат:
-
-```json
-{
-  "scripts": {
-    "build": "tsc",
-    "start": "node dist/index.js"
-  }
-}
-```
-
-Файлы версий и их особые случаи описаны на странице [версии рантайма](/deploy/runtime-versions). Оставьте команды сборки и запуска сервиса пустыми: если задана любая из них, Lizard пишет собственный Dockerfile на `node:22-alpine` и игнорирует ваши файлы версий. См. [конвейер сборки](/concepts/build-pipeline).
-
-<span id="deploy" />
-
-## Развертывание
-
-Из корня приложения:
+Для pnpm передайте обе команды. Тогда Lizard собирает приложение на Node.js 22 и pnpm 9 и не читает `.nvmrc`:
 
 ```bash
-lizard init --name node-app
-lizard add --service web
-lizard up --service web --port 3000
+lizard up --service web \
+  --build-command "pnpm run build" --start-command "pnpm run start"
 ```
 
-`lizard up` загружает папку, собирает её на Lizard и выводит URL. Внутри git-репозитория он пропускает всё, что перечислено в `.gitignore`; вне git пропускает `node_modules`, но загружает файлы `.env`. См. [развертывание из локального кода](/deploy/upload).
+У приложения на Vite нет сервера. Выполните `pnpm add serve` и укажите команду запуска `pnpm exec serve -s dist`.
 
-Для git push to deploy отправьте репозиторий на GitHub и подключите его командой `lizard add -r your-org/your-app -n web`. См. [развертывание из GitHub](/deploy/github).
-
-<span id="set-variables" />
-
-## Задайте переменные
+Для сервиса из GitHub задайте команды до первой сборки:
 
 ```bash
-lizard secrets set SESSION_SECRET="$(openssl rand -hex 32)" --service web
+lizard add -r your-org/your-app -n web --no-deploy
+lizard service set web \
+  --set buildCommand="pnpm run build" --set startCommand="pnpm run start"
+lizard redeploy web
 ```
 
-Читайте значения через `process.env.SESSION_SECRET`. Изменение переменной перезапускает сервис без пересборки. См. [переменные и секреты](/variables).
+Для Bun добавьте этот Dockerfile. Lizard использует его вместо своей сборки и берёт порт из `EXPOSE`:
 
-<span id="add-managed-postgres" />
+```dockerfile filename="Dockerfile"
+FROM oven/bun:1
+WORKDIR /app
+COPY . .
+RUN bun install --frozen-lockfile && bun run build
+EXPOSE 3000
+CMD ["bun", "run", "start"]
+```
 
-## Подключите Managed Postgres
+Он запускает ваш скрипт `start`. Для приложения на Vite выполните `bun add serve` и задайте `"start": "bun --bun serve -s dist"`.
+
+## Добавьте базу данных [#add-a-database]
+
+Добавьте в проект Managed Postgres. Когда `lizard ps` покажет для него `running`, передайте сервису его адрес:
 
 ```bash
 lizard add postgres
 lizard secrets set DATABASE_URL='${{postgres.DATABASE_PRIVATE_URL}}' --service web
-npm install pg
 ```
 
-Одинарные кавычки не дают оболочке обработать `${{…}}`; при деплое Lizard подставляет вместо [ссылки](/variables/references) адрес базы данных в приватной сети проекта. Добавьте пул и маршрут в `server.js`:
+Одинарные кавычки обязательны: [ссылку](/variables#references) подставляет Lizard, а не ваш shell. Если `lizard add` вывел не `postgres`, а другое имя, используйте его. Передайте `process.env.DATABASE_URL` своему клиенту базы данных.
 
-```js
-import pg from "pg";
-
-const pool = new pg.Pool({ connectionString: process.env.DATABASE_URL });
-
-app.get("/db", async (req, res) => {
-  const { rows } = await pool.query("SELECT now() AS now");
-  res.json(rows[0]);
-});
-```
-
-Express 5 передаёт отклонённый промис из маршрута своему обработчику ошибок, поэтому неудачный запрос возвращает HTTP 500, а не роняет процесс. Миграции запускайте со своего компьютера через публичный URL базы данных:
+Запускайте миграции со своего компьютера, здесь через ваш собственный скрипт `migrate` в `package.json`:
 
 ```bash
 lizard run --service postgres -- npm run migrate
 ```
 
-Для кеша или очереди задач так же добавьте [Managed Redis](/addons/redis): `lizard add redis`, затем `REDIS_URL='${{redis.REDIS_PRIVATE_URL}}'`.
+`lizard run` передаёт команде `DATABASE_URL`, который работает вне Lizard. Если вместо этого миграции нужны при каждом запуске, используйте `"start": "npm run migrate && node server.js"`.
 
-<span id="check-that-it-works" />
-
-## Проверьте, что всё работает
+## Задайте переменные [#set-variables]
 
 ```bash
-lizard logs --build --service web
-lizard logs --service web --tail 100
-lizard ps
+lizard secrets set SESSION_SECRET="$(openssl rand -hex 32)" --service web
 ```
 
-В логах рантайма появится `listening on 3000`. Запросите `/healthz` и `/db` по URL, который вывел `lizard up`.
+Читайте [переменные](/variables) через `process.env`. После изменения сервис перезапускается без новой сборки. `VITE_*` и `NEXT_PUBLIC_*` нужны сборке, поэтому после их изменения приложение собирается заново. См. [какие сборки их получают](/concepts/build-pipeline#build-time-variables).
 
-<span id="common-problems" />
+## Если что-то пошло не так [#if-something-goes-wrong]
 
-## Частые проблемы
-
-| Симптом | Что делать |
+| Что вы видите | Что сделать |
 |---|---|
-| `npm ci` падает, потому что lock-файл не совпадает с `package.json` | Выполните `npm install` локально и закоммитьте `package-lock.json`. |
-| `nodemon: not found` или `tsx: not found` | Эти инструменты лежат в devDependencies и для запуска не ставятся. Добавьте шаг `build` или перенесите инструмент в `dependencies`. |
-| Деплой так и не становится работоспособным | Слушайте `process.env.PORT`. Жёстко заданный порт, например `5000`, не совпадает с портом сервиса. См. [сервис так и не становится работоспособным](/deploy/troubleshooting/service-never-healthy). |
-| Не та версия Node.js | Укажите мажорную версию в `.nvmrc`, например `24`, и разверните снова. |
-| `Cannot use import statement outside a module` | Добавьте `"type": "module"` в `package.json` или используйте `require`. |
+| Приложение не проходит проверку готовности | Слушайте `process.env.PORT` и `0.0.0.0`. См. [Проверка готовности не проходит](/deploy/troubleshooting#never-healthy) |
+| `npm ci` останавливается, потому что lock-файл не синхронизирован | Выполните `npm install` и закоммитьте `package-lock.json` |
+| `tsx: not found` или `nodemon: not found` | Инструмент указан в `devDependencies`. Перенесите его в `dependencies` или компилируйте код в `build` |
+| `pnpm: not found` или `bun: not found` | См. [Менеджеры пакетов](#package-managers) |
+| `Cannot use import statement outside a module` | Добавьте `"type": "module"` в `package.json` |
 
-Процесс Node.js, который не отдаёт HTTP, например потребитель очереди или [Discord-бот](/guides/discord-bot), работает как [фоновый обработчик](/deploy/workers).
+## Смотрите также [#related]
 
-<span id="related" />
-
-## См. также
-
-- [Руководства по фреймворкам](/framework-guides)
-- [Версии рантайма](/deploy/runtime-versions)
-- [Managed Postgres](/addons/postgres)
-- [Логи](/observability/logs)
+- [Воркеры](/deploy/workers): процесс Node.js без порта
+- [Managed Redis](/addons/redis): кеш или очередь задач
+- [Как работает сборка](/concepts/build-pipeline): как Lizard выбирает способ сборки
+- [Next.js](/framework-guides/nextjs), [Nuxt](/framework-guides/nuxt), [Astro](/framework-guides/astro) и [SvelteKit](/framework-guides/sveltekit)

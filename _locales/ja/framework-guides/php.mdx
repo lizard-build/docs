@@ -1,0 +1,156 @@
+---
+title: "PHP / Laravel アプリをデプロイする"
+description: "PHP 8.4 を Apache でコマンド 1 つで公開。Laravel の Dockerfile、Vite、Managed Postgres、HTTPS、キューも解説。"
+---
+
+# PHP
+
+素の PHP アプリや Laravel アプリを公開します。素の PHP の場合、Lizard はルートフォルダの `composer.json` か `.php` ファイルを見つけ、Composer パッケージをインストールし、フォルダを Apache と PHP 8.4 で配信します。Laravel には [Dockerfile](#laravel) が必要です。
+
+## デプロイする [#deploy]
+
+[Lizard CLI](/install) と、Pro または 7 日間のトライアルの Lizard アカウントが必要です。`index.php` のあるフォルダで次を実行します。
+
+```bash
+lizard up --service web --port 80
+```
+
+Lizard はフォルダをアップロードしてビルドし、アプリのアドレスを表示します。Apache はポート 80 で待ち受けるので、`lizard up` でサービスを作成するときに `--port 80` を渡します。
+
+`main` へのプッシュのたびにデプロイするには、[GitHub を接続](/deploy/github)してリポジトリを追加します。この場合、ポートは Lizard が自分で見つけます。
+
+```bash
+lizard git connect
+lizard add -r your-org/your-app -n web
+```
+
+## プロジェクトに必要なもの [#what-the-project-needs]
+
+ファイル 1 つでアプリになります。
+
+```php filename="index.php"
+<?php
+echo "Hello from Lizard\n";
+```
+
+- **PHP のバージョン:** 8.4 です。`composer.json` が別のバージョンを求めていても変わりません。
+- **拡張機能:** `curl`、`mbstring`、`openssl`、`pdo_sqlite` など、公式 PHP イメージに入っているものです。`pdo_pgsql`、`pdo_mysql`、`intl`、`gd`、`zip` を使うには、Dockerfile を追加します。
+- **クリーン URL:** `.htaccess` ファイルが使え、`mod_rewrite` は有効です。
+- **ルートに `package.json` を置かない:** あると、Lizard は Node.js アプリをビルドします。
+
+> Apache はフォルダ内のすべてのファイルを配信します。データベースのダンプや非公開のファイルは置かず、シークレットは[変数](/variables)に設定してください。
+
+## 素の PHP を Postgres に接続する [#connect-plain-php-to-postgres]
+
+Dockerfile でドライバーを追加します。Lizard は標準のビルドの代わりにこれを使い、ポートを `EXPOSE` から読み取ります。
+
+```dockerfile filename="Dockerfile"
+FROM php:8.4-apache
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends libpq-dev \
+ && docker-php-ext-install pdo_pgsql \
+ && a2enmod rewrite \
+ && rm -rf /var/lib/apt/lists/*
+COPY . /var/www/html/
+EXPOSE 80
+```
+
+プロジェクトに Managed Postgres を追加します。`lizard ps` で `running` と表示されたら、そのアドレスをサービスに渡します。
+
+```bash
+lizard add postgres
+lizard secrets set DATABASE_URL='${{postgres.DATABASE_PRIVATE_URL}}' --service web
+```
+
+シングルクォートは外さないでください。[参照](/variables#references)を値に置き換えるのは、シェルではなく Lizard です。`lizard add` が `postgres` 以外の名前を表示した場合は、その名前を使います。PDO には、アドレスを要素ごとに分けて渡します。
+
+```php filename="db.php"
+<?php
+$url = parse_url(getenv('DATABASE_URL'));
+$db = new PDO(
+    "pgsql:host={$url['host']};port={$url['port']};dbname=" . ltrim($url['path'], '/'),
+    $url['user'],
+    $url['pass'],
+);
+```
+
+`lizard up --service web` をもう一度実行し、両方のファイルをデプロイします。
+
+## Laravel [#laravel]
+
+この Dockerfile は、Vite のアセットをビルドし、パッケージと Postgres ドライバーをインストールし、`public/` を配信します。アプリの起動のたびに、データベースをマイグレーションします。
+
+```dockerfile filename="Dockerfile"
+FROM node:22-slim AS assets
+WORKDIR /app
+COPY package.json package-lock.json ./
+RUN npm ci
+COPY . .
+RUN npm run build
+
+FROM php:8.4-apache
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends libpq-dev unzip \
+ && docker-php-ext-install pdo_pgsql \
+ && a2enmod rewrite \
+ && rm -rf /var/lib/apt/lists/*
+RUN sed -i 's!/var/www/html!/var/www/html/public!g' \
+  /etc/apache2/sites-available/000-default.conf
+COPY --from=composer:2 /usr/bin/composer /usr/bin/composer
+WORKDIR /var/www/html
+COPY . .
+COPY --from=assets /app/public/build public/build
+RUN composer install --no-dev --optimize-autoloader --no-interaction \
+ && chown -R www-data:www-data storage bootstrap/cache
+EXPOSE 80
+CMD ["sh", "-c", "php artisan migrate --force && exec apache2-foreground"]
+```
+
+```text filename=".dockerignore"
+.git
+.env
+node_modules
+vendor
+public/build
+```
+
+この Dockerfile には `package-lock.json` が必要です。ない場合は、`npm install` を実行してコミットします。
+
+HTTPS は Lizard で終端されるので、Lizard が渡すアドレスを信頼するように Laravel を設定します。設定しないと、CSS へのリンクが `http://` で始まり、ブラウザがブロックします。
+
+```php filename="bootstrap/app.php"
+->withMiddleware(function (Middleware $middleware): void {
+    $middleware->trustProxies(at: '*');
+})
+```
+
+サービスとデータベースを作成し、変数を設定してデプロイします。`.env` は手元のコンピューターに残ります。
+
+```bash
+lizard add --service web
+lizard add postgres
+lizard secrets set APP_KEY="base64:$(openssl rand -base64 32)" \
+  DB_CONNECTION=pgsql DB_URL='${{postgres.DATABASE_PRIVATE_URL}}' \
+  LOG_CHANNEL=stderr --service web
+lizard up --service web
+```
+
+セッション、キャッシュ、キューは同じデータベースを使います。`APP_KEY` は変えないでください。新しいキーにすると、Laravel は以前に暗号化したデータを読めません。キューのジョブを実行するには、`dockerfilePath=Dockerfile`、`startCommand="php artisan queue:work"` と同じ変数を設定した[ワーカー](/deploy/workers)を追加します。
+
+## うまくいかないとき [#if-something-goes-wrong]
+
+| 表示される内容 | 対処 |
+|---|---|
+| アプリが healthy にならない | ポートを設定する: `lizard port 80 --service web`、続けて `lizard redeploy web` |
+| Laravel ではなく `Welcome to nginx!` が表示される | Lizard が `package.json` をビルドした。上の Dockerfile を追加する |
+| `could not find driver` | イメージにデータベース用のドライバーがない。Dockerfile で `docker-php-ext-install` を使う |
+| `No application encryption key has been specified` | `APP_KEY` を設定する |
+| Laravel のページにスタイルが当たらない | 上のように `trustProxies` を追加する |
+| アップロードしたファイルがデプロイ後に消える | S3 互換の [Managed Object Storage](/addons/storage) に保存する |
+
+## 関連ページ [#related]
+
+- [Dockerfile からデプロイ](/deploy/dockerfile)
+- [Managed Postgres](/addons/postgres): 接続文字列とバックアップ
+- [ドメインとネットワーク](/networking): アプリを独自ドメインで公開する
+- [検証済みバージョン](/framework-guides/validation)

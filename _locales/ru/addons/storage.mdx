@@ -1,120 +1,139 @@
 ---
 title: "Managed Object Storage: S3-совместимые бакеты"
-description: "S3-совместимое объектное хранилище для загрузок, статических файлов и бэкапов. Получите приватный бакет по умолчанию и переменные подключения одной командой lizard add s3."
+description: "Создайте S3-совместимый бакет в Lizard, загружайте файлы из TypeScript, Python или CLI, делитесь приватными файлами по ссылке и откройте бакет для всех."
 ---
-
-<span id="object-storage-s3" />
 
 # Managed Object Storage
 
-В Lizard (lizard.build) Managed Object Storage хранит файлы по протоколу S3. Используйте его для загрузок, статических файлов и бэкапов. `lizard add s3` создаёт его вместе с **приватным бакетом с именем `default`** и пятью переменными, от `S3_ENDPOINT` до `S3_REGION`, с которыми работает любой AWS SDK при **path-style** адресации. Каждый аддон Managed Object Storage может хранить до 16 GiB. Вы платите за хранимые байты. Чтобы отдавать файлы без аутентификации, сделайте бакет публичным в S3-браузере дашборда. Обзор и цены смотрите на [странице Managed Object Storage](https://lizard.build/ru/object-storage).
+Храните загрузки, изображения, экспорты и бэкапы в S3-совместимом бакете. Он работает с AWS SDK. Нужны [Lizard CLI](/install) и проект с приложением, здесь оно называется `web`.
 
-<span id="provision" />
-
-## Создание
+## 1. Создайте хранилище [#1-create-the-storage]
 
 ```bash
 lizard add s3
 ```
 
-Первый S3-аддон называется `s3`, поэтому `${{s3.S3_ENDPOINT}}` и подобные команды работают сразу.
+Вы получите хранилище с именем `s3` и одним приватным бакетом `default`.
 
-<span id="environment-variables" />
-
-## Переменные окружения
-
-| Переменная | Описание |
-|----------|-------------|
-| `S3_ENDPOINT` | S3-совместимый URL эндпоинта |
-| `S3_DEFAULT_BUCKET` | Имя автоматически созданного бакета (`default`) |
-| `S3_ACCESS_KEY_ID` | Access key |
-| `S3_SECRET_ACCESS_KEY` | Secret key |
-| `S3_REGION` | Регион |
-
-<span id="connect-a-service" />
-
-## Подключение сервиса
+## 2. Подключите приложение [#2-connect-your-app]
 
 ```bash
 lizard secrets set \
   S3_ENDPOINT='${{s3.S3_ENDPOINT}}' \
+  S3_REGION='${{s3.S3_REGION}}' \
   S3_DEFAULT_BUCKET='${{s3.S3_DEFAULT_BUCKET}}' \
   S3_ACCESS_KEY_ID='${{s3.S3_ACCESS_KEY_ID}}' \
   S3_SECRET_ACCESS_KEY='${{s3.S3_SECRET_ACCESS_KEY}}' \
-  S3_REGION='${{s3.S3_REGION}}' \
-  --service api
-lizard redeploy --service api
+  --service web
 ```
 
-<span id="using-an-aws-sdk" />
+Приложение `web` перезапускается с пятью переменными.
 
-## Использование AWS SDK
+## 3. Загрузите файл [#3-upload-a-file]
 
-Эндпоинт совместим с S3. Используйте **path-style** адресацию:
+Установите `@aws-sdk/client-s3` для Node.js или `boto3` для Python. Включите адреса path-style, как показано ниже. Без этого SDK для Node.js подставляет бакет в имя хоста, и запросы не проходят. Примеры загружают файл `june.pdf` из текущей папки:
 
 ```ts
-import { S3Client } from "@aws-sdk/client-s3";
+import { readFile } from 'node:fs/promises';
+import { PutObjectCommand, S3Client } from '@aws-sdk/client-s3';
 
 const s3 = new S3Client({
   endpoint: process.env.S3_ENDPOINT,
   region: process.env.S3_REGION,
-  forcePathStyle: true, // required
+  forcePathStyle: true,
   credentials: {
     accessKeyId: process.env.S3_ACCESS_KEY_ID!,
     secretAccessKey: process.env.S3_SECRET_ACCESS_KEY!,
   },
 });
+
+await s3.send(new PutObjectCommand({
+  Bucket: process.env.S3_DEFAULT_BUCKET,
+  Key: 'reports/june.pdf',
+  Body: await readFile('june.pdf'),
+  ContentType: 'application/pdf',
+}));
 ```
 
-<span id="public-files" />
+```python
+import os
+import boto3
+from botocore.config import Config
 
-## Публичные файлы
+s3 = boto3.client(
+    "s3",
+    endpoint_url=os.environ["S3_ENDPOINT"],
+    region_name=os.environ["S3_REGION"],
+    aws_access_key_id=os.environ["S3_ACCESS_KEY_ID"],
+    aws_secret_access_key=os.environ["S3_SECRET_ACCESS_KEY"],
+    config=Config(s3={"addressing_style": "path"}),
+)
 
-По умолчанию бакеты приватные. Объекты в бакете, который вы сделали **публичным**, доступны без аутентификации двумя способами:
-
-1. **Gateway URL** (показывается в дашборде):
-   ```
-   https://s3-<region>.onlizard.com/<addonId>/<bucket>/<key>
-   ```
-   Вместо `<region>` подставьте значение `S3_REGION` (`eu-west-1` или `us-east-1`).
-2. **Platform proxy** (хост дашборда, с долгими неизменяемыми заголовками кэша):
-   ```
-   <dashboard-host>/api/s3/<addonId>/public/<bucket>/<key>
-   ```
-
-После того как вы сделаете бакет `default` публичным, его объекты будут доступны по адресу:
-
+s3.upload_file(
+    "june.pdf",
+    os.environ["S3_DEFAULT_BUCKET"],
+    "reports/june.pdf",
+    ExtraArgs={"ContentType": "application/pdf"},
+)
 ```
-<dashboard-host>/api/s3/<addonId>/public/default/<key>
-```
-
-В S3-браузере у каждого бакета два переключателя. **Публичный просмотр** (Public view) позволяет любому читать объекты. **Публичная запись** (Public edit) позволяет любому загружать и удалять их, поэтому включайте её только для бакета, который может менять кто угодно.
-
-Чтобы на время поделиться одним объектом из приватного бакета, получите временную ссылку. Она работает без учётных данных, пока не истечёт (по умолчанию через час, максимум через 7 дней):
 
 ```bash
-lizard s3 url report.pdf --expires 86400
+lizard s3 upload june.pdf --key reports/june.pdf
+lizard s3 list --prefix reports/
 ```
 
-Presigned URL из AWS SDK тоже работают.
+В дашборде откройте хранилище, чтобы загружать, скачивать и удалять файлы и создавать новые бакеты.
 
-<span id="browse-objects" />
+## Поделитесь одним приватным файлом [#share-one-private-file]
 
-## Обзор объектов
+Создайте ссылку, которая работает без ключа, пока не истечёт её срок. Через CLI:
 
-Откройте **S3-браузер** в дашборде (`lizard open`), чтобы загружать и удалять объекты, создавать папки и делать бакеты публичными или приватными. Из CLI команда `lizard s3 upload <file>` загружает файл, `lizard s3 list` выводит список объектов, а `lizard s3 url <key>` выдаёт временную ссылку; см. [`lizard s3`](/cli/s3).
+```bash
+lizard s3 url reports/june.pdf --expires 86400
+```
 
-> **Изменение ACL бакета** (переключение публичный/приватный) пока недоступно в CLI — управляйте ими через дашборд.
+Время указывается в секундах: один час, если его не указать, и не больше семи дней. Presigned URL из AWS SDK тоже работают.
 
-<span id="storage-limit" />
+## Сделайте бакет публичным [#make-a-bucket-public]
 
-## Лимит хранилища
+В дашборде откройте хранилище и включите для бакета **Публичный просмотр**. После этого его файлы может читать кто угодно по адресу:
 
-Каждый аддон Managed Object Storage может хранить до 16 GiB объектов: это общий объём его бакета `default` и всех бакетов, которые вы создадите. У другого аддона (`lizard add s3`) свои 16 GiB. Вы платите за фактически сохранённые байты, а не за зарезервированный объём; `lizard scale --storage` этот лимит не меняет.
+```text
+https://s3-us-east-1.onlizard.com/<storage-id>/default/reports/june.pdf
+```
 
-<span id="see-also" />
+Это значение `S3_ENDPOINT`, затем бакет, затем ключ. Для изображений на сайте используйте вместо него `https://lizard.build/api/s3/<storage-id>/public/default/<key>`: файл с этого адреса браузеры могут хранить год, поэтому давайте изменённому файлу новое имя.
 
-## См. также
+> **Публичная запись** позволяет кому угодно загружать и удалять файлы. Включайте её, только если вам нужно именно это.
 
-- [Managed Addons](/addons) — именование, ссылки и браузеры в дашборде.
-- [Межсервисные ссылки](/variables/references) — синтаксис ссылок и их разрешение.
+В CLI такой команды нет. В REST API `acl` принимает `private`, `public-read` или `public-read-write`. `lizard status --json` выводит `projectId` в [привязанной папке](/cli/projects#lizard-link), а `lizard service show s3` выводит `id` хранилища.
+
+```bash tab=rest
+curl -X PUT \
+  "https://lizard.build/api/projects/$PROJECT_ID/addons/$S3_ID/s3/buckets/default/acl" \
+  -H "Authorization: Bearer $LIZARD_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{"acl": "public-read"}'
+```
+
+## Лимиты [#limits]
+
+- В одном хранилище помещается до 16 GiB во всех бакетах вместе. Чтобы получить ещё 16 GiB, снова выполните `lizard add s3`.
+- Вы платите за то, что храните, и за исходящий трафик по [опубликованным ставкам](/platform/billing#resource-rates).
+- У хранилища есть только публичный endpoint, в том числе для приложений того же проекта. Поставить его на паузу нельзя.
+- Удалённые файлы не попадают в корзину.
+
+## Если что-то пошло не так [#if-something-goes-wrong]
+
+| Что вы видите | Что сделать |
+|---|---|
+| SDK не находит хост вроде `default.s3-us-east-1.onlizard.com` | Задайте `forcePathStyle: true` или `addressing_style: "path"` в Python. |
+| HTTP 403 | Бакет приватный, или ключ неверный. Возьмите ссылку из `lizard s3 url` или проверьте пять переменных. |
+| Переменные пусты | См. [Значение пустое или старое](/variables#reference-not-applied). |
+
+## Смотрите также [#related]
+
+- [`lizard s3`](/cli/storage#lizard-s3): все параметры.
+- [Тома приложений](/deploy/volumes): диск для одного приложения.
+- [Бэкапы и восстановление](/platform/storage-and-recovery): что хранит Lizard и как долго.
+- [Переменные](/variables): как работают ссылки.

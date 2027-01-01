@@ -1,0 +1,135 @@
+---
+title: "Inspect AI sandbox: run evals in cloud machines"
+description: "Run Inspect AI evals with a Lizard sandbox for each sample: install inspect-lizard, set sandbox to lizard, run samples in parallel, no Docker on your machine."
+---
+
+# Inspect AI
+
+`inspect-lizard` adds a sandbox provider named `lizard` to Inspect AI, the eval framework of the UK AI Security Institute. Each sample of an eval gets its own Lizard sandbox for tools such as `bash` and `python`. Inspect, the scorer and the model call stay on your machine, and you need no Docker there.
+
+You need a Lizard account on Pro or the 7-day trial, an [API key](/api-keys), Python 3.11 or later, and a key for the model you test.
+
+## 1. Install the package
+
+```bash
+pip install inspect-lizard anthropic
+```
+
+It takes `inspect-ai` from 0.3.280 up to, but not including, 0.4. It also needs Lizard SDK below 0.2, so use a separate virtual environment if other code of yours needs SDK 1.0. `anthropic` is for the model in this example.
+
+## 2. Set your keys
+
+```bash
+export LIZARD_API_KEY="liz_..."
+export LIZARD_PROJECT_ID="proj_123"
+export ANTHROPIC_API_KEY="sk-ant-..."
+```
+
+`LIZARD_PROJECT_ID` takes the ID of the project, not its name. [Lizard CLI](/install) prints it with `lizard project list --json`. These keys stay in your process. The sandbox gets only what the project's default [environment](/sandboxes/environments) gives it: variables, instructions and GitHub access.
+
+## 3. Run an eval
+
+```python filename="count_errors.py"
+from inspect_ai import Task, task
+from inspect_ai.dataset import Sample
+from inspect_ai.scorer import includes
+from inspect_ai.solver import generate, use_tools
+from inspect_ai.tool import bash
+from inspect_lizard import LizardSandboxConfig
+
+
+@task
+def count_errors():
+    return Task(
+        dataset=[
+            Sample(
+                input="How many lines of app.log contain ERROR?",
+                target="2",
+                files={"app.log": "ERROR a\nok\nERROR b\n"},
+            )
+        ],
+        solver=[use_tools(bash()), generate()],
+        scorer=includes(),
+        sandbox=("lizard", LizardSandboxConfig(lifetime_ms=600_000)),
+    )
+```
+
+Run it with the model you want to test:
+
+```bash
+inspect eval count_errors.py --model anthropic/claude-sonnet-5-6
+```
+
+Inspect copies the sample's `files` into the sandbox and runs its `setup` script there before the model starts.
+
+### Use Lizard with an eval you have
+
+Add `--sandbox lizard`. It takes the place of the sandbox named in the task, also of `docker`:
+
+```bash
+inspect eval my_eval.py --model anthropic/claude-sonnet-5-6 --sandbox lizard
+```
+
+This works for evals that need only Python and a shell. Evals with their own `Dockerfile` or `compose.yaml` need those images, and the package does not build them. For evals built on Docker, see [Harbor](/sandboxes/harbor).
+
+## Options
+
+Pass these to `LizardSandboxConfig`:
+
+| Option | Default | What it sets |
+|---|---|---|
+| `size` | `"small"` | `"small"`, `"medium"` or `"large"`. The trial has no Large |
+| `lifetime_ms` | `1_800_000` | How long the sandbox of a sample lives, 30 minutes by default |
+| `project_id` | `LIZARD_PROJECT_ID` | The ID of your project |
+| `template` | `"interpreter"` | The only [template](/sandboxes/templates) it takes: Debian with Python and data libraries |
+
+The API key comes from `LIZARD_API_KEY` only.
+
+## How many samples run at once? [#parallel]
+
+Two, unless you raise it with `--max-sandboxes`. The vCPU limit of your plan sets the most you can use:
+
+| Plan | On Small | On Medium |
+|---|---|---|
+| Trial | `--max-sandboxes 2` | `--max-sandboxes 1` |
+| Pro | `--max-sandboxes 30` | `--max-sandboxes 15` |
+
+Bigger plans run more: see [Limits](/platform/limits). A sample that takes 10 minutes on Small costs about $0.003.
+
+## Who deletes the sandboxes?
+
+Inspect deletes a sandbox when its sample ends, also after an error. A sandbox that is still there at the end of `lifetime_ms` is deleted then, so set it longer than your slowest sample. Commands do not extend it.
+
+To look around after a run, keep the sandboxes with `--no-sandbox-cleanup` and find their IDs with `lizard sandbox list --project "$LIZARD_PROJECT_ID"`. Delete each one when you are done:
+
+```bash
+inspect sandbox cleanup lizard brave-otter-k3f9
+```
+
+The command needs an ID and only deletes sandboxes that this package made.
+
+## Limits
+
+- Commands run as root. `bash(user="nobody")` runs them as another Linux user, who must exist in the sandbox.
+- Inspect keeps the last 10 MiB of a command's stdout and of its stderr, and reads files up to 100 MiB.
+- A command that hits its timeout is stopped and not tried again.
+- Each sample starts in an empty folder of its own under `/tmp`. Relative paths in `files` land there.
+- Commands can reach the internet. The package has no option to turn that off.
+
+## If something goes wrong
+
+| You see | Do this |
+|---|---|
+| `Set LIZARD_PROJECT_ID or config.project_id.` | Set the variable to the project's ID |
+| `NotFoundError: Project … not found.` | `LIZARD_PROJECT_ID` must be the ID, not the name |
+| `Docker and Compose files are unsupported` | The task names a `Dockerfile` or a compose file. Pass a `LizardSandboxConfig`, or use Docker |
+| `Unknown sandbox user: …` | Create the user in the sample's `setup`, or leave `user` out |
+| `LimitExceededError` or `The trial runs … vCPU` | Your plan has no room for one more, or you started too many in a short time. Lower `--max-sandboxes`, delete sandboxes you kept, or wait |
+| `NotFoundError` that says the sandbox was not found | The sample took longer than `lifetime_ms`. Raise it |
+
+## Related
+
+- [Harbor evals](/sandboxes/harbor): Terminal-Bench and other evals that need Docker
+- [Agents in parallel](/sandboxes/guides/parallel-agents): run many sandboxes from your own code
+- [Source of inspect-lizard](https://github.com/lizard-build/integrations/tree/main/packages/inspect-lizard) on GitHub
+- [inspect-lizard on PyPI](https://pypi.org/project/inspect-lizard/)

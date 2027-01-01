@@ -1,0 +1,125 @@
+---
+title: "Java / Spring Boot アプリをデプロイする"
+description: "Spring Boot や実行可能 jar のアプリを Dockerfile なしで公開。Maven、Gradle、Java 21 / 25、Managed Postgres。"
+---
+
+# Java
+
+Spring Boot アプリや、ほかの Java・Kotlin のサーバーを公開します。Lizard は `pom.xml`、`build.gradle`、`build.gradle.kts` のどれかを見つけ、プロジェクトの Maven ラッパーか Gradle ラッパーを使って Java 21 でビルドし、jar を実行します。
+
+## デプロイする [#deploy]
+
+[Lizard CLI](/install) と、Pro または 7 日間のトライアルの Lizard アカウントが必要です。Spring Boot では、Lizard が設定するポートをアプリが待ち受けるように、まず次の行を追加します。
+
+```properties filename="src/main/resources/application.properties"
+server.port=${PORT:8080}
+```
+
+次に、プロジェクトのルートフォルダで次を実行します。
+
+```bash
+lizard up --service web
+```
+
+Lizard はフォルダをアップロードしてビルドし、アプリのアドレスを表示します。代わりに `main` へのプッシュのたびにデプロイするには、[GitHub を接続](/deploy/github)し、リポジトリを追加します。
+
+```bash
+lizard git connect
+lizard add -r your-org/your-app -n web
+```
+
+## プロジェクトに必要なもの [#what-the-project-needs]
+
+[Spring Initializr](https://start.spring.io) で Java 21 と Spring Web を選んで作ったプロジェクトには、必要なものがすべて入っています。次のコードは、これだけで動くアプリです。
+
+```java filename="src/main/java/com/example/demo/DemoApplication.java"
+package com.example.demo;
+
+import org.springframework.boot.SpringApplication;
+import org.springframework.boot.autoconfigure.SpringBootApplication;
+import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.RestController;
+
+@SpringBootApplication
+@RestController
+public class DemoApplication {
+
+	public static void main(String[] args) {
+		SpringApplication.run(DemoApplication.class, args);
+	}
+
+	@GetMapping("/")
+	public String hello() {
+		return "Hello from Lizard\n";
+	}
+}
+```
+
+- **ラッパー:** `mvnw` と `.mvn/`、または `gradlew` と `gradle/wrapper/` をコミットします。中の `.jar` も含めます。ビルドには、ほかの Maven や Gradle はありません。
+- **Java のバージョン:** 21 までです。それより新しいバージョンは、[Java 25](#java-25) を参照してください。
+- **jar:** `target/` か `build/libs/` に実行可能な jar が 1 つ必要です。Spring Boot プラグインが作成します。
+- **Spring を使わない場合:** `System.getenv("PORT")` で `PORT` を読み取り、`0.0.0.0` で待ち受けます。
+- **テスト:** ビルドでは実行されません。
+
+プロジェクトに Maven と Gradle の両方のファイルがある場合、Lizard は Maven を使います。同じ場所に `package.json` があると、Lizard は Node.js アプリをビルドします。フロントエンドを専用のフォルダに移すか、Dockerfile を追加してください。
+
+## Java 25 [#java-25]
+
+Java の別のバージョンを使う場合や、プロジェクトに複数のモジュールがある場合は、次の Dockerfile を追加します。Lizard は標準のビルドの代わりにこれを使い、ポートを `EXPOSE` から読み取ります。
+
+```dockerfile filename="Dockerfile"
+FROM eclipse-temurin:25-jdk-alpine AS build
+WORKDIR /app
+COPY . .
+RUN chmod +x mvnw && ./mvnw package -DskipTests
+
+FROM eclipse-temurin:25-jre-alpine
+WORKDIR /app
+COPY --from=build /app/target/*.jar app.jar
+EXPOSE 8080
+CMD ["java", "-jar", "app.jar"]
+```
+
+Gradle では、`./gradlew bootJar` を実行し、`build/libs/` からコピーします。モジュールが複数ある場合は、`/app/web/target/*.jar` のように実行可能な jar をコピーします。
+
+## データベースを追加する [#add-a-database]
+
+プロジェクトに Spring Data JPA か JDBC、PostgreSQL ドライバー、マイグレーション用の Flyway を追加します。
+
+プロジェクトに Managed Postgres を追加します。`lizard ps` で `running` と表示されたら、サービスにアドレスの各部分を渡します。Java は通常の接続文字列を受け付けないためです。
+
+```bash
+lizard add postgres
+lizard secrets set \
+  SPRING_DATASOURCE_URL='jdbc:postgresql://${{postgres.LIZARD_PRIVATE_DOMAIN}}:5432/postgres' \
+  SPRING_DATASOURCE_USERNAME=postgres \
+  SPRING_DATASOURCE_PASSWORD='${{postgres.PGPASSWORD}}' --service web
+```
+
+シングルクォートは外さないでください。[参照](/variables#references)を値に置き換えるのは、シェルではなく Lizard です。`lizard add` が `postgres` 以外の名前を表示した場合は、その名前を使います。Flyway は、アプリの起動時に `src/main/resources/db/migration` のファイルを実行します。
+
+## 変数を設定する [#set-variables]
+
+```bash
+lizard secrets set SPRING_PROFILES_ACTIVE=prod --service web
+```
+
+Spring Boot は[変数](/variables)をプロパティとして読み取ります。たとえば `SPRING_PROFILES_ACTIVE` は `spring.profiles.active` を設定します。値を変えると、サービスはビルドをやり直さずに再起動します。ビルドには変数が渡りません。
+
+## うまくいかないとき [#if-something-goes-wrong]
+
+| 表示される内容 | 対処 |
+|---|---|
+| `mvn: not found` または `gradle: not found` | ラッパーがない。`mvn wrapper:wrapper` か `gradle wrapper` を実行し、ファイルをコミットする |
+| `./gradlew: Permission denied` | `lizard up` の前に `chmod +x gradlew` を実行する。GitHub の場合は、`git update-index --chmod=+x gradlew` を実行し、コミットしてプッシュする |
+| `release version 25 not supported`、または一致するツールチェーンがない | プロジェクトの Java バージョンを 21 にするか、上の Dockerfile を使う |
+| `no main manifest attribute, in app.jar` | jar がライブラリになっている。Spring Boot プラグインを使うか、`Main-Class` を設定する |
+| アプリが healthy にならない | `server.port` の行を追加する。[healthy にならない](/deploy/troubleshooting#never-healthy)を参照 |
+| `OOMKilled` | サービスのメモリを増やす。[メモリ不足](/deploy/troubleshooting#out-of-memory)を参照 |
+
+## 関連ページ [#related]
+
+- [Managed Postgres](/addons/postgres)
+- [スケーリングとリージョン](/deploy/scaling): CPU、メモリ、レプリカ
+- [ビルドの仕組み](/concepts/build-pipeline): Lizard がビルド方法を選ぶ流れ
+- [検証済みバージョン](/framework-guides/validation)

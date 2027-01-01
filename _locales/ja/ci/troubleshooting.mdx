@@ -1,0 +1,194 @@
+---
+title: "Lizard で待つ、止まる GitHub Actions ジョブの直し方"
+description: "Lizard ランナーで GitHub Actions のジョブが待ったままになる、始まらない、メモリやディスクが足りない、キャンセルされるときの原因と対処です。"
+---
+
+# 止まったジョブを直す
+
+まず 2 つの確認をします。Lizard ランナーのジョブの問題は、ほとんどこれで見つかります。
+
+1. リポジトリの中で `lizard gha` を実行します。App、接続、ワークフローファイルを確認し、最初に見つかった不足を表示します。
+2. [ダッシュボード](/dashboard)で **GitHub Actions → Run history** を開き、ジョブを探します。
+
+| Run history の表示 | 意味 |
+| --- | --- |
+| 何もない | リポジトリが別のプロジェクトにあるか、GitHub から Lizard にジョブが通知されていない。[ラベル](#wrong-label)と [App](#app-not-installed) を確認する |
+| **Queued** | Lizard はジョブを受け取っている。[何を待っているかを確認する](#job-waits) |
+| **Cancelled** | ジョブを開く。[**Not started**](#not-started) とあれば、理由は **Runner console** にある。それ以外は[止まったジョブ](#cancelled)を参照 |
+| **Failed** | ジョブを開く。[**No runner**](#no-runner) とあれば、ランナーが起動していない。それ以外は **Logs** を読み、[メモリ](#out-of-memory)と[ディスク](#disk-full)を確認する |
+
+ジョブをクリックすると、ステップごとのログが表示されます。
+
+![失敗した Unit tests ジョブ。Run unit tests ステップのログが開いていて、AssertionError と終了コード 1 が表示されている](/images/ci-run.webp)
+
+## ジョブがランナーを待っている [#job-waits]
+
+GitHub に `Waiting for a runner to pick up this job` と表示されます。
+
+**Run history** でジョブが **Queued** の場合は、[プランの上限](/ci/limits)に達しているか、そのサイズの空きランナーがありません。待つか、不要な実行を終了するか、小さいサイズを使ってください。ワークフローの `concurrency` や `max-parallel` が原因で待つこともあります。
+
+**Run history** にジョブがない場合は、正しいプロジェクトを開いているかを確認し、次の 2 つのセクションでラベルと App を確認します。GitHub は 24 時間で待つのをやめます。
+
+別のジョブや承認を待っていると GitHub に表示される場合は、ワークフローの `needs` と環境のルールを確認してください。
+
+## ラベルが間違っている [#wrong-label]
+
+ジョブは GitHub で待っていて、**Run history** には何も表示されません。`lizard-` で始まる誤ったラベルがあると、`lizard gha` は `isn't a Lizard runner` と表示します。ほかの入力ミスは検出しません。
+
+`runs-on` を、次のいずれかに手動で設定します。
+
+- `lizard-small-ubuntu-2404`
+- `lizard-medium-ubuntu-2404`
+- `lizard-large-ubuntu-2404`
+- `lizard-big-ubuntu-2404`
+
+ラベルがもう 1 つあるときも動きません。Lizard のラベルと並べて使えるのは、`self-hosted`、`linux`、`x64` だけです。[ラベルの書き方](/ci/runners#label-forms)を参照してください。
+
+GitHub で待っている実行をキャンセルし、修正をプッシュします。再実行は古いワークフローファイルを使うため、また待つことになります。
+
+## App がインストールまたは接続されていない [#app-not-installed]
+
+ラベルは正しいのに、ジョブが GitHub で待っています。原因は `lizard gha` で確認できます。
+
+| `lizard gha` の状態 | 対処 |
+| --- | --- |
+| `APP_NOT_INSTALLED`、`PERSONAL_APP_NOT_INSTALLED` | 表示されたリンクを開き、App をインストールする |
+| `REPO_NOT_IN_INSTALLATION` | GitHub の **Repository access** で、App にリポジトリを追加する |
+| `PERMISSIONS_PENDING` | Organization のオーナーが、GitHub で App の新しい権限を承認する |
+| `INSTALLATION_SUSPENDED` | GitHub で App の停止を解除する |
+| `NOT_CONNECTED` | `lizard gha connect` を実行する |
+| `NOT_ORG_OWNER` | Organization のオーナーに接続を依頼する |
+| `CONNECTED_TO_OTHER_ACCOUNT` | この Organization の料金は別の Lizard アカウントが支払っている。そのアカウントを使う |
+
+`lizard gha` は状態を文章で表示します。状態の名前を見るには `--json` を付けます。接続が完了すると、GitHub で待っているジョブは自動で始まります。
+
+公開リポジトリでは、別の理由で待つこともあります。GitHub Free の Organization では、ランナーは **Default** ランナーグループに入ります。このグループで公開リポジトリを許可する必要があります。オーナーが Organization の設定の **Actions → Runner groups → Default** で変更します。
+
+## Lizard がジョブを開始しなかった [#not-started]
+
+ジョブを開くと **Not started** と表示されるか、GitHub でジョブが最初のステップの前に失敗します。
+
+| 理由 | 対処 |
+| --- | --- |
+| `Not run: trial limit.` または `Lizard trial limit reached` | そのサイズのトライアルのジョブ数を使い切った。Pro を開始するか、Small の残りがあれば Small を使う |
+| `Big runners are not part of the trial` | Large を使うか、Pro を開始する |
+| `Not run: start your free trial or Pro on lizard.build` | **請求**ページでトライアルか Pro を開始する |
+| ワークスペースが `grace` または `frozen` | **請求**ページで未払いの請求書を支払う |
+| `the installation was disconnected` | App をもう一度インストールし、ジョブを再実行する |
+| 請求先のプロジェクトがあるワークスペースがない | プロジェクトを作成し、ジョブを再実行する |
+
+Pro を開始すると、トライアルの上限で拒否されたジョブは、GitHub でまだ待っていれば自動で始まります。それ以外のジョブは再実行してください。まだ待っているものは、先にキャンセルします。
+
+## ランナーが起動しない [#no-runner]
+
+ジョブを開くと **No runner** と表示されます。`lizard gha jobs --json` でそのジョブを探し、`error` フィールドを確認してください。
+
+この時点で、Lizard はすでに複数のマシンを試しています。GitHub でジョブを再実行してください。また起きる場合は、ジョブのリンクを添えて[サポートに連絡](/platform/support)してください。
+
+## メモリ不足 [#out-of-memory]
+
+次のいずれかが表示されます。
+
+- ログに `Killed`
+- 終了コード `137`
+- `JavaScript heap out of memory`
+- エラーなしで止まるジョブと、ランナーとの通信が途絶えたという GitHub のメッセージ
+- **Runner console** に `the runner stopped during the job`
+
+1 つ上のサイズを使います。サイズが 1 つ上がるとメモリは 2 倍になります。Lizard ランナーのメモリは、同じ vCPU の GitHub ランナーの半分です。GitHub で 16 GB を使い切っていたジョブには `lizard-large-ubuntu-2404` が必要です。
+
+メモリの使用量を減らすこともできます。同時に実行するテストや、並列ビルドの数を減らします。
+
+```yaml filename=".github/workflows/ci.yml"
+name: CI
+on: push
+
+jobs:
+  test:
+    runs-on: lizard-large-ubuntu-2404
+    steps:
+      - uses: actions/checkout@v6
+      - run: npm ci
+      - run: npx jest --maxWorkers=4
+```
+
+`JavaScript heap out of memory` は、Node.js 自体の上限によるものです。ランナーのメモリに余裕がある場合は、`NODE_OPTIONS: --max-old-space-size=6144` で上限を上げます。
+
+## ディスクの空き不足 [#disk-full]
+
+`No space left on device` と表示されます。ランナーにはディスクが 2 つあるので、まずどちらがいっぱいかを調べます。失敗するステップの前に、次のステップを追加してください。
+
+```yaml filename=".github/workflows/ci.yml"
+name: CI
+on: push
+
+jobs:
+  image:
+    runs-on: lizard-medium-ubuntu-2404
+    steps:
+      - uses: actions/checkout@v6
+      - run: |
+          df -h
+          docker system df
+      - run: docker build .
+```
+
+| いっぱいのディスク | 対処 |
+| --- | --- |
+| メインディスク: コード、パッケージ、ビルドの出力 | 大きいサイズにする。ディスクは Small の 20 GB から Big の 120 GB まである |
+| Docker ディスク: イメージ、レイヤー、`setup-*` アクションのツール | ビルドの前に `docker system prune -af` を実行するか、Big を使う。Big は 24 GB ではなく 64 GB |
+
+デフォルトブランチで prune を実行すると、以後のジョブの[キャッシュ](/ci/cache)も小さくなります。
+
+## ジョブがキャンセルされる、途中で止まる [#cancelled]
+
+**Cancelled** と表示されるか、ジョブがステップの途中で終わります。
+
+| 原因 | 見分け方 | 対処 |
+| --- | --- | --- |
+| 新しいプッシュでキャンセルされた | ワークフローの `concurrency` に `cancel-in-progress: true` がある | 対処は不要。または、その設定を削除する |
+| マトリックスの別のジョブが失敗した | 別のジョブが先に失敗している | `strategy` で `fail-fast: false` を設定する |
+| `timeout-minutes` を過ぎた | ジョブが制限時間を超えたと GitHub に表示される | 値を大きくする |
+| Lizard の制限時間を過ぎた | **Runner console** に `the job ran over 120 minutes`（トライアル）または `360 minutes`（有料プラン）と出る | ジョブを分割するか、Pro を開始する |
+| 支出上限に達した | **請求**ページに表示される | 上限を引き上げてから再実行する |
+| フォークのコードが使われている | ログに `this job's code comes from a fork` と出る | 一度再実行する。キャッシュなしのランナーが割り当てられる |
+
+ランナーが止まってから GitHub が気付くまで、数分かかることがあります。料金がかかるのはランナーが動いていた時間だけで、その後の数分にはかかりません。待っている間にキャンセルされたジョブに料金はかかりません。
+
+## ツールやサービスがない [#missing-tool]
+
+`command not found` と表示されるか、`systemctl` が失敗します。
+
+Lizard のイメージには、GitHub のイメージほど多くのツールが入っていません。言語には `setup-*` アクションを追加し、パッケージは `sudo apt-get update && sudo apt-get install -y` でインストールします。入っているものの一覧は、[イメージの内容](/ci/runners#image)にあります。
+
+ランナーには systemd がないので、`systemctl` とほとんどの `service` ファイルは動きません。Docker はすでに動いています。データベースはコンテナとして起動してください。
+
+```yaml filename=".github/workflows/ci.yml"
+name: CI
+on: push
+
+jobs:
+  test:
+    runs-on: lizard-medium-ubuntu-2404
+    steps:
+      - uses: actions/checkout@v6
+      - run: |
+          docker run -d --name db -p 5432:5432 \
+            -e POSTGRES_PASSWORD=postgres postgres:16
+          until docker exec db pg_isready -U postgres; do sleep 1; done
+      - run: npm ci
+      - run: npm test
+        env:
+          DATABASE_URL: postgres://postgres:postgres@localhost:5432/postgres
+```
+
+## それでも解決しない場合 [#still-stuck]
+
+GitHub のジョブへのリンクと **Runner console** の内容を添えて、[サポートに連絡](/platform/support)してください。その間も作業を続けるには、`runs-on` を `ubuntu-latest` に戻します。
+
+## 関連ページ [#related]
+
+- [上限とキュー](/ci/limits): 同時実行ジョブ数とトライアル
+- [ランナーのサイズと料金](/ci/runners): 各サイズのメモリとディスク
+- [`lizard gha`](/cli/gha): すべての状態とエラーコード
+- [最初のワークフローを移す](/ci/quickstart): 最初からの設定手順

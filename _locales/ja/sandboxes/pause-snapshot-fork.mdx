@@ -1,0 +1,247 @@
+---
+title: "sandbox の一時停止、スナップショット、フォーク"
+description: "Lizard の sandbox を一時停止して再開、スナップショットから新しく起動、最大 100 個にフォーク。それぞれで残るものと料金を説明します。"
+---
+
+# 一時停止、スナップショット、フォーク
+
+CPU とメモリの料金を止めるには、sandbox を一時停止します。同じファイルから新しい sandbox を起動するには、スナップショットを作成します。今すぐコピーが必要なら、フォークします。3 つともディスク上のファイルは残りますが、メモリと実行中のプログラムは残りません。作業中のファイルを `/tmp` に置かないでください。`claude` など一部のテンプレートは、起動のたびにこのフォルダを空にします。
+
+## 3 つの使い分け [#which-one-do-you-need]
+
+| | 一時停止 | スナップショット | フォーク |
+|---|---|---|---|
+| 得られるもの | あとで使える同じ sandbox | ファイルの保存済みコピー | 今すぐ使える新しい sandbox 1～100 個 |
+| 最初の sandbox | 止まる | 動き続ける | 動き続ける |
+| sandbox の ID | 変わらない | 復元ごとに新しい ID | コピーごとに新しい ID |
+| 変数とネットワークルール | 残る | 保存されない | コピーされる |
+| プレビュー URL | 残る | ポートを開き直す | ポートを開き直す |
+| Persistent Volume を接続した状態 | 使える | 使える（ボリュームのファイルは含まない） | 使えない |
+| 料金 | 1 GB あたり月 $0.14 | 1 GB あたり月 $0.14 | コピーごとに最初の sandbox と同じ料金 |
+
+ストレージの料金は、ディスクのサイズではなく、使用中の容量に対してかかります。実行中の sandbox には、[サイズごとの 1 時間あたりの料金](/sandboxes/templates#sizes)がかかります。
+
+## 一時停止と再開 [#pause]
+
+一時停止には約 1 秒かかります。ID、ファイル、[有効期間](/sandboxes#lifetime)の残り時間はそのまま残ります。
+
+```ts
+await sandbox.pause();
+await sandbox.waitForStatus('paused');
+
+await sandbox.resume();
+await sandbox.waitForStatus('running');
+```
+
+```python
+sandbox.pause()
+sandbox.wait_for_status("paused")
+
+sandbox.resume()
+sandbox.wait_for_status("running")
+```
+
+```bash
+lizard sandbox pause $SB
+lizard sandbox resume $SB
+```
+
+```bash tab=rest
+curl -X POST https://lizard.build/api/sandboxes/$SB/pause \
+  -H "Authorization: Bearer $LIZARD_API_KEY"
+curl -X POST https://lizard.build/api/sandboxes/$SB/resume \
+  -H "Authorization: Bearer $LIZARD_API_KEY"
+```
+
+Lizard CLI は、sandbox が一時停止または実行中になるまで待ちます。REST API では、`GET /api/sandboxes/$SB` の `status` を確認します。
+
+再開したら、サーバーを起動し直してください。一時停止中の sandbox はプランの vCPU に数えませんが、再開するにはその分の空きが必要です。別のプログラムから再開するには、先に ID で接続します。
+
+```ts
+const sandbox = await Sandbox.connect('brave-otter-k3f9');
+await sandbox.resume();
+```
+
+```python
+sandbox = Sandbox.connect("brave-otter-k3f9")
+sandbox.resume()
+```
+
+[アイドル時間](/sandboxes#pause-when-idle)を設定すると、sandbox は自動で一時停止します。最初の支払いのあとは、有効期間の終わりに一時停止させることもできます。
+
+## スナップショットを作成する [#snapshot]
+
+必要なものを一度インストールしてスナップショットを作成すると、以後の sandbox をすべてそこから起動できます。sandbox は実行中である必要があり、作成後も動き続けます。この例は、`pip` が入っている `interpreter` テンプレートを使います。
+
+```ts
+await sandbox.process.exec('pip install polars');
+const snapshot = await sandbox.snapshot('ready-env');
+console.log(snapshot.id);
+```
+
+```python
+sandbox.process.exec_("pip install polars")
+snapshot = sandbox.snapshot("ready-env")
+print(snapshot["id"])
+```
+
+```bash
+lizard sandbox exec $SB -- pip install polars
+lizard sandbox snapshot $SB --name ready-env
+SNAP=snap-...   # the ID it prints
+```
+
+```bash tab=rest
+curl -X POST https://lizard.build/api/sandboxes/$SB/snapshot \
+  -H "Authorization: Bearer $LIZARD_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{"name": "ready-env"}'
+```
+
+> スナップショットを作成するときは、キーやログイン情報をディスクに残さないでください。復元できる人は全員、それを読めます。
+
+## スナップショットから sandbox を起動する [#restore]
+
+新しい sandbox のサイズは、別のサイズを選ばない限り最初の sandbox と同じです。SDK と CLI から起動した場合、有効期間はデフォルトで 5 分です。
+
+```ts
+const copy = await Sandbox.restore(snapshot.id, {
+  size: 'small',
+  timeoutMs: 600_000,
+});
+```
+
+```python
+copy = Sandbox.restore(
+    snapshot["id"],
+    size="small",
+    timeout_ms=600_000,
+)
+```
+
+```bash
+lizard sandbox restore $SNAP -s small --timeout 10m
+```
+
+```bash tab=rest
+curl -X POST https://lizard.build/api/sandboxes \
+  -H "Authorization: Bearer $LIZARD_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{"snapshotId": "snap-...", "projectId": "proj_123",
+       "size": "small", "timeoutMs": 600000}'
+```
+
+2026 年 11 月 11 日より前のスナップショットは、元と同じサイズでしか起動できません。
+
+新しい sandbox には、プロジェクトのデフォルトの[環境](/sandboxes/environments)が適用され、インターネットに制限なくアクセスできます。インターネットなしで復元するには、`lizard sandbox create --snapshot $SNAP -p my-project --no-internet` を使います。
+
+### スナップショットを復元できる人 [#who-can-restore-a-snapshot]
+
+ワークスペースのメンバーは全員、そのスナップショットを一覧表示、復元、削除できます。1 つのプロジェクトだけに追加された人ができるのは、一覧表示だけです。スナップショットは、作成したプロジェクトとリージョンで使えます。
+
+アカウント全体のスナップショットは、リージョンが同じなら、同じオーナーのすべてのワークスペースのすべてのプロジェクトで使えます。オンとオフを切り替えられるのは、作成した人とワークスペースのオーナーだけです。
+
+```ts
+await Sandbox.setSnapshotAccountWide(snapshot.id, true);
+```
+
+```python
+Sandbox.set_snapshot_account_wide(snapshot["id"], True)
+```
+
+```bash
+lizard sandbox snapshot-update $SNAP --account-wide
+```
+
+```bash tab=rest
+curl -X PATCH https://lizard.build/api/sandbox-snapshots/snap-... \
+  -H "Authorization: Bearer $LIZARD_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{"accountWide": true}'
+```
+
+### スナップショットを一覧表示、削除する [#list-and-delete-snapshots]
+
+スナップショットには、削除するまで料金がかかります。削除しても、そこから起動した sandbox は残ります。
+
+```ts
+const mine = await Sandbox.mySnapshots();
+await Sandbox.deleteSnapshot(snapshot.id);
+```
+
+```python
+mine = Sandbox.my_snapshots()
+Sandbox.delete_snapshot(snapshot["id"])
+```
+
+```bash
+lizard sandbox snapshots -p my-project
+lizard sandbox snapshot-rm $SNAP
+```
+
+```bash tab=rest
+curl https://lizard.build/api/projects/proj_123/snapshots \
+  -H "Authorization: Bearer $LIZARD_API_KEY"
+curl -X DELETE https://lizard.build/api/sandbox-snapshots/snap-... \
+  -H "Authorization: Bearer $LIZARD_API_KEY"
+```
+
+### ボリュームの扱い [#what-about-a-volume]
+
+スナップショットには、[Persistent Volume](/sandboxes/volumes) のファイルは保存されません。作成する前に、必要なファイルを `/workspace` から sandbox 自体のディスク（`/root` など）にコピーしてください。元の sandbox にボリュームがなかった場合は、復元時に `volumeId`（Python: `volume_id`）または `--volume` でボリュームを接続できます。
+
+## 実行中の sandbox をフォークする [#fork]
+
+フォークは、実行中の sandbox を新しい sandbox にコピーします。準備した 1 つの状態から、複数の解決策を試すときに使います。
+
+```ts
+const forks = await sandbox.fork({ count: 4, timeoutMs: 600_000 });
+for (const fork of forks) {
+  if (fork.sandbox) console.log(fork.sandbox.sandboxId);
+  else console.error(fork.error);
+}
+```
+
+```python
+for fork in sandbox.fork(count=4, timeout_ms=600_000):
+    if fork.sandbox:
+        print(fork.sandbox.sandbox_id)
+    else:
+        print(fork.error)
+```
+
+```bash
+lizard sandbox fork $SB -n 4 --timeout 600000   # milliseconds
+```
+
+```bash tab=rest
+curl -X POST https://lizard.build/api/sandboxes/$SB/fork \
+  -H "Authorization: Bearer $LIZARD_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{"count": 4, "timeoutMs": 600000}'
+```
+
+- **コピーされるもの:** ファイル、サイズ、変数、ネットワークルール、アイドル時間。
+- **コピーされないもの:** 実行中のプログラムと、有効期間の終わりに一時停止する設定。コピーは有効期間が終わると削除されます。
+- **有効期間:** 時間を指定しない場合、最初の sandbox に設定した有効期間が各コピーに適用され、コピー自身の起動時から数えます。
+- **上限:** 各コピーは起動 1 回として数えられ、プランの vCPU も使います。一部のコピーしか収まらない場合は、収まった分が返り、残りはそれぞれエラーになります。トライアルでは、フォーク全体が失敗します。
+
+## うまくいかないとき [#if-something-goes-wrong]
+
+| 表示される内容 | 対処 |
+|---|---|
+| 409 `Sandbox is paused; resume it first` | コマンドとファイル操作には、実行中の sandbox が必要。再開する |
+| 409 `The source sandbox must be running` | sandbox を再開してから、スナップショットを作成する |
+| 409 `SNAPSHOT_IN_PROGRESS`、または 429 `This project already has 2 snapshots being captured` | 作成中のスナップショットが完了するまで待ちます。Lizard が同時に作成するスナップショットは、1 つの sandbox につき 1 件、1 つのプロジェクトにつき 2 件までです。 |
+| 409 `Only a running sandbox can be forked` | sandbox を再開してから、フォークする |
+| 409 `A sandbox with a volume attached cannot be forked` | 必要な[ファイルをボリュームからコピー](#what-about-a-volume)し、スナップショットを作成して、必要な数だけ復元する |
+| 403 `SNAPSHOT_SCOPE` | スナップショットを作成したプロジェクトで復元するか、アカウント全体で使えるようにする |
+| 403 `ACCOUNT_SNAPSHOTS_NOT_ALLOWED` | スコープ制限のないキーを使ってください。アカウント全体のスナップショットにできるのは、作成した人とワークスペースのオーナーだけです。 |
+| 429 `SANDBOX_LIMIT_REACHED` | sandbox を一時停止または削除して vCPU を空ける。[上限](/platform/limits)を参照 |
+
+## 関連ページ [#related]
+
+- [Persistent Volumes](/sandboxes/volumes): どの sandbox が消えても残るファイル
+- [スケジュール](/sandboxes/schedules): 一時停止中の sandbox を決まった時刻や間隔で起こす
+- [テンプレートとサイズ](/sandboxes/templates): 起動元として選べるもの
+- [SDK リファレンス](/sandboxes/sdk-reference)と [CLI リファレンス](/cli/sandbox)

@@ -1,39 +1,62 @@
 ---
-description: "Current Sandboxes lifecycle caveats, deployment recovery limits, and build-setting precedence to check before relying on a workflow."
+title: "Known issues and limits of Lizard sandboxes and deploys"
+description: "What Lizard sandboxes, volumes, deploys and domains can't do today, and what to do instead: pause, fork, volumes, SSH, rollback, Dockerfiles, wildcards."
 ---
 
 # Known issues
 
-Check these limits before using Lizard: sandbox pause and expiration, redeploys that are not rollbacks, Dockerfile precedence, and fixed issues with the date they were verified. A fix under review may not yet apply to a running service.
+What Lizard can't do today, and what to do instead. Amounts, such as vCPU at once, are in [Limits](/platform/limits).
 
-## Sandbox pause and expiration
+## Sandboxes [#sandboxes]
 
-`connect` does not resume a paused or stopped sandbox, and fork returns HTTP 409 when a volume is attached; see the sandbox [lifecycle](/sandboxes#lifecycle).
+| What you may meet | What to do |
+|---|---|
+| `connect` does not wake a paused sandbox. It only reads its state | Call `resume` first |
+| A pause ends all processes and network connections. Files stay | Start your servers again after a resume |
+| If a pause fails, the sandbox keeps running and costs money | Read the reason in `pauseError`, then pause again or delete it |
+| You can fork only a running sandbox without a volume. With one, you get 409 | [Take a snapshot](/sandboxes/pause-snapshot-fork), or copy the files |
+| You can't upload your own template image | Install your tools in a sandbox and take a snapshot |
+| `lizard sandbox ssh` opens a shell but does not speak the SSH protocol. `ssh`, `scp` and port forwarding don't work | Use [file commands](/sandboxes/commands-and-files) and [preview URLs](/sandboxes/preview-urls) |
 
-Pausing ends running processes and closes open network connections. If a pause fails, the sandbox keeps running and reports the reason in `pauseError`.
+## Volumes [#volumes]
 
-A pause keeps the whole disk. After a stop (kill or expiration), only files on an attached Persistent Volume at `/workspace`, or in a snapshot you took, remain; a snapshot holds the whole disk. Volumes use node-local storage; export files that must survive node loss. See [storage and billing](/sandboxes#storage-and-billing).
+> A Persistent Volume lives on the disk of one server. If that server is lost, its files are lost too. Keep a copy of files you can't replace somewhere else, for example in [Managed Object Storage](/addons/storage).
 
-## Redeploy is not rollback
+- You can attach a Persistent Volume to a sandbox only when you create the sandbox, and one sandbox can use it at a time.
+- To share files between running sandboxes, use a [Shared Volume](/sandboxes/shared-volumes).
 
-`lizard redeploy` builds the selected source again with the current configuration. It does not select a previous build. A failed build and a failed start have different effects; inspect the active service and its logs before choosing a recovery step. Do not assume every runtime keeps the old release serving through a failed start.
+## Deploys [#deploys]
 
-## Dockerfile precedence
+### There is no rollback to an older build
 
-Explicit build or start commands take priority over a repository Dockerfile. Clear those overrides when selecting `dockerfilePath`. A settings update can itself start a build, so check events before sending another redeploy. See [Dockerfile troubleshooting](/deploy/troubleshooting/incomplete-dockerfile).
+`lizard redeploy` builds your source again with the settings of today. To go back, revert the commit and push, or upload the old version with `lizard up`.
 
-## Templates and MCP
+What a failed deploy does to the version that runs now:
 
-Template availability depends on the region and pool capacity, and the public CLI does not provide a custom-template upload flow. Check tool versions inside your sandbox. The catalog is in [runtime and templates](/sandboxes#runtime-and-templates).
+| What failed | Web app without a volume | Worker, or app with a volume |
+|---|---|---|
+| The build | Keeps running | Keeps running |
+| The start | Keeps running | Stops. It is down until you deploy a version that starts |
 
-Lizard Skill uses Lizard CLI and does not expose an MCP transport. For MCP clients, use the hosted Lizard MCP server; see [Lizard MCP](/agents#lizard-mcp). Hosting your own remote MCP server is a separate application deployment; see the [guide](/guides/deploy-mcp-server).
+### Build commands win over a Dockerfile
 
-## Service port changes: fixed and verified on 2026-09-09
+If a service has its own build or start command, Lizard uses it and ignores the `Dockerfile` in the repository. To build from the Dockerfile, clear these commands. If you set `dockerfilePath`, the image comes from that file, and a start command still replaces its `CMD`. See [Deploy with a Dockerfile](/deploy/dockerfile).
 
-The September 7 check found HTTP 503 after changing an upload service from port `3000` to `80`, despite a ready process. The production fix now applies the chosen port to the running service and preserves an explicit port during upload and rebuild. A live port-change check passed on September 9. Check the public URL after a deployment as well as the service state.
+### A settings change can start a build
 
-## Upload archives and failed-build exit codes: fixed
+Changing the repository, branch or build settings of a running service can start a build by itself. Check `lizard events` before you run `lizard redeploy`, or you may build twice.
 
-Lizard CLI 0.3.95 excludes macOS `._*` metadata entries from source uploads and returns a nonzero exit code for failed cloud builds. Update older CLI versions; `COPYFILE_DISABLE` is no longer needed. The [framework checks](/framework-guides/validation) cover uploads from macOS with the current CLI.
+## Domains [#domains]
 
-A successful build alone does not prove the app works. Check the public URL, routes, forms, and data operations after deployment.
+Lizard does not support wildcard domains such as `*.example.com`. [Add each name](/networking) by itself.
+
+## Report a problem
+
+If something fails that is not on this page, [open a ticket](/platform/support).
+
+## Related
+
+- [Limits](/platform/limits): sizes, lifetimes and what each plan allows
+- [Backups and recovery](/platform/storage-and-recovery): what is kept, and what you must back up
+- [Fix a failed deploy](/deploy/troubleshooting): from the error to the fix
+- [GitHub Actions troubleshooting](/ci/troubleshooting): jobs that wait or fail

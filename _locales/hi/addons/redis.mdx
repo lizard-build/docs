@@ -1,91 +1,111 @@
 ---
-title: "Managed Redis: कनेक्शन URL और ड्यूरेबिलिटी"
-description: "कैशिंग, क्यू, रेट लिमिटिंग और pub/sub के लिए Lizard पर Redis 8 इंस्टेंस जोड़ें, उसे रेफरेंस से कनेक्ट करें, और जानें कि मेमोरी खत्म होने पर क्या होता है।"
+title: "Managed Redis: कैश, कतार और सेशन"
+description: "Lizard पर Redis बनाएँ, Node.js या Python ऐप को रेफ़रेंस से कनेक्ट करें, उसे कैश या कतार के रूप में इस्तेमाल करें और जानें कि डेटा कब खो सकता है।"
 ---
 
 # Managed Redis
 
-Lizard पर Managed Redis कैशिंग, क्यू, रेट लिमिटिंग और pub/sub के लिए एक Redis सर्वर है। नए इंस्टेंस डिफ़ॉल्ट रूप से Redis 8 पर चलते हैं। इसे `lizard add redis` से जोड़ें; आपकी सर्विसेज़ `${{redis.REDIS_PRIVATE_URL}}` जैसे रेफरेंस के ज़रिए `REDIS_PRIVATE_URL` या `REDIS_URL` पढ़ती हैं। इसमें न कोई eviction policy है और न append-only file, इसलिए इसमें सिर्फ़ वही डेटा रखें जिसे आप दोबारा बना सकते हैं। ओवरव्यू और कीमतों के लिए [Managed Redis पेज](https://lizard.build/hi/redis) देखें।
+कैश, कतार, रेट लिमिट या सेशन के लिए अपने प्रोजेक्ट में Redis बनाएँ। आपको [Lizard CLI](/install) और ऐसा प्रोजेक्ट चाहिए जिसमें एक ऐप हो, यहाँ उसका नाम `web` है।
 
-<span id="provision" />
+> रीस्टार्ट होने या मेमोरी खत्म होने पर Redis से सबसे नया लिखा हुआ डेटा खो सकता है। जो डेटा खोना नहीं चाहिए, उसे [Managed Postgres](/addons/postgres) में रखें।
 
-## प्रोविज़न
+## 1. Redis बनाएँ [#1-create-it]
 
 ```bash
 lizard add redis
 ```
 
-पहले Redis ऐडऑन का नाम `redis` होता है, इसलिए `${{redis.REDIS_URL}}` तुरंत काम करता है।
+पहले वाले का नाम `redis` होता है और उसमें Redis 8 चलता है, `us-east-1` में, जब तक आप `--region` न दें।
 
-<span id="environment-variables" />
-
-## एनवायरनमेंट वेरिएबल्स
-
-| वेरिएबल | विवरण |
-|----------|-------------|
-| `REDIS_URL` | पब्लिक एंडपॉइंट के ज़रिए पूरा कनेक्शन स्ट्रिंग (`redis://…`) |
-| `REDIS_PRIVATE_URL` | प्रोजेक्ट के प्राइवेट नेटवर्क के ज़रिए कनेक्शन स्ट्रिंग (`<name>.lizard.internal:6379`) |
-
-दोनों स्ट्रिंग `redis://default:<password>@<host>:<port>` फ़ॉर्मेट में होते हैं। प्राइवेट स्ट्रिंग सिर्फ़ उसी प्रोजेक्ट और उसी रीजन की सर्विसेज़ से काम करता है; [प्राइवेट नेटवर्किंग](/networking#private-networking) देखें। किसी दूसरे रीजन की सर्विस को `REDIS_URL` का उपयोग करना होगा; उसे प्राइवेट URL देने के लिए Redis को उसी के रीजन में `lizard add redis --region <code>` से बनाएँ। `<name>` वह नाम है जो प्राइवेट एड्रेस मिलते समय ऐडऑन का था; पहले ऐडऑन के लिए यह `redis` है। नाम बदलने से यह नहीं बदलता।
-
-<span id="connect-a-service" />
-
-## सर्विस कनेक्ट करें
+## 2. अपना ऐप कनेक्ट करें [#2-connect-your-app]
 
 ```bash
-lizard secrets set REDIS_URL='${{redis.REDIS_PRIVATE_URL}}' --service api
-lizard redeploy --service api
+lizard secrets set REDIS_URL='${{redis.REDIS_PRIVATE_URL}}' --service web
 ```
 
-रेफरेंस डिप्लॉय के समय रिज़ॉल्व होता है; कंज्यूमर सर्विसेज़ को अपने अगले डिप्लॉय पर ऐडऑन की मौजूदा वैल्यू मिलती हैं। प्रोजेक्ट के बाहर या किसी दूसरे रीजन के क्लाइंट के लिए `REDIS_URL` का उपयोग करें। प्रोजेक्ट की हर सर्विस को ऐडऑन का पब्लिक `REDIS_URL` सबसे कम प्राथमिकता पर भी मिलता है; स्पष्ट रेफरेंस इसे ओवरराइड करता है।
+इससे `web` ऐप को प्राइवेट एड्रेस मिलता है और वह रीस्टार्ट होता है। उसे अपने कोड में पढ़ें। Node.js और Python, दोनों में पैकेज का नाम `redis` है:
 
-<span id="does-managed-redis-keep-data" />
+```ts
+import { createClient } from 'redis';
 
-## क्या Managed Redis डेटा सुरक्षित रखता है?
+const redis = createClient({ url: process.env.REDIS_URL });
+await redis.connect();
+await redis.set('greeting', 'hello', { EX: 60 });
+console.log(await redis.get('greeting'));
+```
 
-Managed Redis हाल में लिखा गया डेटा खो सकता है। इसमें न कोई eviction policy है और न append-only file। अगर इसकी मेमोरी खत्म हो जाती है, तो इंस्टेंस रीस्टार्ट हो जाता है और हाल में लिखा गया डेटा खो सकता है। इसमें वही डेटा रखें जिसे आप दोबारा बना सकते हैं, और जो डेटा आप खो नहीं सकते, उसे [Managed Postgres](/addons/postgres) में रखें।
+```python
+import os
+import redis
 
-<span id="common-uses" />
+r = redis.from_url(os.environ["REDIS_URL"], decode_responses=True)
+r.set("greeting", "hello", ex=60)
+print(r.get("greeting"))
+```
 
-## आम उपयोग
-
-- **कैश**: कंप्यूट किए गए नतीजों को रिक्वेस्ट के हिसाब से key बनाकर स्टोर करें।
-- **क्यू / वर्कर**: Redis को [वर्कर-मोड सर्विस](/deploy/workers) के साथ जोड़ें, जो जॉब्स प्रोसेस करती है। [क्यू कंज्यूमर चलाएँ](/deploy/workers#run-a-queue-consumer) गाइड में redis-worker उदाहरण स्टेप-बाय-स्टेप समझाया गया है।
-- **रेट लिमिटिंग / सेशन**: सभी [रेप्लिका](/deploy/scaling) के बीच तेज़ शेयर्ड स्टेट।
+## 3. उसे अपने कंप्यूटर से खोलें [#3-open-it-from-your-computer]
 
 ```bash
-# A worker that drains a Redis queue
-lizard add -r your-org/worker -n jobs --no-deploy
-lizard service set jobs --set containerPort=0
+lizard run --service redis -- sh -c 'redis-cli -u "$REDIS_URL"'
+```
+
+इसके लिए आपके कंप्यूटर पर `redis-cli` चाहिए। डैशबोर्ड में डेटाबेस खोलकर उसकी कीज़ देखें।
+
+## कौन सा एड्रेस इस्तेमाल करूँ? [#which-address-do-i-use]
+
+| वेरिएबल | कहाँ से काम करता है | रूप |
+|---|---|---|
+| `REDIS_PRIVATE_URL` | उसी प्रोजेक्ट और रीजन की सर्विस से | `redis://default:…@redis.lizard.internal:6379` |
+| `REDIS_URL` | कहीं से भी | `redis://default:…@<host>:<port>` |
+
+Lizard पर Redis TLS इस्तेमाल नहीं करता, इसलिए `rediss://` से शुरू होने वाला URL काम नहीं करता। प्राइवेट एड्रेस को प्राथमिकता दें: उसका ट्रैफ़िक Lizard के नेटवर्क के अंदर रहता है।
+
+## इसे कतार के रूप में इस्तेमाल करें [#use-it-as-a-queue]
+
+कतार से जॉब लेने वाले प्रोसेस को [वर्कर](/deploy/workers) के रूप में चलाएँ, यानी बिना पोर्ट की सर्विस:
+
+```bash
+lizard add --service jobs
 lizard secrets set REDIS_URL='${{redis.REDIS_PRIVATE_URL}}' --service jobs
-lizard redeploy --service jobs
+lizard up --service jobs --port 0
 ```
 
-<span id="browse-keys" />
+ऐसे एक छोटे प्रोसेस का कोड [कतार के उदाहरण](/deploy/workers#example-a-redis-queue) में है।
 
-## Keys ब्राउज़ करें
+## मेमोरी भर जाए तो क्या होता है? [#what-happens-when-memory-is-full]
 
-keys और उनकी वैल्यू देखने के लिए डैशबोर्ड (`lizard open`) में **Redis ब्राउज़र** खोलें। ऐडऑन की कनेक्शन वैल्यू के साथ लोकल एक्सेस के लिए:
+Redis में eviction policy नहीं है: वह जगह बनाने के लिए पुरानी कीज़ नहीं हटाता। जब वह अपनी मेमोरी की सीमा पार करता है, जो शुरू में 4 GB है, तो वह डिस्क पर रखे अपने पिछले स्नैपशॉट से रीस्टार्ट होता है, और उस स्नैपशॉट के बाद लिखा डेटा खो जाता है। इससे बचने के दो तरीके हैं:
 
-```bash
-lizard run --service redis -- sh -c 'exec redis-cli -u "$REDIS_URL"'
+- कैश में रखी सभी कीज़ को लाइफ़टाइम दें, जैसे ऊपर `EX: 60` देता है।
+- मेमोरी पर `lizard metrics --service redis` से नज़र रखें। पेड प्लान पर उसे `lizard scale --service redis --memory 8192` से बढ़ा सकते हैं।
+
+Redis अपने डिफ़ॉल्ट नियमों से स्नैपशॉट सेव करता है और append-only file नहीं रखता, इसलिए किसी भी समय रीस्टार्ट होने पर सबसे नया लिखा डेटा खो सकता है।
+
+## वर्शन चुनें [#choose-the-version]
+
+CLI Redis 8 बनाता है। 7 या 7.4 के लिए REST API इस्तेमाल करें। `PROJECT_ID` वह `projectId` है जो `lizard status --json` [लिंक किए फ़ोल्डर](/cli/projects#lizard-link) में दिखाता है।
+
+```bash tab=rest
+curl -X POST https://lizard.build/api/projects/$PROJECT_ID/addons \
+  -H "Authorization: Bearer $LIZARD_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{"type": "redis", "config": {"version": "7.4"}}'
 ```
 
-<span id="grow-storage" />
+डैशबोर्ड Redis 7 बनाता है।
 
-## स्टोरेज बढ़ाएँ
+## अगर कुछ गड़बड़ हो [#if-something-goes-wrong]
 
-```bash
-lizard scale --service redis --storage 4096
-```
+| क्या दिखता है | क्या करें |
+|---|---|
+| `ENOTFOUND redis.lizard.internal` | प्राइवेट एड्रेस सिर्फ़ उसी प्रोजेक्ट और रीजन की सर्विस से काम करता है। `REDIS_URL` इस्तेमाल करें। |
+| `NOAUTH Authentication required` | पासवर्ड नहीं दिया गया। वेरिएबल का पूरा URL इस्तेमाल करें। |
+| कीज़ गायब हैं | वे एक्सपायर हो गईं, या Redis रीस्टार्ट हुआ। `lizard logs --service redis` में रीस्टार्ट ढूँढें, और मेमोरी जाँचें। |
+| `Storage resize must grow the volume` | डिस्क पहले से 1 GB की है। 2048 या उससे ज़्यादा चुनें। |
 
-स्टोरेज सिर्फ़ बढ़ाया जा सकता है, घटाया नहीं जा सकता। साइज़ 512, 1024, 2048, 4096, 8192 या 16384 MB हो सकते हैं। वॉल्यूम बढ़ाने पर Redis तब तक बंद रहता है जब तक Lizard उसका डेटा बड़े वॉल्यूम में कॉपी नहीं कर लेता, फिर उसे दोबारा चालू कर दिया जाता है, इसलिए थोड़ी देर के आउटेज के लिए तैयार रहें। पॉज़ किए गए इंस्टेंस का साइज़ बदलने से पहले उसे [`lizard resume`](/cli/pause) से फिर से चालू करें।
+## ये भी देखें [#related]
 
-<span id="see-also" />
-
-## यह भी देखें
-
-- [Managed ऐडऑन](/addons): नामकरण, रेफरेंस और डैशबोर्ड ब्राउज़र।
-- [बैकग्राउंड वर्कर्स](/deploy/workers): Redis को क्यू से जॉब्स लेने वाले वर्कर के साथ जोड़ना।
-
-`lizard run --service redis` ऐडऑन की पब्लिक कनेक्शन वैल्यू के साथ कमांड आपकी मशीन पर शुरू करता है। `redis-cli` को अपनी मशीन पर इंस्टॉल करें।
+- [वर्कर](/deploy/workers): कतार से जॉब लेने वाला प्रोसेस चलाएँ।
+- [डेटाबेस](/addons): नाम, साइज़ और एड्रेस।
+- [वेरिएबल्स](/variables): रेफ़रेंस कैसे काम करते हैं।
+- [स्केलिंग और रीजन](/deploy/scaling): स्लीप, पॉज़ और मेमोरी।

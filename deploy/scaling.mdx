@@ -1,89 +1,102 @@
 ---
-title: "Scale a service: replicas, CPU and memory"
-description: "Add replicas or raise CPU and memory for a service, grow addon storage, or let a service sleep when idle or pause it. Allowed ranges and how to verify a change."
+title: "Scale apps: replicas, CPU, memory, sleep and regions"
+description: "Add replicas, change CPU and memory, let an app sleep when nobody uses it, pause it, and pick a region for apps and databases on Lizard. With the limits."
 ---
 
-# Scaling
+# Scaling and regions
 
-Use `lizard scale` to add service replicas, raise CPU or memory, or grow addon storage. To scale a service to zero, let it [sleep when idle](#sleep-when-idle) or [pause it](#pause-a-service).
-
-## Scale a service
+An app starts with one replica, up to 4 vCPU and 4 GB of memory. Change that with one command:
 
 ```bash
-lizard scale --service api --replicas 3
-lizard scale --service api --cpu 2 --memory 2048
+lizard scale --service web --replicas 3
+lizard scale --service web --cpu 2 --memory 2048
 ```
 
-| Flag | Applies to | Allowed values |
-|------|-----------|----------------|
-| `--replicas <n>` | apps | `1` up to your plan's [limit](/platform/limits#applications): `1` during the trial, `5` on every paid plan and Enterprise |
-| `--cpu <cores>` | apps and addons | whole cores: `1`, `2`, `3`, `4` |
-| `--memory <mb>` | apps and addons | `128` to `8192` MB (1 MB steps) |
-| `--storage <mb>` | **addons only**, grow-only | `512`, `1024`, `2048`, `4096`, `8192`, `16384` |
+You pay for the CPU and memory the app uses, not for its limits. See [Plans and billing](/platform/billing).
 
-You can combine flags in a single command. Replica changes roll out without a rebuild. CPU and memory changes restart the service with the new limits.
+## Limits you can set
 
-## Horizontal scaling
+| Flag | Values | What happens |
+|---|---|---|
+| `--replicas` | 1 to 5; 1 during the trial | New copies start, no rebuild |
+| `--cpu` | 1, 2, 3 or 4 vCPU | The app restarts |
+| `--memory` | 128 to 8192 MB | The app restarts |
+| `--storage` | 512, 1024, 2048, 4096, 8192 or 16384 MB | Databases only. It can grow, never shrink |
 
-Run multiple replicas of an app behind the load balancer:
+During the trial, an app can use up to 2 vCPU and 4 GB. [Limits](/platform/limits) has the numbers for each plan. In the dashboard, use **Settings → Resources & Replicas**.
 
-```bash
-lizard scale --service api --replicas 5
-```
+## Run several replicas
 
-Each replica is its own pod. Make sure your app is stateless (store state in [Managed Postgres](/addons/postgres), [Managed Redis](/addons/redis), or [Managed Object Storage](/addons/storage)) so replicas are interchangeable.
+Lizard spreads requests over all replicas. Any replica may get the next request, so keep sessions and files outside the app: in [Managed Postgres](/addons/postgres), [Managed Redis](/addons/redis) or [Managed Object Storage](/addons/storage). Databases run as one copy and have no `--replicas`.
 
-## Vertical scaling
-
-Give a single replica more resources:
-
-```bash
-lizard scale --service api --cpu 4 --memory 8192
-```
-
-## Growing addon storage
-
-You can grow addon data volumes, but you cannot shrink them:
-
-```bash
-lizard scale --service postgres --storage 8192
-```
+A replica change is not a deploy, so it does not show in the deploy list. `lizard events --service web` shows the replicas that run now.
 
 ## Sleep when idle
 
-`lizard sleep --on` lets a web service sleep when it gets no traffic and wake on the next request in about a second. By default it sleeps after 10 minutes without traffic; set 5 to 1440 minutes with `--idle`. Turning it on restarts the service once. It works only for a service with a port and one replica, so not for workers. Managed Postgres and Managed Redis can sleep too.
+An app that sleeps uses no CPU or memory until the next request.
 
 ```bash
-lizard sleep --on --idle 30 --service api
-lizard sleep --off --service api    # always on
+lizard sleep --on --idle 30 --service web
+lizard sleep --off --service web
 ```
 
-See [`lizard sleep`](/cli/sleep).
+`--idle` is the time without traffic in minutes, from 5 to 1440. The default is 10. The next request wakes the app in about a second, with its memory as it was. Turning sleep on can restart the app once.
 
-## Pause a service
+- The app needs a port and exactly one replica.
+- An open connection, such as a WebSocket, keeps it awake.
+- Timers and cron jobs inside the app do not run while it sleeps.
+- Managed Redis and Managed Postgres 14 or newer can sleep too.
 
-`lizard pause` stops a service or database without deleting it: it scales to zero and keeps its URL, password, settings and data. `lizard resume` starts it again. A paused GitHub service ignores pushes until you resume it.
+In the dashboard, this is **Settings → Serverless**.
+
+## Pause an app
+
+Pause stops an app or a database until you start it again. Its URL, settings and password stay, and so does all data in a database or on a [volume](/deploy/volumes). Other files the app wrote are gone.
 
 ```bash
-lizard pause api
-lizard resume api
+lizard pause web
+lizard resume web
 ```
 
-To pause every service in a project or workspace, use `lizard project pause` or `lizard workspace pause`. See [`lizard pause`](/cli/pause).
+A paused app answers with HTTP 503, and a paused database refuses connections. Pushes to GitHub do not deploy a paused app. You do not pay for CPU and memory, but stored data is still billed.
 
-## Verifying
+`lizard project pause` pauses all apps, databases and sandboxes of a project. The owner of a workspace can pause all its projects with `lizard workspace pause <name-or-id>`. Both print what they skipped, such as storage buckets and services that are deploying.
+
+## Pick a region [#regions]
 
 ```bash
-lizard ps                 # replica status + URL
-lizard events             # deploy history + current replicas
-lizard metrics            # live CPU / memory / network / disk
-lizard metrics --cost     # cost instead of metrics
+lizard regions
 ```
 
-A replica change creates no deploy, so `lizard events` doesn't list it; check the Replicas table instead.
+| Code | Where |
+|---|---|
+| `us-east-1` | US East, the default |
+| `eu-west-lim-a` | EU West |
 
-## See also
+Pass the code when you create a service or a database:
 
-- [Observability → Metrics](/observability/metrics): resource and cost monitoring.
-- [`lizard scale`](/cli/scale): the full command reference.
-- [How to estimate CaaS cost](https://lizard.build/blog/container-as-a-service#how-to-estimate-caas-cost): which meters to compare when estimating a bill.
+```bash
+lizard up --service web --region eu-west-lim-a
+lizard add postgres --region eu-west-lim-a
+```
+
+Put an app and its database in the same region: queries are faster, and the [private network](/networking#private-network) works only inside one region.
+
+You cannot move a service to another region. Create it again in the new region, copy the data, attach your own domain there with `--force` and [update its DNS record](/networking#add-your-own-domain). The `onlizard.com` address does not move.
+
+## If something goes wrong
+
+| You see | Do this |
+|---|---|
+| `Your plan allows up to …` | Use fewer replicas, or [change the plan](/platform/billing). |
+| `Sleep is only available for single-replica apps` | `lizard scale --service web --replicas 1` first. |
+| `Sleep needs an app with a port` | A [worker](/deploy/workers) cannot sleep. Pause it instead. |
+| `The app is paused: resume it first` | `lizard resume web`, then try again. |
+| `Unknown region` | Use a code from `lizard regions`. |
+| The app stops when it needs more memory | Raise `--memory`, or look for the leak in [the metrics](/observability#metrics). |
+
+## Related
+
+- [`lizard scale`](/cli/apps#lizard-scale), [`lizard sleep`](/cli/apps#lizard-sleep) and [`lizard pause`](/cli/apps#lizard-pause): every option.
+- [Logs and metrics](/observability): see what the app uses before you change it.
+- [Limits](/platform/limits): what each plan allows.

@@ -1,120 +1,139 @@
 ---
 title: "Managed Object Storage: S3-kompatible Buckets"
-description: "S3-kompatibler Objektspeicher für Uploads, Assets und Backups. Mit lizard add s3 erstellen Sie einen privaten Standard-Bucket samt Verbindungsvariablen."
+description: "S3-kompatiblen Bucket auf Lizard anlegen, Dateien mit TypeScript, Python oder CLI hochladen, private Dateien per Link teilen und einen Bucket öffentlich machen."
 ---
-
-<span id="managed-object-storage" />
 
 # Managed Object Storage
 
-Managed Object Storage auf Lizard (lizard.build) ist S3-kompatibler Speicher für Uploads, Assets und Backups. `lizard add s3` erstellt ihn mit einem **privaten Bucket namens `default`** und fünf Variablen, von `S3_ENDPOINT` bis `S3_REGION`, die jedes AWS SDK mit Path-Style-Adressierung verwenden kann. Jedes Managed Object Storage-Add-on kann bis zu 16 GiB speichern, und Sie zahlen für die gespeicherten Bytes. Um Dateien ohne Authentifizierung bereitzustellen, machen Sie den Bucket im S3-Browser des Dashboards öffentlich. Einen Überblick und die Preise finden Sie auf der [Seite zu Managed Object Storage](https://lizard.build/de/object-storage).
+Speichern Sie Uploads, Bilder, Exporte und Backups in einem S3-kompatiblen Bucket. Er funktioniert mit den AWS SDKs. Sie brauchen [Lizard CLI](/install) und ein Projekt mit einer App, die hier `web` heißt.
 
-<span id="provision" />
-
-## Bereitstellen
+## 1. Speicher anlegen [#1-create-the-storage]
 
 ```bash
 lizard add s3
 ```
 
-Das erste S3-Add-on heißt `s3`, daher funktionieren `${{s3.S3_ENDPOINT}}` und ähnliche sofort.
+Sie bekommen einen Speicher mit dem Namen `s3` und einem privaten Bucket, `default`.
 
-<span id="environment-variables" />
-
-## Umgebungsvariablen
-
-| Variable | Beschreibung |
-|----------|-------------|
-| `S3_ENDPOINT` | S3-kompatible Endpoint-URL |
-| `S3_DEFAULT_BUCKET` | Der automatisch erstellte Bucket-Name (`default`) |
-| `S3_ACCESS_KEY_ID` | Access Key |
-| `S3_SECRET_ACCESS_KEY` | Secret Key |
-| `S3_REGION` | Region |
-
-<span id="connect-a-service" />
-
-## Einen Service verbinden
+## 2. App verbinden [#2-connect-your-app]
 
 ```bash
 lizard secrets set \
   S3_ENDPOINT='${{s3.S3_ENDPOINT}}' \
+  S3_REGION='${{s3.S3_REGION}}' \
   S3_DEFAULT_BUCKET='${{s3.S3_DEFAULT_BUCKET}}' \
   S3_ACCESS_KEY_ID='${{s3.S3_ACCESS_KEY_ID}}' \
   S3_SECRET_ACCESS_KEY='${{s3.S3_SECRET_ACCESS_KEY}}' \
-  S3_REGION='${{s3.S3_REGION}}' \
-  --service api
-lizard redeploy --service api
+  --service web
 ```
 
-<span id="using-an-aws-sdk" />
+Die App `web` startet mit den fünf Variablen neu.
 
-## Verwendung mit einem AWS SDK
+## 3. Datei hochladen [#3-upload-a-file]
 
-Der Endpoint ist S3-kompatibel. Setzen Sie **path-style**-Adressierung:
+Installieren Sie `@aws-sdk/client-s3` für Node.js oder `boto3` für Python. Schalten Sie Adressen im Path-Style ein, wie unten. Sonst setzt das Node.js-SDK den Bucket in den Hostnamen, und Anfragen schlagen fehl. Die Beispiele laden die Datei `june.pdf` aus dem aktuellen Ordner hoch:
 
 ```ts
-import { S3Client } from "@aws-sdk/client-s3";
+import { readFile } from 'node:fs/promises';
+import { PutObjectCommand, S3Client } from '@aws-sdk/client-s3';
 
 const s3 = new S3Client({
   endpoint: process.env.S3_ENDPOINT,
   region: process.env.S3_REGION,
-  forcePathStyle: true, // required
+  forcePathStyle: true,
   credentials: {
     accessKeyId: process.env.S3_ACCESS_KEY_ID!,
     secretAccessKey: process.env.S3_SECRET_ACCESS_KEY!,
   },
 });
+
+await s3.send(new PutObjectCommand({
+  Bucket: process.env.S3_DEFAULT_BUCKET,
+  Key: 'reports/june.pdf',
+  Body: await readFile('june.pdf'),
+  ContentType: 'application/pdf',
+}));
 ```
 
-<span id="public-files" />
+```python
+import os
+import boto3
+from botocore.config import Config
 
-## Öffentliche Dateien
+s3 = boto3.client(
+    "s3",
+    endpoint_url=os.environ["S3_ENDPOINT"],
+    region_name=os.environ["S3_REGION"],
+    aws_access_key_id=os.environ["S3_ACCESS_KEY_ID"],
+    aws_secret_access_key=os.environ["S3_SECRET_ACCESS_KEY"],
+    config=Config(s3={"addressing_style": "path"}),
+)
 
-Buckets sind standardmäßig privat. Objekte in einem Bucket, den Sie **öffentlich** machen, werden ohne Authentifizierung auf zwei Arten bereitgestellt:
-
-1. **Gateway-URL** (im Dashboard angezeigt):
-   ```
-   https://s3-<region>.onlizard.com/<addonId>/<bucket>/<key>
-   ```
-   `<region>` ist der Wert von `S3_REGION` (`eu-west-1` oder `us-east-1`).
-2. **Plattform-Proxy** (der Dashboard-Host, mit langlebigen unveränderlichen Cache-Headern):
-   ```
-   <dashboard-host>/api/s3/<addonId>/public/<bucket>/<key>
-   ```
-
-Sobald Sie den Bucket `default` öffentlich machen, werden seine Objekte bereitgestellt unter:
-
+s3.upload_file(
+    "june.pdf",
+    os.environ["S3_DEFAULT_BUCKET"],
+    "reports/june.pdf",
+    ExtraArgs={"ContentType": "application/pdf"},
+)
 ```
-<dashboard-host>/api/s3/<addonId>/public/default/<key>
-```
-
-Der S3-Browser hat für jeden Bucket zwei Schalter. **Öffentliche Ansicht** (Public view) lässt jeden die Objekte lesen. **Öffentliches Bearbeiten** (Public edit) lässt jeden Objekte hochladen und löschen. Schalten Sie es also nur für einen Bucket ein, den jeder ändern darf.
-
-Um ein einzelnes Objekt aus einem privaten Bucket für eine Weile zu teilen, geben Sie einen temporären Link aus. Er funktioniert ohne Zugangsdaten, bis er abläuft (standardmäßig nach einer Stunde, höchstens nach 7 Tagen):
 
 ```bash
-lizard s3 url report.pdf --expires 86400
+lizard s3 upload june.pdf --key reports/june.pdf
+lizard s3 list --prefix reports/
 ```
 
-Presigned URLs aus einem AWS SDK funktionieren ebenfalls.
+Im Dashboard öffnen Sie den Speicher, um Dateien hochzuladen, herunterzuladen und zu löschen und um weitere Buckets anzulegen.
 
-<span id="browse-objects" />
+## Einzelne private Datei teilen [#share-one-private-file]
 
-## Objekte durchsuchen
+Erstellen Sie einen Link, der ohne Schlüssel funktioniert, bis er abläuft. Mit der CLI:
 
-Öffnen Sie den **S3-Browser** im Dashboard (`lizard open`), um Objekte hochzuladen und zu löschen, Ordner zu erstellen und Buckets öffentlich oder privat zu machen. In der CLI lädt `lizard s3 upload <file>` eine Datei hoch, `lizard s3 list` listet Objekte auf und `lizard s3 url <key>` gibt einen temporären Link aus; siehe [`lizard s3`](/cli/s3).
+```bash
+lizard s3 url reports/june.pdf --expires 86400
+```
 
-> **Bucket-ACL-Änderungen** (einen Bucket öffentlich/privat machen) sind in der CLI noch nicht verfügbar — verwalten Sie sie im Dashboard.
+Die Zeit ist in Sekunden angegeben: eine Stunde, wenn Sie sie weglassen, höchstens sieben Tage. Auch Presigned URLs aus einem AWS SDK funktionieren.
 
-<span id="storage-limit" />
+## Bucket öffentlich machen [#make-a-bucket-public]
 
-## Speicherlimit
+Öffnen Sie im Dashboard den Speicher und schalten Sie **Öffentliche Ansicht** für den Bucket ein. Dann kann jeder seine Dateien hier lesen:
 
-Jedes Managed Object Storage-Add-on kann bis zu 16 GiB an Objekten speichern, zusammen für seinen Bucket `default` und alle weiteren, die Sie anlegen. Ein weiteres Add-on (`lizard add s3`) hat eigene 16 GiB. Sie zahlen für gespeicherte Bytes, nicht für eine reservierte Größe; `lizard scale --storage` ändert dieses Limit nicht.
+```text
+https://s3-us-east-1.onlizard.com/<storage-id>/default/reports/june.pdf
+```
 
-<span id="see-also" />
+Das ist der Wert von `S3_ENDPOINT`, dann der Bucket, dann der Schlüssel der Datei. Für Bilder auf einer Website verwenden Sie stattdessen `https://lizard.build/api/s3/<storage-id>/public/default/<key>`: Browser dürfen eine Datei von dieser Adresse ein Jahr lang behalten. Geben Sie einer geänderten Datei deshalb einen neuen Namen.
 
-## Siehe auch
+> Mit **Öffentliches Bearbeiten** kann jeder Dateien hochladen und löschen. Lassen Sie es ausgeschaltet, außer Sie wollen genau das.
 
-- [Managed Addons](/addons) — Benennung, Referenzen und die Dashboard-Browser.
-- [Service-übergreifende Referenzen](/variables/references) — Referenzsyntax und Auflösung.
+Die CLI hat dafür keinen Befehl. In der REST API ist `acl` entweder `private`, `public-read` oder `public-read-write`. `lizard status --json` gibt die `projectId` in einem [verknüpften Ordner](/cli/projects#lizard-link) aus, und `lizard service show s3` gibt die `id` des Speichers aus.
+
+```bash tab=rest
+curl -X PUT \
+  "https://lizard.build/api/projects/$PROJECT_ID/addons/$S3_ID/s3/buckets/default/acl" \
+  -H "Authorization: Bearer $LIZARD_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{"acl": "public-read"}'
+```
+
+## Limits [#limits]
+
+- Ein Speicher fasst bis zu 16 GiB in allen seinen Buckets zusammen. Führen Sie `lizard add s3` noch einmal aus, um weitere 16 GiB zu bekommen.
+- Sie zahlen für das, was Sie speichern, und für ausgehenden Datenverkehr, zu den [veröffentlichten Preisen](/platform/billing#resource-rates).
+- Es gibt nur einen öffentlichen Endpunkt, auch für Apps im selben Projekt. Pausieren können Sie den Speicher nicht.
+- Gelöschte Dateien kommen nicht in einen Papierkorb.
+
+## Wenn etwas nicht klappt [#if-something-goes-wrong]
+
+| Was Sie sehen | Was Sie tun |
+|---|---|
+| Das SDK findet einen Host wie `default.s3-us-east-1.onlizard.com` nicht | Setzen Sie `forcePathStyle: true`, in Python `addressing_style: "path"`. |
+| HTTP 403 | Der Bucket ist privat, oder ein Schlüssel ist falsch. Verwenden Sie einen Link aus `lizard s3 url` oder prüfen Sie die fünf Variablen. |
+| Variablen sind leer | Siehe [Der Wert ist leer oder alt](/variables#reference-not-applied). |
+
+## Siehe auch [#related]
+
+- [`lizard s3`](/cli/storage#lizard-s3): alle Optionen.
+- [App-Volumes](/deploy/volumes): eine Festplatte für eine App.
+- [Backups und Wiederherstellung](/platform/storage-and-recovery): was Lizard aufbewahrt und wie lange.
+- [Variablen](/variables): wie Referenzen funktionieren.

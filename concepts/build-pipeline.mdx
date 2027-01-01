@@ -1,86 +1,166 @@
 ---
-description: "How Lizard turns source into a container image: synthesized Dockerfile, repo Dockerfile, or lizardpack auto-detect, and what triggers a rebuild."
+title: "How builds work: Dockerfile, commands or auto-detect"
+description: "How Lizard turns your code into a running app: which Dockerfile it uses, what it detects, language versions, build-time variables, cache and deploy states."
 ---
 
-# Build Pipeline
+# How builds work
 
-Lizard builds a container image from your source on its build nodes, then runs the image in an isolated pod. You do not need Docker locally. The rules below determine how Lizard builds the image. For a comparison of hosts that build images and hosts that require an image, see [container as a service](https://lizard.build/blog/container-as-a-service).
+Lizard builds a container image from your code on its own machines, then runs the image. With no settings at all, it looks at your files and writes the Dockerfile for you.
 
-## Build decision order
+## Which build does Lizard use?
 
-The platform picks exactly one build strategy, in this order:
+The first match wins:
 
-1. **Repo Dockerfile at `dockerfilePath`**: if `dockerfilePath` is set on the service, that Dockerfile is used unchanged, even when build or start commands are also set. A set `startCommand` still replaces the Dockerfile's `ENTRYPOINT` and `CMD` at run time. See [Deploy with a Dockerfile](/deploy/dockerfile).
-2. **Synthesized Dockerfile**: otherwise, if `buildCommand` and/or `startCommand` are set on the service (or passed via `lizard up --build-command` / `--start-command`), Lizard generates a Dockerfile from those commands. lizardpack is not invoked.
-3. **Dockerfile in the source**: otherwise a `Dockerfile` at the root of the build directory is used (see the GitHub exception below).
-4. **lizardpack auto-detect**: otherwise the platform runs **lizardpack**, its buildpack/Dockerfile generator.
+| Order | You have | Lizard builds |
+|---|---|---|
+| 1 | `dockerfilePath` set on the service | That Dockerfile |
+| 2 | A build command or a start command on the service | A Dockerfile written from the commands |
+| 3 | A `Dockerfile` in the root of the build folder | That Dockerfile. On GitHub services, an [incomplete one](/deploy/dockerfile#incomplete-dockerfile) is replaced |
+| 4 | None of these | A Dockerfile written by `lizardpack`, which detects the stack |
 
-### lizardpack auto-detect
+`lizard logs --build` shows which one it was.
 
-lizardpack inspects your repo and builds a multi-stage image. Supported stacks, matched in this order:
+## What does lizardpack detect?
 
-**Hugo → Go → Node → Python → Rust → Ruby → PHP → Java → static**
+`lizardpack` checks in this order and takes the first match, so a repository with both `go.mod` and `package.json` builds as Go.
 
-See [Framework guides](/framework-guides) for production scripts, adapters, output paths, and ports: [Hugo](/framework-guides/hugo), [Go](/framework-guides/go), Node ([Node.js](/framework-guides/nodejs), [Next.js](/framework-guides/nextjs), [Nuxt](/framework-guides/nuxt), [SvelteKit](/framework-guides/sveltekit), [Astro](/framework-guides/astro), [React](/framework-guides/react), [Vue](/framework-guides/vue), [Docusaurus](/framework-guides/docusaurus), [VitePress](/framework-guides/vitepress)), Python ([Django](/framework-guides/django), [FastAPI](/framework-guides/fastapi), [Streamlit](/framework-guides/streamlit)) and Ruby ([Rails](/framework-guides/rails)). Detection uses project files and dependencies; a repository that matches several providers follows this order. To pin a Node.js or Python version, see [runtime versions](/deploy/runtime-versions).
+| Stack | Found by | Starts with | Port |
+|---|---|---|---|
+| Hugo | Hugo config and `content/` | nginx | 80 |
+| Go | `go.mod` or `.go` files | The binary from `./cmd` or the root | 8080 |
+| Node.js | `package.json` without `deno.json` or `deno.jsonc` | The `start` script, then `main`, then `server.js`, `index.js`, `app.js`, `main.js` or `dist/index.js` | 3000 |
+| Python | `requirements.txt`, `pyproject.toml`, `Pipfile` or `.py` files | The `web:` line of `Procfile`, then Django, then `app.py`, `main.py` or `server.py` | 8000 |
+| Rust | `Cargo.toml` | See the [Rust guide](/framework-guides/rust) | 8080 |
+| Ruby | `Gemfile` | The `web:` line of `Procfile`, then Rails or Puma if there is a `config.ru`, then `app.rb` or `main.rb` | 3000 |
+| PHP | `composer.json` or `.php` files | Apache | 80 |
+| Java | `pom.xml`, `build.gradle`, `build.gradle.kts`, `mvnw` or `gradlew` | The built `.jar` | 8080 |
+| Static files | `index.html` | nginx | 80 |
 
-On this path:
+- **Node.js frameworks:** Lizard knows Next.js, Nuxt, Remix, Astro, SvelteKit, Docusaurus, VitePress, Vite and Create React App. A static build is served by nginx.
+- **Node.js package managers:** npm and Yarn 1 work as they are. For pnpm with a `build` script, set a build and a start command. For Bun with a `build` script, or Yarn 2 and later, add a [Dockerfile](/deploy/dockerfile).
+- **Python packages:** Lizard installs from `requirements.txt`, uv, Poetry or Pipenv. A project with only a plain `pyproject.toml` needs a `requirements.txt` or a `uv.lock`.
+- **Java:** add the Maven or Gradle wrapper (`mvnw` or `gradlew`) to the repository.
 
-- Uploaded source (`lizard up`) always uses a root `Dockerfile` as written.
-- GitHub source uses a root `Dockerfile` as written unless it looks incomplete: it has a `COPY` of `build`, `dist`, `out`, `.next` or `public` written without a trailing slash (`COPY dist /usr/share/nginx/html`) and no `RUN` line that starts with `npm`, `yarn`, `pnpm`, `bun`, `pip`, `pip3`, `bundle`, `cargo`, `go build`, `mvn` or `gradle`. lizardpack then generates a replacement.
-- With no Dockerfile, lizardpack generates one for you.
-- The **start command** is auto-detected: a `Procfile` `web:` line (Python/Ruby) or `package.json` `scripts.start` (Node) is picked up automatically. For Django, Flask and FastAPI start commands, see [Python app hosting](https://lizard.build/blog/python-app-hosting).
-- The **port** is inferred from `EXPOSE`, framework defaults, or an explicit `PORT` env.
+The [framework guides](/deploy#frameworks) have the settings for each stack. If none fits, write a [Dockerfile](/deploy/dockerfile).
 
-> **Gotcha:** On GitHub source, a Dockerfile that copies pre-built output (`COPY dist /dest`) and has no package-manager `RUN` step is treated as incomplete and regenerated by lizardpack. Add a real build step, or set `dockerfilePath` to force verbatim use. See [Dockerfile changes don't apply](/deploy/troubleshooting/incomplete-dockerfile).
+## Which language version do I get? [#runtime-versions]
 
-## What triggers a rebuild
+Lizard reads the version from your project. To change it, edit the file and deploy again.
 
-| Action | Rebuilds? |
-|--------|-----------|
-| `git push` to the tracked branch | ✅ via GitHub webhook |
-| `lizard redeploy` / `lizard up` | ✅ explicit |
-| Changing `VITE_*` or `NEXT_PUBLIC_*` vars | ✅ rebuilds a running service; see [build-time variables](#build-time-variables) for when the values reach the build |
-| `service set` of build fields (`repoUrl`, `branch`, `sourceType`, `buildCommand`, `dockerfilePath`, `rootDirectory`) | ✅ auto-rebuilds a running service; otherwise run `lizard redeploy` |
-| `service set` of runtime-only fields (`startCommand`, `preDeployCommand`, `containerPort`, `watchPatterns`) | ❌ run `lizard redeploy` to apply |
-| Any other env var / secret change | ❌ applied on a quick restart (no rebuild) |
+| Language | Files, first match wins | Without a file |
+|---|---|---|
+| Node.js | `.nvmrc`, `.node-version`, `.tool-versions`, `engines.node` in `package.json` | 22 |
+| Python | `.python-version`, `.tool-versions`, `requires-python` in `pyproject.toml` | 3.13 |
+| Go | the `go` line in `go.mod` | 1.24 |
+| Ruby | `.ruby-version`, the `ruby` line in `Gemfile` | 3.4 |
 
-> **Don't double-build.** After a `service set` that changes a build field on a running service, Lizard starts a rebuild. Running `lizard redeploy` afterward cancels that build and starts it again ([why](/deploy/troubleshooting/double-build)). A crashed or never-deployed service does not rebuild on its own; run `lizard redeploy`.
+PHP is 8.4 and Java is 21.
+
+```bash
+echo 24 > .nvmrc              # Node.js 24
+echo 3.12 > .python-version   # Python 3.12
+```
+
+Write a plain number. Lizard uses the major version for Node.js and major and minor for the others, with the newest patch release. These forms make the build fail, because no image has that name:
+
+- `lts/iron` in `.nvmrc`
+- `ruby-3.4.1` in `.ruby-version`: write `3.4.1`
+- a range with an upper bound, such as `requires-python = ">=3.11,<3.14"`, or `>=18 <23` in `engines.node`: add a `.python-version` or `.nvmrc` file, which wins
+
+Version files do not apply to your own Dockerfile, where `FROM` decides, or to a build from commands.
+
+## Build, start and pre-deploy commands
+
+```bash
+lizard service set web \
+  --set buildCommand="pnpm run build" \
+  --set startCommand="pnpm start"
+```
+
+With either of the first two, Lizard writes the Dockerfile from the commands. The first word picks the image:
+
+| First word of the command | Image | Installs |
+|---|---|---|
+| `go` | Go 1.24 | Go modules |
+| `python`, `python3`, `uv`, `gunicorn`, `uvicorn` | Python 3.13 | `requirements.txt` or `pyproject.toml` |
+| anything else | Node.js 22 with pnpm 9 | By lockfile: pnpm, Yarn or npm |
+
+The Python image has `pip` but not `uv`.
+
+| Setting | What it does |
+|---|---|
+| `buildCommand` | Builds the app. |
+| `startCommand` | Starts the app. It replaces the image's own start command, also with your Dockerfile. |
+| `preDeployCommand` | Runs before `startCommand` each time a container starts, on every replica. It needs a `startCommand`. Make it safe to run twice at the same moment, for example a migration that takes a lock. |
+| `rootDirectory` | Folder to build from, for [monorepos](/deploy/github#monorepos). |
+
+Clear a setting with an empty value: `--set buildCommand=`.
 
 ## Build-time variables
 
-Lizard writes `VITE_*` and `NEXT_PUBLIC_*` variables into the Dockerfile as `ENV` lines in two cases:
+Variables that start with `VITE_` or `NEXT_PUBLIC_` end up in the browser code, so they must be there during the build. If `dockerfilePath` is not set, Lizard passes them to the build in two cases:
 
-- GitHub services without `dockerfilePath`: the lizardpack Dockerfile or the repo's root `Dockerfile` gets them.
-- Services with `buildCommand` or `startCommand` whose synthesized Dockerfile is a Node build.
+- the service deploys from GitHub and has no build or start command
+- the service has a build or start command and builds with Node.js
 
-Services deployed with `lizard up` and no build or start command get no Lizard variables at build time. No service gets build args other than `COMMIT_SHA`, so an `ARG` in your Dockerfile stays empty. For public values with `lizard up`, commit them in `.env.production` (check that `.gitignore` does not exclude it), write them into your Dockerfile, or, for a Node server app, set both `buildCommand` and `startCommand`.
+For `lizard up` without commands, put these values in `.env.production` and commit the file: they are public anyway. No other variable of the service reaches the build.
 
-## Watching a build
+## What starts a build?
 
-Build logs stream during `lizard up`. For any service:
+| You do | What happens |
+|---|---|
+| [Push to the branch](/deploy/github), `lizard up`, `lizard redeploy` | Build and deploy. A push builds nothing if auto-deploy is off, the app is paused, or no changed file is in `rootDirectory` or `watchPatterns` |
+| Change the repository, branch, `rootDirectory`, `dockerfilePath`, `buildCommand`, or a `VITE_` or `NEXT_PUBLIC_` variable | A running service builds at once. If it does not run, or you set CPU or memory in the same command, run `lizard redeploy` |
+| Change `startCommand`, `preDeployCommand` or the port | Saved for the next deploy. Run `lizard redeploy` |
+| Change CPU, memory or any other variable | The app restarts with the new values, without a build |
 
-```bash
-lizard logs --build            # the most recent build's logs
-lizard events                  # deploy history + replica status
+A new deploy cancels a build that is still running.
+
+## From build to live [#deployment-states]
+
+1. Lizard builds the image. If the build fails, the running version stays as it is.
+2. The new version starts. For an app with a port and no volume, the old version keeps serving. A [worker](/deploy/workers) or an app with a [volume](/deploy/volumes) stops first, so it is down for a short time.
+3. Lizard connects to the port every two seconds. When the app accepts a connection, traffic moves to it.
+4. If the app is not ready in 30 seconds, the deploy fails. An app with a volume has 60 seconds, a worker 150. An app that kept its old version goes on serving it.
+
+An accepted connection does not prove that your app answers well, so open the URL after a deploy.
+
+| State | Meaning |
+|---|---|
+| `pending` | The build waits to start. |
+| `building` | Lizard builds the image. |
+| `deploying` | The image is ready and the new version starts. |
+| `done` | The new version is live. |
+| `failed` | The build or the start failed. |
+| `cancelled` | A newer deploy replaced this one. |
+
+See the history with [`lizard events`](/observability#events).
+
+## Go back to an older version
+
+Revert the commit and push, or build an earlier commit of a GitHub service over the REST API:
+
+```bash tab=rest
+SERVICE_ID=...   # the id that `lizard service show web` prints
+COMMIT_SHA=...   # the full commit ID
+curl -X POST https://lizard.build/api/apps/$SERVICE_ID/redeploy \
+  -H "Authorization: Bearer $LIZARD_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d "{\"commitSha\": \"$COMMIT_SHA\"}"
 ```
 
-If a build fails, read `lizard logs --build`, fix the cause (in your repo, or by adjusting `buildCommand` / `startCommand` via `lizard service set`), then `lizard redeploy`.
+If your service has no Dockerfile and no commands, Lizard still detects the stack from the newest commit of the branch. The next push builds the newest commit again. For an uploaded app, run `lizard up` from the older code.
 
-## Runtime notes
+## Build cache and limits
 
-- **No Docker `HEALTHCHECK`.** The runtime doesn't run Docker's healthcheck loop, so `HEALTHCHECK` directives are ignored. Lizard runs a TCP probe against your port instead (skipped in [worker mode](/deploy/workers)).
-- **Don't write a Dockerfile unsolicited.** lizardpack auto-detects most stacks: try a deploy first, and only add a Dockerfile (or set `dockerfilePath`) if the auto-build doesn't fit.
+- A build uses CPU and memory, billed at the [same rates as a running app](/platform/billing#resource-rates).
+- Lizard keeps package downloads and image layers between builds of one app, and deletes a cache nobody used for 7 days. You pay for the space it takes. You can [shorten that time or clear the cache](/ci/cache#clear).
+- A build stops after 30 minutes.
+- The build log keeps the first 2 MB.
 
-## Build configuration reference
+## Related
 
-| Field | Description |
-|-------|-------------|
-| `buildCommand` | Command to build your app → selects the **synthesized Dockerfile** path unless `dockerfilePath` is set |
-| `startCommand` | Command to start your app at runtime; replaces the image's `ENTRYPOINT` and `CMD` |
-| `preDeployCommand` | Runs at the start of every container (each replica, each restart), before `startCommand`; only runs when `startCommand` is set. Make it safe to run many times and at the same time |
-| `dockerfilePath` | Path to a repo Dockerfile to use **verbatim**; wins over `buildCommand` / `startCommand` for the image build |
-| `rootDirectory` | Subdirectory to build from (monorepos) |
-| `watchPatterns` | Only redeploy when matching paths change |
-| `containerPort` | TCP port your app listens on (default `3000`; `0` = [worker](/deploy/workers)) |
-
-Set any of these with `lizard service set <svc> --set <field>=<value>`. Clear a field with an empty value, such as `--set buildCommand=`. See [`lizard service`](/cli/service).
+- [Deploy from a Dockerfile](/deploy/dockerfile): ports, build arguments and public images.
+- [Deploy from GitHub](/deploy/github): branches, monorepos and paths.
+- [Variables](/variables): what the app gets when it starts.
+- [Fix a failed deploy](/deploy/troubleshooting): find your error message.

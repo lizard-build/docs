@@ -1,0 +1,122 @@
+---
+title: "Sandbox de smolagents: ejecuta CodeAgent en la nube"
+description: "Ejecuta en un sandbox de Lizard el Python que escribe un CodeAgent de smolagents: instala smolagents-lizard, pasa LizardExecutor, agrega paquetes y define límites."
+---
+
+# smolagents
+
+Un `CodeAgent` de smolagents, de Hugging Face, escribe Python y lo ejecuta. Con `smolagents-lizard`, ese Python se ejecuta en un sandbox de Lizard y no en tu máquina. El agente y la llamada al modelo se quedan en tu proceso.
+
+Necesitas una cuenta de Lizard con Pro o con la prueba de 7 días, una [clave de API](/api-keys), Python 3.11 o posterior y un [token de Hugging Face](https://huggingface.co/settings/tokens) para el modelo.
+
+## 1. Instala el paquete [#1-install-the-package]
+
+```bash
+pip install smolagents-lizard
+```
+
+Solo funciona con smolagents 1.26, e instala esa versión. También necesita una versión de Lizard SDK anterior a 0.2, así que usa un entorno virtual aparte si otro código tuyo necesita SDK 1.0.
+
+## 2. Define tus claves [#2-set-your-keys]
+
+```bash
+export LIZARD_API_KEY="liz_..."
+export LIZARD_PROJECT_ID="proj_123"
+export HF_TOKEN="hf_..."
+```
+
+`LIZARD_PROJECT_ID` recibe el ID del proyecto, no su nombre. [Lizard CLI](/install) lo muestra con `lizard project list --json`. Estas claves se quedan en tu proceso. El sandbox solo recibe lo que le da el [entorno](/sandboxes/environments) predeterminado del proyecto: variables, instrucciones y acceso a GitHub.
+
+## 3. Ejecuta un agente [#3-run-an-agent]
+
+```python filename="agent.py"
+from smolagents import CodeAgent, InferenceClientModel
+from smolagents_lizard import LizardExecutor
+
+with LizardExecutor() as executor:
+    agent = CodeAgent(
+        tools=[],
+        model=InferenceClientModel(),
+        executor=executor,
+        additional_authorized_imports=["*"],
+    )
+    print(agent.run("Use pandas to get the mean of 3, 5 and 10."))
+```
+
+`additional_authorized_imports=["*"]` le dice al modelo que puede importar cualquier paquete. Sin esa opción, el prompt solo nombra unos pocos módulos de la biblioteca estándar. Es una indicación para el modelo, no un bloqueo: en el sandbox funcionan todos los imports.
+
+pandas, NumPy, SciPy y Matplotlib están instalados. El modelo puede agregar más con `pip`, o puedes instalarlos tú antes de la ejecución:
+
+```python
+with LizardExecutor(additional_imports=["polars", "duckdb"]) as executor:
+    ...
+```
+
+## Dale herramientas al agente [#give-the-agent-tools]
+
+Las herramientas que pasas a `CodeAgent` también se ejecutan en el sandbox. smolagents envía ahí su código fuente, así que una herramienta debe importar lo que necesita dentro de su propio cuerpo:
+
+```python
+from smolagents import tool
+
+
+@tool
+def word_count(text: str) -> int:
+    """Counts the words of a text.
+
+    Args:
+        text: The text to count.
+    """
+    import re
+    return len(re.findall(r"\w+", text))
+```
+
+Una herramienta no puede leer archivos, variables ni claves de tu propia máquina. Los agentes gestionados no funcionan con este executor.
+
+## Opciones [#options]
+
+Pasa estas opciones a `LizardExecutor`:
+
+| Opción | Valor predeterminado | Qué define |
+|---|---|---|
+| `additional_imports` | ninguno | Paquetes que se instalan con `pip` antes del primer paso |
+| `size` | `"small"` | `"mini"`, `"small"`, `"medium"`, `"large"` o `"big"`. La prueba no tiene Large ni Big |
+| `lifetime_ms` | `900_000` | Cuánto vive el sandbox, 15 minutos de forma predeterminada |
+| `command_timeout_ms` | `60_000` | Cuánto puede durar un paso de código, hasta `120_000` |
+| `project_id` | `LIZARD_PROJECT_ID` | El ID de tu proyecto |
+| `api_key` | `LIZARD_API_KEY` | Tu clave de API |
+
+[Plantillas y tamaños](/sandboxes/templates#sizes) tiene los precios. El sandbox siempre empieza con la plantilla `interpreter`.
+
+## ¿Cuánto vive el sandbox? [#how-long-does-the-sandbox-live]
+
+`LizardExecutor()` crea el sandbox de inmediato, y el final del bloque `with` lo elimina. Sin `with`, llama a `executor.cleanup()`. Si tu proceso muere, el sandbox se elimina cuando termina `lifetime_ms`.
+
+Las variables y los archivos se conservan hasta entonces, de un paso a otro y de un `agent.run` al siguiente. Un segundo `CodeAgent` con el mismo executor también los ve.
+
+## Límites [#limits]
+
+- La respuesta final puede ser texto, números, listas, diccionarios, fechas, arrays de NumPy, bytes e imágenes. Si no tienes NumPy en tu máquina, un array llega como una lista. Para un DataFrame, devuelve `df.to_dict()`.
+- Los pasos que tardan más de dos minutos deben iniciar su trabajo en segundo plano y revisarlo después.
+- Solo `CodeAgent` ejecuta código, así que a un `ToolCallingAgent` no le sirve el executor.
+
+## Si algo sale mal [#if-something-goes-wrong]
+
+| Qué ves | Qué hacer |
+|---|---|
+| `Set LIZARD_PROJECT_ID or pass project_id.` | Define la variable con el ID del proyecto |
+| `NotFoundError: Project … not found.` | `LIZARD_PROJECT_ID` debe ser el ID, no el nombre |
+| `TimeoutError: execution timed out after 60s` | Sube `command_timeout_ms`. Las variables de los pasos anteriores se conservan |
+| `Cannot safely serialize object of type …` | La respuesta final tiene un tipo que no puede salir del sandbox. Devuelve datos simples |
+| `CalledProcessError` de `pip install` | Un nombre de `additional_imports` no es un paquete de PyPI. El sandbox se elimina |
+| `The Lizard executor is closed.` | El bloque `with` ha terminado. Crea un `LizardExecutor` nuevo |
+| `Tool validation failed for CodeAgent` | Pasaste `managed_agents`. Dale a cada agente su propio executor y llámalos desde tu código |
+
+El modelo también ve los errores de su propio código y vuelve a intentarlo en el siguiente paso.
+
+## Consulta también [#related]
+
+- [Intérprete de código](/sandboxes/code-interpreter): la parte de Lizard SDK que ejecuta el código
+- [LangChain](/sandboxes/langchain) y [Pydantic AI](/sandboxes/pydantic-ai): lo mismo con otro framework
+- [Código fuente de smolagents-lizard](https://github.com/lizard-build/integrations/tree/main/packages/smolagents-lizard) en GitHub
+- [smolagents-lizard en PyPI](https://pypi.org/project/smolagents-lizard/)
