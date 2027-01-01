@@ -1,0 +1,128 @@
+---
+description: "lizard shared-volume создаёт, показывает, удаляет, подключает и отключает Shared Volumes: один диск для нескольких запущенных sandbox."
+---
+
+# lizard shared-volume
+
+Управляет [Shared Volumes](/sandboxes/shared-volumes): это один диск, который одновременно подключён к нескольким запущенным sandbox одного проекта. Псевдоним: `lizard svol`. Если диск нужен одному sandbox и подключается при его создании, используйте [`lizard volume`](/cli/volume).
+
+<span id="usage" />
+
+## Использование
+
+```bash
+lizard shared-volume create <name> --size <gb> [flags]
+lizard shared-volume list [flags]
+lizard shared-volume show <volume> [flags]
+lizard shared-volume attach <volume> <sandbox-id> --path <path> [flags]
+lizard shared-volume detach <volume> <sandbox-id> [flags]
+lizard shared-volume rm <volume> [flags]
+```
+
+`<volume>` — это имя или ID. Каждая подкоманда принимает `-p, --project`, чтобы работать не с привязанным, а с другим проектом. В папке без привязки команды используют проект вашего аккаунта по умолчанию.
+
+<span id="subcommands" />
+
+## Подкоманды
+
+### `lizard shared-volume create <name>`
+
+Создаёт том. Имена состоят из строчных букв, цифр и дефисов, начинаются с буквы или цифры, содержат не более 63 символов и уникальны в рамках проекта.
+
+| Флаг | Описание |
+|------|-------------|
+| `--size <gb>` | Обязательный. Размер в целых ГБ. Изменить его позже нельзя |
+| `--region <region>` | Регион тома (по умолчанию `us-east-1`, единственный регион с Shared Volumes); он должен совпадать с регионом sandbox, которые подключат том |
+| `-p, --project <id>` | Имя проекта, slug или ID |
+
+Вы платите за весь размер с момента создания тома до его удаления. См. [Ограничения и цена](/sandboxes/shared-volumes#limits-and-price).
+
+### `lizard shared-volume list`
+
+Показывает тома проекта: размер, регион и sandbox, к которым они подключены (псевдоним `ls`). В столбце `Mounted in` каждый sandbox записан как `<sandbox-id>:<path>`, а подключение только для чтения отмечено `(ro)`. Sandbox на паузе остаётся в списке, потому что после возобновления он снова подключит том. `--json` выводит и сгенерированные ID.
+
+### `lizard shared-volume show <volume>`
+
+Показывает один том: размер, занятое на диске место, регион, состояние и таблицу sandbox, к которым он подключён, с путём и режимом (`read/write` или `read-only`). Если подключить том не удалось, в столбце `Mounted` стоит `no` и указана причина. Занятое место не уменьшается при удалении файлов; чтобы узнать свободное место, выполните `df -h <path>` в sandbox, к которому подключён том. Состояние `paused` или `stopped` нормально, пока томом не пользуется ни один sandbox.
+
+### `lizard shared-volume attach <volume> <sandbox-id>`
+
+Подключает том к запущенному sandbox того же проекта и региона. К одному sandbox можно подключить до 8 Shared Volumes.
+
+| Флаг | Описание |
+|------|-------------|
+| `--path <path>` | Обязательный. Где sandbox видит том, например `/mnt/team`. Укажите абсолютный путь из букв, цифр и символов `.`, `_`, `-` и `/` вне системных каталогов, таких как `/tmp`, `/usr` и `/var` |
+| `--read-only` | Подключить том к этому sandbox только для чтения |
+| `-p, --project <id>` | Имя проекта, slug или ID |
+
+### `lizard shared-volume detach <volume> <sandbox-id>`
+
+Отключает том от sandbox. Сначала сохраняются незаписанные данные, файлы остаются на томе. Перед отключением остановите программы, которые используют этот путь: если том занят или не отвечает, он всё равно отключится, и ещё не сохранённые данные могут пропасть.
+
+### `lizard shared-volume rm <volume>`
+
+Удаляет том и все его файлы (псевдоним `delete`). Восстановить файлы нельзя. Пока том подключён хотя бы к одному sandbox, даже на паузе, `rm` отказывается его удалять и называет эти sandbox. Сначала отключите том от каждого из них или удалите эти sandbox.
+
+| Флаг | Описание |
+|------|-------------|
+| `-y, --yes` | Пропустить подтверждение |
+| `-p, --project <id>` | Имя проекта, slug или ID |
+
+В терминале `rm` спрашивает подтверждение перед удалением. С `--yes` или `--json`, а также когда вывод идёт не в терминал (скрипт, конвейер или CI), команда удаляет том сразу, без вопроса.
+
+<span id="examples" />
+
+## Примеры
+
+<span id="share-a-volume-between-two-sandboxes" />
+
+### Общий том для двух sandbox
+
+```bash
+lizard shared-volume create team --size 20
+lizard shared-volume attach team <sandbox-id> --path /mnt/team
+lizard shared-volume attach team <other-sandbox-id> --path /mnt/team --read-only
+```
+
+<span id="see-which-sandboxes-mount-a-volume" />
+
+### К каким sandbox подключён том
+
+```bash
+lizard shared-volume show team
+lizard shared-volume show team --json
+```
+
+<span id="detach-and-delete-a-volume" />
+
+### Отключение и удаление тома
+
+```bash
+lizard shared-volume detach team <sandbox-id>
+lizard shared-volume detach team <other-sandbox-id>
+lizard shared-volume rm team --yes
+```
+
+<span id="errors" />
+
+## Ошибки
+
+С `--json` неудачный запрос возвращает в `error.code` одно из этих значений. В терминале видно только сообщение.
+
+| Код | Что делать |
+|------|-------------|
+| `SHARED_VOLUME_REGION` | В этом регионе нет Shared Volumes, или том и sandbox находятся в разных регионах. Используйте `us-east-1` для обоих |
+| `SHARED_VOLUME_LIMIT` | Достигнут [лимит числа или общего размера томов](/sandboxes/shared-volumes#limits-and-price) вашего аккаунта, или к sandbox уже подключено 8 томов. Удалите или отключите один из них |
+| `SHARED_VOLUME_EXISTS` | В проекте уже есть том с таким именем. Выберите другое имя |
+| `SHARED_VOLUME_ATTACHED` | Этот том уже подключён к sandbox, или по этому пути подключён другой. Сначала отключите его или выберите другой путь |
+| `SANDBOX_NOT_RUNNING` | Возобновите sandbox командой `lizard sandbox resume <sandbox-id>`, затем подключите том |
+| `SHARED_VOLUME_IN_USE` | Том подключили к sandbox, пока выполнялась `rm`. Отключите его и снова запустите `rm`. Если подключение обнаружил сам CLI, код будет `ERROR` |
+| `SHARED_VOLUME_SANDBOX_KEY` | [Собственный ключ sandbox](/cli/keys#sign-in-lizard-inside-a-sandbox) не может создавать, удалять, подключать и отключать Shared Volumes. Выполните команду вне sandbox, войдя в свой аккаунт |
+
+<span id="see-also" />
+
+## См. также
+
+- [Shared Volumes](/sandboxes/shared-volumes) — ограничения, цена, скорость, методы SDK и что хранить отдельно
+- [lizard volume](/cli/volume) — Persistent Volumes, с которыми одновременно работает один sandbox
+- [lizard sandbox](/cli/sandbox) — создание, пауза и возобновление sandbox, к которым подключён том
