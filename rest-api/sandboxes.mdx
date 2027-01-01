@@ -44,7 +44,8 @@ Starts a new sandbox from a template, or from one of your snapshots, and answers
 | `internetAccess` | boolean | no | `false`: no internet for the sandbox's whole life (resumes and forks included) and no public ports. Default `true`. |
 | `allowedHosts` | string[] | no | With no internet, what stays reachable: host names (`pypi.org`, `*.pythonhosted.org`) on ports 80 and 443, or IPv4 addresses and ranges on every port. Implies `internetAccess: false`. Up to 50. With any host name in the list, the sandbox can also reach a public DNS resolver, which answers any name, so data can still leave through DNS lookups. A list of IP addresses only keeps DNS closed. |
 | `proxy` | string | no | Send every outbound TCP connection through this proxy: `http://user:pass@host:port`, `https://...` or `socks5://...`. See [Proxy](#proxy). |
-| `environment` | string | no | A [sandbox environment](#sandbox-environments) of the project, by name or id: the sandbox starts with its variables instead of the default ones. `none`: nothing from the project's Environment tab. Absent or `default`: the default environment. |
+| `environment` | string | no | An [environment](#sandbox-environments) of the project, by name or id: the sandbox starts with its variables, instruction files and GitHub access. `none`: with none of them. Absent or `default`: the default environment. |
+| `agents` | string[] | no | The agents that get their logins: `codex`, `claude`, `pi`, `opencode`, `prime`, `gemini` or `grok`. `[]`: none. Absent: every connected agent. |
 | `repo` | string | no | A GitHub repository (`owner/name`) your own GitHub sign-in reaches through the Lizard GitHub App. It is cloned into `/workspace/<name>` and the sandbox gets a token to push to it. Not with a scoped key. |
 | `repoWorkflows` | boolean | no | With `repo`: the token may also change `.github/workflows`. |
 | `withSessionKey` | boolean | no | Write a new API key of the sandbox's own into `~/.lizard/config.json` inside it, so the `lizard` CLI works there. The key reaches this sandbox, the sandboxes started with it and the rest of the sandbox's project (or of its workspace with `sessionKeyScope`, which a scoped API key cannot ask for); a request that names any other sandbox answers `404`. It is deleted with the sandbox. See [what the key reaches](/cli/keys#sign-in-lizard-inside-a-sandbox). |
@@ -113,6 +114,7 @@ Notable errors:
 | 400 | `INVALID_PROXY` | The proxy URL cannot be used. |
 | 400 | `ON_TIMEOUT_PAUSE_UNSUPPORTED`, `IDLE_PAUSE_UNSUPPORTED`, `INTERNET_ACCESS_UNSUPPORTED`, `PROXY_UNSUPPORTED` | The option is not available for this sandbox (for example with a container volume). |
 | 400 | `SANDBOX_ENVIRONMENT_NOT_FOUND` | No environment by that name; the answer lists the names. |
+| 400 | `UNKNOWN_AGENT` | An unknown name in `agents`; the answer lists the agents. |
 | 403 | `SNAPSHOT_SCOPE` | `snapshotId` is used outside the snapshot's own project (or, for an account-wide snapshot, outside the owner's workspaces). |
 | 403 | `TRIAL_SANDBOX_SIZE`, `TRIAL_SIZE_RUNNING`, `TRIAL_SANDBOX_REGION`, `TRIAL_SANDBOX_LIFETIME`, `TRIAL_ON_TIMEOUT_PAUSE`, `TRIAL_STARTS_USED` | Limits of the Pro trial. |
 | 403 | `GITHUB_REPO_SCOPED_KEY` | `repo` with a scoped API key. |
@@ -1284,7 +1286,7 @@ curl -X POST https://lizard.build/api/sandboxes/brave-otter-k3f9/schedules \
 }
 ```
 
-`201` on create. Errors: `400` `INVALID_SCHEDULE`, `409` `SCHEDULE_ONLY_AT_CREATE` (the sandbox is older than 15 minutes), `400` `AGENT_NOT_IN_SANDBOX` (a prompt for a sandbox without that agent), `403` `ACCOUNT_SCOPE_REQUIRED` (a prompt schedule with a scoped key), `429` `SCHEDULE_LIMIT`.
+`201` on create. Errors: `400` `INVALID_SCHEDULE`, `409` `SCHEDULE_ONLY_AT_CREATE` (the sandbox is older than 15 minutes), `400` `AGENT_NOT_IN_SANDBOX` (a prompt for a sandbox without that agent), `400` `AGENT_NOT_CHOSEN` (the sandbox was created with `agents` that leave it out), `403` `ACCOUNT_SCOPE_REQUIRED` (a prompt schedule with a scoped key), `429` `SCHEDULE_LIMIT`.
 
 ### Check a schedule before creating it
 
@@ -1483,7 +1485,7 @@ curl -X POST https://lizard.build/api/sandboxes/brave-otter-k3f9/prompt \
 { "promptId": "prompt_7a4b9c40d1a5f386", "conversationId": "conv_3a8d0f61c2e94b75", "status": "running" }
 ```
 
-`202` on success; `status` is `running`, or `queued` when the conversation is still busy with an earlier prompt. Errors: `400` unknown agent, `400` `AGENT_NOT_IN_SANDBOX` (the sandbox's template has no such agent; the answer has `template` and `agent`), `403` for a scoped key or OAuth token, and a credential error when no credential for the agent is connected.
+`202` on success; `status` is `running`, or `queued` when the conversation is still busy with an earlier prompt. Errors: `400` unknown agent, `400` `AGENT_NOT_IN_SANDBOX` (the sandbox's template has no such agent; the answer has `template` and `agent`), `400` `AGENT_NOT_CHOSEN` (the sandbox was created with `agents` that leave it out), `403` for a scoped key or OAuth token, and a credential error when no credential for the agent is connected.
 
 ### List agent events
 
@@ -1568,7 +1570,7 @@ curl -X POST https://lizard.build/api/sandboxes/brave-otter-k3f9/interrupt \
 
 ## Sandbox environments
 
-What every new sandbox of a project starts with: the default environment holds variables and the agents' instruction files (`CLAUDE.md`, `AGENTS.md`); named environments hold other sets of variables. A create picks one with `environment` (see [Create a sandbox](#create-a-sandbox)). Variables are stored encrypted and given to the sandbox at create; later changes do not reach sandboxes that already exist.
+What every new sandbox of a project starts with: variables, the agents' instruction files (`CLAUDE.md`, `AGENTS.md`) and GitHub access. A named environment has its own variables and GitHub token, and uses the instruction files of the default environment until it has its own. A create picks one with `environment` (see [Create a sandbox](#create-a-sandbox)). Variables are stored encrypted. Later changes to variables and instructions do not reach sandboxes that already exist.
 
 ### Get the default environment
 
@@ -1634,12 +1636,14 @@ curl https://lizard.build/api/projects/proj_123/sandbox-environments -H "X-API-K
 ```json
 {
   "environments": [
-    { "id": "default", "name": "Default", "default": true, "variableCount": 1, "updatedAt": 1798178400000 },
-    { "id": "senv_4c1f9a0e7b2d6538aa", "name": "staging", "default": false, "variableCount": 3, "updatedAt": 1798178500000 }
+    { "id": "default", "name": "Default", "default": true, "variableCount": 1, "variables": ["DATABASE_URL"], "instructions": { "claudeMd": true, "agentsMd": false }, "githubToken": null, "updatedAt": 1798178400000 },
+    { "id": "senv_4c1f9a0e7b2d6538aa", "name": "staging", "default": false, "variableCount": 1, "variables": ["API_URL"], "instructions": { "claudeMd": false, "agentsMd": false }, "githubToken": null, "updatedAt": 1798178500000 }
   ],
   "canCreate": true
 }
 ```
+
+`variables` has the names, never the values. `instructions` says which files the environment has of its own. `githubToken` is `null` or has the token's owner, end and repositories, never the token.
 
 ### Create an environment
 
@@ -1647,8 +1651,8 @@ curl https://lizard.build/api/projects/proj_123/sandbox-environments -H "X-API-K
 
 | Name | Type | Required | Meaning |
 |---|---|---|---|
-| `name` | string | yes | Up to 100 characters; `none` and `default` are reserved. |
-| `copyFrom` | string | no | Start with the variables of another environment (`default`, a name or an id). |
+| `name` | string | yes | Up to 40 characters; `none` and `default` are reserved. |
+| `copyFrom` | string | no | Start with the variables of another environment (`default`, a name or an id). From a named one, its instruction files come too. A GitHub token is never copied. |
 
 ```sh
 curl -X POST https://lizard.build/api/projects/proj_123/sandbox-environments \
@@ -1673,8 +1677,10 @@ curl https://lizard.build/api/projects/proj_123/sandbox-environments/staging -H 
 ```
 
 ```json
-{ "id": "senv_4c1f9a0e7b2d6538aa", "name": "staging", "default": false, "variables": [ { "key": "API_URL", "value": "https://staging.example.com" } ] }
+{ "id": "senv_4c1f9a0e7b2d6538aa", "name": "staging", "default": false, "instructions": { "claudeMd": null, "agentsMd": null }, "variables": [ { "key": "API_URL", "value": "https://staging.example.com" } ] }
 ```
+
+`instructions` has the environment's own files. `null`: it uses the file of the default environment.
 
 `404` `SANDBOX_ENVIRONMENT_NOT_FOUND`; `400` `SANDBOX_ENVIRONMENT_DEFAULT` for `default` (use the default environment's endpoints).
 
@@ -1694,6 +1700,43 @@ curl -X PUT https://lizard.build/api/projects/proj_123/sandbox-environments/stag
 { "ok": true }
 ```
 
+### Set an environment's instructions
+
+`PUT /api/projects/:id/sandbox-environments/:envId/instructions`
+
+Same body as [Set agent instructions](#set-agent-instructions). `null` goes back to the file of the default environment.
+
+```sh
+curl -X PUT https://lizard.build/api/projects/proj_123/sandbox-environments/staging/instructions \
+  -H "X-API-Key: $LIZARD_API_KEY" -H "Content-Type: application/json" \
+  -d '{"claudeMd": "The database here is a copy. You may change it."}'
+```
+
+```json
+{ "ok": true }
+```
+
+### Set an environment's GitHub token
+
+`PUT /api/projects/:id/sandbox-environments/:envId/github-token`
+
+Saves a GitHub personal access token, so that `git` and `gh` in new sandboxes with this environment are signed in. `envId` can be `default` here. Needs an API key with no scopes.
+
+| Name | Type | Required | Meaning |
+|---|---|---|---|
+| `token` | string | no | A token that starts with `github_pat_` or `ghp_`. Required the first time. |
+| `repoIds` | integer[] | no | GitHub ids of up to 10 repositories to clone into `/workspace/<name>` of new sandboxes. |
+
+```sh
+curl -X PUT https://lizard.build/api/projects/proj_123/sandbox-environments/staging/github-token \
+  -H "X-API-Key: $LIZARD_API_KEY" -H "Content-Type: application/json" \
+  -d '{"token": "github_pat_..."}'
+```
+
+The answer has `login`, `kind`, `expiresAt`, `scopes`, `repos` and `updatedAt`, never the token. Running sandboxes that have an older token get the new one within a minute. Errors: `400` `GITHUB_TOKEN_KIND`, `400` `GITHUB_TOKEN_INVALID`, `400` `GITHUB_TOKEN_REPOS` (more than 10 repositories, or one the token does not reach), `400` `GITHUB_TOKEN_MISSING`, `502` `GITHUB_UNAVAILABLE`.
+
+`GET …/github-token/repos` lists the repositories the token reaches, up to 500: `{"repos": [{"id", "fullName", "private"}], "more": false}`. `DELETE …/github-token` takes the token out of the environment and, within a minute, out of its running sandboxes. The token works until you delete it on GitHub.
+
 ### Rename an environment
 
 `PATCH /api/projects/:id/sandbox-environments/:envId`
@@ -1708,7 +1751,7 @@ curl -X PATCH https://lizard.build/api/projects/proj_123/sandbox-environments/st
 
 `DELETE /api/projects/:id/sandbox-environments/:envId`
 
-Sandboxes already created with it keep their variables.
+Sandboxes already created with it keep their variables and lose its GitHub token.
 
 ```sh
 curl -X DELETE https://lizard.build/api/projects/proj_123/sandbox-environments/preview -H "X-API-Key: $LIZARD_API_KEY"
