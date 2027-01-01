@@ -50,7 +50,8 @@ export LIZARD_API_KEY="liz_..."
 | `internetAccess` | boolean | いいえ | `false`: sandbox の生存期間全体（再開と fork を含む）でインターネットなし、公開ポートなし。デフォルトは `true`。 |
 | `allowedHosts` | string[] | いいえ | インターネットなしの場合に到達できるもの: ポート 80 と 443 のホスト名（`pypi.org`、`*.pythonhosted.org`）、またはすべてのポートの IPv4 アドレスと範囲。`internetAccess: false` を含意します。最大 50 個。リストにホスト名が 1 つでもあると、sandbox はどの名前にも応答する公開 DNS リゾルバーにも到達できるため、DNS クエリを通じてデータが外に出る可能性があります。DNS を閉じたままにできるのは IP アドレスだけのリストです。 |
 | `proxy` | string | いいえ | すべての外向き TCP 接続をこのプロキシ経由にします: `http://user:pass@host:port`、`https://...`、`socks5://...`。[プロキシ](#proxy) を参照。 |
-| `environment` | string | いいえ | プロジェクトの [sandbox 環境](#sandbox-environments) を名前または ID で指定: sandbox はデフォルトの変数の代わりに、その環境の変数で起動します。`none`: プロジェクトの Environment タブから何も取りません。省略または `default`: デフォルトの環境。 |
+| `environment` | string | いいえ | プロジェクトの[環境](#sandbox-environments)を名前または ID で指定: sandbox はその変数、指示ファイル、GitHub アクセスで起動します。`none`: そのどれも使いません。省略または `default`: デフォルトの環境。 |
+| `agents` | string[] | いいえ | ログインを受け取るエージェント: `codex`、`claude`、`pi`、`opencode`、`prime`、`gemini`、`grok`。`[]`: なし。省略: 接続済みのすべてのエージェント。 |
 | `repo` | string | いいえ | 自分の GitHub サインインで Lizard GitHub App を通じてアクセスできる GitHub リポジトリ（`owner/name`）。`/workspace/<name>` にクローンされ、sandbox にはそこへ push するためのトークンが渡されます。スコープ付きキーでは使えません。 |
 | `repoWorkflows` | boolean | いいえ | `repo` と一緒に指定: トークンで `.github/workflows` も変更できるようにします。 |
 | `withSessionKey` | boolean | いいえ | sandbox 自身の新しい API キーを、sandbox 内の `~/.lizard/config.json` に書き込み、そこで `lizard` CLI が使えるようにします。キーは、この sandbox、このキーで起動した sandbox、sandbox のプロジェクトのそのほかの部分(`sessionKeyScope` を使うとそのワークスペース。ただしスコープ付き API キーはこれを指定できません)にアクセスできます。ほかの sandbox を指定したリクエストには `404` が返ります。キーは sandbox とともに削除されます。[キーでアクセスできる範囲](/cli/keys#sign-in-lizard-inside-a-sandbox)を参照してください。 |
@@ -119,6 +120,7 @@ curl -X POST https://lizard.build/api/sandboxes \
 | 400 | `INVALID_PROXY` | プロキシの URL が使えない。 |
 | 400 | `ON_TIMEOUT_PAUSE_UNSUPPORTED`、`IDLE_PAUSE_UNSUPPORTED`、`INTERNET_ACCESS_UNSUPPORTED`、`PROXY_UNSUPPORTED` | このオプションはこの sandbox では使えない（たとえばコンテナのボリュームの場合）。 |
 | 400 | `SANDBOX_ENVIRONMENT_NOT_FOUND` | その名前の環境がない。応答に名前の一覧が含まれる。 |
+| 400 | `UNKNOWN_AGENT` | `agents` に不明な名前がある。応答にエージェントの一覧が含まれる。 |
 | 403 | `SNAPSHOT_SCOPE` | `snapshotId` がスナップショット自身のプロジェクトの外で使われた（アカウント全体のスナップショットの場合は、所有者のワークスペースの外）。 |
 | 403 | `TRIAL_SANDBOX_SIZE`、`TRIAL_SIZE_RUNNING`、`TRIAL_SANDBOX_REGION`、`TRIAL_SANDBOX_LIFETIME`、`TRIAL_ON_TIMEOUT_PAUSE`、`TRIAL_STARTS_USED` | Pro トライアルの制限。 |
 | 403 | `GITHUB_REPO_SCOPED_KEY` | スコープ付き API キーで `repo` を指定した。 |
@@ -1408,7 +1410,7 @@ curl -X POST https://lizard.build/api/sandboxes/brave-otter-k3f9/schedules \
 }
 ```
 
-作成すると `201`。エラー: `400` `INVALID_SCHEDULE`、`409` `SCHEDULE_ONLY_AT_CREATE`（sandbox の作成から 15 分を過ぎている）、`400` `AGENT_NOT_IN_SANDBOX`（そのエージェントのない sandbox へのプロンプト）、`403` `ACCOUNT_SCOPE_REQUIRED`（スコープ付きキーでのプロンプトのスケジュール）、`429` `SCHEDULE_LIMIT`。
+作成すると `201`。エラー: `400` `INVALID_SCHEDULE`、`409` `SCHEDULE_ONLY_AT_CREATE`（sandbox の作成から 15 分を過ぎている）、`400` `AGENT_NOT_IN_SANDBOX`（そのエージェントのない sandbox へのプロンプト）、`400` `AGENT_NOT_CHOSEN`（sandbox の作成時の `agents` にそのエージェントがない）、`403` `ACCOUNT_SCOPE_REQUIRED`（スコープ付きキーでのプロンプトのスケジュール）、`429` `SCHEDULE_LIMIT`。
 
 <span id="check-a-schedule-before-creating-it" />
 
@@ -1629,7 +1631,7 @@ curl -X POST https://lizard.build/api/sandboxes/brave-otter-k3f9/prompt \
 { "promptId": "prompt_7a4b9c40d1a5f386", "conversationId": "conv_3a8d0f61c2e94b75", "status": "running" }
 ```
 
-成功すると `202`。`status` は `running`、または会話が前のプロンプトでまだ処理中の場合は `queued` です。エラー: 不明なエージェントでは `400`、`400` `AGENT_NOT_IN_SANDBOX`（sandbox のテンプレートにそのエージェントがない。応答には `template` と `agent` が含まれます）、スコープ付きキーや OAuth トークンでは `403`、エージェントの認証情報が接続されていない場合は認証情報のエラー。
+成功すると `202`。`status` は `running`、または会話が前のプロンプトでまだ処理中の場合は `queued` です。エラー: 不明なエージェントでは `400`、`400` `AGENT_NOT_IN_SANDBOX`（sandbox のテンプレートにそのエージェントがない。応答には `template` と `agent` が含まれます）、`400` `AGENT_NOT_CHOSEN`（sandbox の作成時の `agents` にそのエージェントがない）、スコープ付きキーや OAuth トークンでは `403`、エージェントの認証情報が接続されていない場合は認証情報のエラー。
 
 <span id="list-agent-events" />
 
@@ -1724,7 +1726,7 @@ curl -X POST https://lizard.build/api/sandboxes/brave-otter-k3f9/interrupt \
 
 ## sandbox 環境
 
-プロジェクトの新しい sandbox がすべて最初から持つもの: デフォルトの環境には、変数とエージェントの指示ファイル（`CLAUDE.md`、`AGENTS.md`）が入ります。名前付きの環境には、別の変数のセットが入ります。作成時に `environment` で 1 つを選びます（[sandbox を作成する](#create-a-sandbox) を参照）。変数は暗号化して保存され、作成時に sandbox に渡されます。後から変更しても、すでに存在する sandbox には届きません。
+プロジェクトの新しい sandbox がすべて最初から持つもの: 変数、エージェントの指示ファイル（`CLAUDE.md`、`AGENTS.md`）、GitHub アクセスです。名前付きの環境は独自の変数と GitHub トークンを持ち、独自の指示ファイルがなければデフォルトの環境のファイルを使います。作成時に `environment` で 1 つを選びます（[sandbox を作成する](#create-a-sandbox) を参照）。変数は暗号化して保存されます。変数と指示を後から変更しても、すでに存在する sandbox には届きません。
 
 <span id="get-the-default-environment" />
 
@@ -1798,12 +1800,14 @@ curl https://lizard.build/api/projects/proj_123/sandbox-environments -H "X-API-K
 ```json
 {
   "environments": [
-    { "id": "default", "name": "Default", "default": true, "variableCount": 1, "updatedAt": 1798178400000 },
-    { "id": "senv_4c1f9a0e7b2d6538aa", "name": "staging", "default": false, "variableCount": 3, "updatedAt": 1798178500000 }
+    { "id": "default", "name": "Default", "default": true, "variableCount": 1, "variables": ["DATABASE_URL"], "instructions": { "claudeMd": true, "agentsMd": false }, "githubToken": null, "updatedAt": 1798178400000 },
+    { "id": "senv_4c1f9a0e7b2d6538aa", "name": "staging", "default": false, "variableCount": 1, "variables": ["API_URL"], "instructions": { "claudeMd": false, "agentsMd": false }, "githubToken": null, "updatedAt": 1798178500000 }
   ],
   "canCreate": true
 }
 ```
+
+`variables` は名前だけで、値は含みません。`instructions` は、その環境が独自に持つファイルを示します。`githubToken` は `null`、またはトークンの所有者、期限、リポジトリで、トークン自体は含みません。
 
 <span id="create-an-environment" />
 
@@ -1813,8 +1817,8 @@ curl https://lizard.build/api/projects/proj_123/sandbox-environments -H "X-API-K
 
 | 名前 | 型 | 必須 | 意味 |
 |---|---|---|---|
-| `name` | string | はい | 最大 100 文字。`none` と `default` は予約済み。 |
-| `copyFrom` | string | いいえ | 別の環境（`default`、名前、または ID）の変数をコピーして始めます。 |
+| `name` | string | はい | 最大 40 文字。`none` と `default` は予約済み。 |
+| `copyFrom` | string | いいえ | 別の環境（`default`、名前、または ID）の変数をコピーして始めます。名前付きの環境からは指示ファイルもコピーします。GitHub トークンはコピーしません。 |
 
 ```sh
 curl -X POST https://lizard.build/api/projects/proj_123/sandbox-environments \
@@ -1841,8 +1845,10 @@ curl https://lizard.build/api/projects/proj_123/sandbox-environments/staging -H 
 ```
 
 ```json
-{ "id": "senv_4c1f9a0e7b2d6538aa", "name": "staging", "default": false, "variables": [ { "key": "API_URL", "value": "https://staging.example.com" } ] }
+{ "id": "senv_4c1f9a0e7b2d6538aa", "name": "staging", "default": false, "instructions": { "claudeMd": null, "agentsMd": null }, "variables": [ { "key": "API_URL", "value": "https://staging.example.com" } ] }
 ```
+
+`instructions` は、その環境が独自に持つファイルです。`null` の場合は、デフォルトの環境のファイルを使います。
 
 `404` `SANDBOX_ENVIRONMENT_NOT_FOUND`。`default` を指定した場合は `400` `SANDBOX_ENVIRONMENT_DEFAULT` です（デフォルトの環境のエンドポイントを使ってください）。
 
@@ -1864,6 +1870,47 @@ curl -X PUT https://lizard.build/api/projects/proj_123/sandbox-environments/stag
 { "ok": true }
 ```
 
+<span id="set-an-environments-instructions" />
+
+### 環境の指示を設定する
+
+`PUT /api/projects/:id/sandbox-environments/:envId/instructions`
+
+本文は[エージェントへの指示を設定する](#set-agent-instructions)と同じです。`null` を送ると、デフォルトの環境のファイルに戻ります。
+
+```sh
+curl -X PUT https://lizard.build/api/projects/proj_123/sandbox-environments/staging/instructions \
+  -H "X-API-Key: $LIZARD_API_KEY" -H "Content-Type: application/json" \
+  -d '{"claudeMd": "The database here is a copy. You may change it."}'
+```
+
+```json
+{ "ok": true }
+```
+
+<span id="set-an-environments-github-token" />
+
+### 環境の GitHub トークンを設定する
+
+`PUT /api/projects/:id/sandbox-environments/:envId/github-token`
+
+GitHub の personal access token を保存し、この環境を使う新しい sandbox の `git` と `gh` をサインイン済みにします。ここでは `envId` に `default` も使えます。スコープのない API キーが必要です。
+
+| 名前 | 型 | 必須 | 意味 |
+|---|---|---|---|
+| `token` | string | いいえ | `github_pat_` または `ghp_` で始まるトークン。初回は必須です。 |
+| `repoIds` | integer[] | いいえ | 新しい sandbox の `/workspace/<name>` にクローンするリポジトリの GitHub ID。10 個まで。 |
+
+```sh
+curl -X PUT https://lizard.build/api/projects/proj_123/sandbox-environments/staging/github-token \
+  -H "X-API-Key: $LIZARD_API_KEY" -H "Content-Type: application/json" \
+  -d '{"token": "github_pat_..."}'
+```
+
+応答には `login`、`kind`、`expiresAt`、`scopes`、`repos`、`updatedAt` が含まれます。トークンは含まれません。古いトークンを持つ実行中の sandbox には、1 分以内に新しいトークンが届きます。エラー: `400` `GITHUB_TOKEN_KIND`、`400` `GITHUB_TOKEN_INVALID`、`400` `GITHUB_TOKEN_REPOS`（リポジトリが 10 個を超えるか、トークンが届かないものがある）、`400` `GITHUB_TOKEN_MISSING`、`502` `GITHUB_UNAVAILABLE`。
+
+`GET …/github-token/repos` は、トークンが届くリポジトリを 500 個まで返します: `{"repos": [{"id", "fullName", "private"}], "more": false}`。`DELETE …/github-token` は、トークンを環境から削除し、1 分以内にその環境の実行中の sandbox からも削除します。トークンは、GitHub で削除するまで有効です。
+
 <span id="rename-an-environment" />
 
 ### 環境の名前を変更する
@@ -1882,7 +1929,7 @@ curl -X PATCH https://lizard.build/api/projects/proj_123/sandbox-environments/st
 
 `DELETE /api/projects/:id/sandbox-environments/:envId`
 
-その環境ですでに作成された sandbox は、変数を保持します。
+その環境ですでに作成された sandbox は変数を保持し、その GitHub トークンを失います。
 
 ```sh
 curl -X DELETE https://lizard.build/api/projects/proj_123/sandbox-environments/preview -H "X-API-Key: $LIZARD_API_KEY"
